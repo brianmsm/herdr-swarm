@@ -1,0 +1,27 @@
+#!/usr/bin/env sh
+# Build the binary, link it into ~/.local/bin and link the acp mod into Herdr.
+set -eu
+cd "$(dirname "$0")/.."
+repo="$(pwd)"
+
+script/build
+
+# A wrapper, not a symlink: hc starts programs with the login-session
+# environment, where `#!/usr/bin/env node` finds no version-manager shims.
+node_bin="$(node -p process.execPath)"
+mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/herdr-swarm" <<EOF
+#!/bin/sh
+exec "$node_bin" "$repo/dist/herdr-swarm.js" "\$@"
+EOF
+chmod +x "$HOME/.local/bin/herdr-swarm"
+echo "installed $HOME/.local/bin/herdr-swarm -> $node_bin $repo/dist/herdr-swarm.js"
+
+# Link every mod in mods/ into Herdr; Herdr hot-reloads them from the checkout.
+mkdir -p "$HOME/.config/herdr-app/mods"
+for mod in "$repo"/mods/*/; do
+  [ -f "$mod/main.js" ] || continue
+  name="$(basename "$mod")"
+  ln -sfn "${mod%/}" "$HOME/.config/herdr-app/mods/$name"
+  echo "linked $HOME/.config/herdr-app/mods/$name -> ${mod%/}"
+done

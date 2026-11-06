@@ -1,0 +1,77 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { configFile } from "../src/paths.ts";
+import {
+  BUILTIN,
+  findOnPath,
+  loadUserRegistry,
+  mergeRegistry,
+  resolveAgent,
+} from "../src/registry.ts";
+
+describe("registry", () => {
+  it("merges user entries field by field over the built-ins", () => {
+    const merged = mergeRegistry(BUILTIN, {
+      "claude-acp": { env: { CLAUDE_AGENT_LOGS: "/tmp/x" }, bypassMode: null },
+      mine: { command: "my-agent", args: ["--acp"] },
+      gemini: null,
+      bad: { args: ["no command"] },
+    });
+    expect(merged["claude-acp"]).toEqual({
+      ...BUILTIN["claude-acp"],
+      env: { CLAUDE_AGENT_LOGS: "/tmp/x" },
+      bypassMode: undefined,
+    });
+    expect("bypassMode" in merged["claude-acp"]!).toBe(false);
+    expect(merged.mine).toEqual({ name: "mine", command: "my-agent", args: ["--acp"] });
+    expect(merged.gemini).toBeUndefined();
+    expect(merged.bad).toBeUndefined();
+    expect(merged["codex-acp"]).toEqual(BUILTIN["codex-acp"]);
+    expect(BUILTIN.gemini).toBeDefined();
+  });
+
+  it("built-ins carry the discovered bypass modes", () => {
+    expect(BUILTIN["claude-acp"]?.bypassMode).toBe("bypassPermissions");
+    expect(BUILTIN["codex-acp"]?.bypassMode).toBe("agent-full-access");
+    expect(BUILTIN.gemini?.args).toEqual(["--experimental-acp"]);
+  });
+
+  describe("user file", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "herdr-swarm-reg-"));
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    it("reads agents.json and tolerates a missing file", () => {
+      const file = path.join(dir, "agents.json");
+      expect(loadUserRegistry(file)).toEqual({});
+      writeFileSync(file, JSON.stringify({ agents: { x: { command: "x" } } }));
+      expect(loadUserRegistry(file)).toEqual({ x: { command: "x" } });
+      expect(resolveAgent("x", mergeRegistry(BUILTIN, loadUserRegistry(file))).command).toBe("x");
+      expect(() => resolveAgent("zzz")).toThrow(/unknown agent "zzz"/);
+    });
+
+    it("locates the config via HERDR_SWARM_CONFIG, then XDG_CONFIG_HOME, then HOME", () => {
+      const saved = { ...process.env };
+      try {
+        process.env.HERDR_SWARM_CONFIG = "/x/agents.json";
+        expect(configFile()).toBe("/x/agents.json");
+        delete process.env.HERDR_SWARM_CONFIG;
+        process.env.XDG_CONFIG_HOME = "/xdg";
+        expect(configFile()).toBe("/xdg/herdr-swarm/agents.json");
+        delete process.env.XDG_CONFIG_HOME;
+        process.env.HOME = "/home/me";
+        expect(configFile()).toBe("/home/me/.config/herdr-swarm/agents.json");
+      } finally {
+        process.env = saved;
+      }
+    });
+  });
+
+  it("finds executables on PATH", () => {
+    expect(findOnPath("node")).toBe(path.resolve(findOnPath("node")!));
+    expect(findOnPath("definitely-not-a-real-command-xyz")).toBeNull();
+    expect(findOnPath(process.execPath)).toBe(process.execPath);
+  });
+});

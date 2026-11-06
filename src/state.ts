@@ -1,0 +1,192 @@
+import type {
+  AvailableCommand,
+  ContentBlock,
+  PermissionOption,
+  PlanEntry,
+  SessionMode,
+  SessionUpdate,
+  ToolCall,
+  ToolCallUpdate,
+} from "@agentclientprotocol/sdk";
+
+import type { Status } from "./osc.ts";
+
+export type Role = "user" | "agent" | "thought";
+
+export interface Entry {
+  turn: number;
+  role: Role;
+  text: string;
+}
+
+export interface PermissionRequest {
+  requestId: string;
+  toolCall: ToolCallUpdate;
+  options: PermissionOption[];
+}
+
+export interface State {
+  status: Status;
+  sessionId: string | null;
+  turn: number;
+  running: boolean;
+  queued: number;
+  transcript: Entry[];
+  /** ACP's ToolCall plus `turn`, the turn the call was first seen in. */
+  toolCalls: Record<string, ToolCall & { turn: number }>;
+  plan: PlanEntry[] | null;
+  modes: { available: SessionMode[]; current: string | null };
+  commands: AvailableCommand[];
+  pendingPermissions: PermissionRequest[];
+  lastStopReason: string | null;
+  error: string | null;
+}
+
+export const TRANSCRIPT_CAP = 2 * 1024 * 1024;
+
+/** One line of text for a content block; non-text blocks become placeholders. */
+export function blockText(block: ContentBlock): string {
+  switch (block.type) {
+    case "text":
+      return block.text;
+    case "image":
+      return "[image]";
+    case "audio":
+      return "[audio]";
+    case "resource_link":
+      return `[${block.name ?? block.uri}]`;
+    case "resource": {
+      const res = block.resource as { uri?: string; text?: string };
+      return "text" in res && typeof res.text === "string"
+        ? res.text
+        : `[${res.uri ?? "resource"}]`;
+    }
+    default:
+      return "";
+  }
+}
+
+/** The merged session snapshot: chunks folded into entries, tool calls merged, plan replaced. */
+export class StateStore {
+  readonly state: State = {
+    status: { state: "idle" },
+    sessionId: null,
+    turn: 0,
+    running: false,
+    queued: 0,
+    transcript: [],
+    toolCalls: {},
+    plan: null,
+    modes: { available: [], current: null },
+    commands: [],
+    pendingPermissions: [],
+    lastStopReason: null,
+    error: null,
+  };
+
+  private transcriptBytes = 0;
+  /** Entries the bridge wrote itself for the prompt text; an agent echo replaces them. */
+  private synthetic = new WeakSet<Entry>();
+
+  private readonly cap: number;
+
+  constructor(cap = TRANSCRIPT_CAP) {
+    this.cap = cap;
+  }
+
+  snapshot(): State {
+    return structuredClone(this.state);
+  }
+
+  /** Record the prompt text as a user entry before the agent sees it. */
+  addUserTurn(turn: number, text: string): void {
+    const entry: Entry = { turn, role: "user", text };
+    this.synthetic.add(entry);
+    this.push(entry);
+  }
+
+  /** Apply one ACP `session/update`. Returns the text to print on the PTY, if any. */
+  apply(update: SessionUpdate, turn: number): string | null {
+    switch (update.sessionUpdate) {
+      case "agent_message_chunk":
+        return this.appendChunk(turn, "agent", blockText(update.content))
+          ? blockText(update.content)
+          : null;
+      case "agent_thought_chunk":
+        this.appendChunk(turn, "thought", blockText(update.content));
+        return null;
+      case "user_message_chunk":
+        this.appendChunk(turn, "user", blockText(update.content));
+        return null;
+      case "tool_call": {
+        const { sessionUpdate: _s, ...call } = update;
+        this.state.toolCalls[call.toolCallId] = { ...call, turn };
+        return toolCallLine(call);
+      }
+      case "tool_call_update": {
+        const { sessionUpdate: _s, toolCallId, ...fields } = update;
+        const known = this.state.toolCalls[toolCallId];
+        const existing = known ?? { toolCallId, title: toolCallId, turn };
+        const wasFailed = existing.status === "failed";
+        for (const [key, value] of Object.entries(fields)) {
+          if (value !== undefined && value !== null)
+            (existing as Record<string, unknown>)[key] = value;
+        }
+        this.state.toolCalls[toolCallId] = existing;
+        // One line per tool call: at creation, or again when it fails.
+        if (!known || (existing.status === "failed" && !wasFailed)) return toolCallLine(existing);
+        return null;
+      }
+      case "plan":
+        this.state.plan = update.entries;
+        return null;
+      case "available_commands_update":
+        this.state.commands = update.availableCommands;
+        return null;
+      case "current_mode_update":
+        this.state.modes.current = update.currentModeId;
+        return null;
+      default:
+        return null;
+    }
+  }
+
+  private appendChunk(turn: number, role: Role, text: string): boolean {
+    if (text === "") return false;
+    const last = this.state.transcript.at(-1);
+    if (last && last.turn === turn && last.role === role) {
+      if (this.synthetic.has(last)) {
+        this.synthetic.delete(last);
+        this.transcriptBytes -= Buffer.byteLength(last.text);
+        last.text = "";
+      }
+      last.text += text;
+      this.transcriptBytes += Buffer.byteLength(text);
+    } else {
+      this.push({ turn, role, text });
+    }
+    this.trim();
+    return true;
+  }
+
+  private push(entry: Entry): void {
+    this.state.transcript.push(entry);
+    this.transcriptBytes += Buffer.byteLength(entry.text);
+    this.trim();
+  }
+
+  private trim(): void {
+    while (this.transcriptBytes > this.cap && this.state.transcript.length > 1) {
+      const dropped = this.state.transcript.shift()!;
+      this.transcriptBytes -= Buffer.byteLength(dropped.text);
+    }
+  }
+}
+
+/** The PTY line for a tool call: `[kind] title (status)`. */
+export function toolCallLine(call: ToolCall | ToolCallUpdate): string {
+  const kind = call.kind ?? "tool";
+  const title = call.title ?? call.toolCallId;
+  const status = call.status ?? "pending";
+  return `[${kind}] ${title} (${status})`;
+}
