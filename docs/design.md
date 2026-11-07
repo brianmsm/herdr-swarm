@@ -85,7 +85,7 @@ Use `parent` when the agent works in a potentially destructive area.
 2. **Interlink**: `herdr-swarm mcp`; swarm board mod; roles as hc
    templates in `~/.config/herdr-core/templates`.
 3. **Bridge out**: `herdr-swarm a2a` server and client; remote machines
-   (bridges run there under `hc run --on`; the daemon proxies their ports).
+   (bridges run there under `hc run --on`; controlled through `hc exec`).
 
 ## Phase 2: interlink
 
@@ -305,8 +305,47 @@ templates.
 
 ### Remote machines
 
-Decided after the hc machine facts are verified; see the subsection
-added then.
+Facts (hc 0.1.18, from `--help` and the OpenRPC schema; no machine was
+configured to run against):
+
+- A machine is an ssh peer: `hc machine add <target|--via cmd> [--install]`
+  dials it and runs `hc connect` there; the JSON-RPC protocol flows over
+  ssh's stdio. Auth is ssh's own. The remote needs `hc`; `--install`
+  copies it.
+- The remote core owns its terminals. Their address here is
+  `<machine>/t7`; every terminal command (`get`, `send`, `wait`, `read`,
+  `kill`, `interrupt`, `label`, `rm`), `hc ls` and `hc events` take that
+  form. `hc run --on <m>` returns `<m>/t3`; `hc exec --on <m> [--json]
+[--timeout <= 600] [--env K=V] -- argv` runs one program there without
+  a terminal and returns its output and exit code.
+- Cross-machine `parent`, notes, labels, `--no-notify`, `--outlive-parent`
+  and template runs are allowed by the schema; not yet exercised.
+- hc forwards no ports. A program on a machine that listens on loopback
+  there is unreachable from here through hc.
+
+Design: machines inside one swarm are hc's business; A2A is for agents
+outside it. The "daemon proxies their ports" idea is dropped.
+
+- `spawnChild({on})` runs `hc run --on <m> ... -- herdr-swarm run <agent>
+...` (or a template); `herdr-swarm` must be installed there, on the
+  login PATH. The child is `<m>/tX`. The MCP `spawn` tool gains `on?`;
+  `list` shows the machine as the address prefix; the instructions list
+  `hc machine ls` names.
+- A bridge on another machine is controlled where its socket is: the
+  library runs `hc exec --on <m> --json --timeout <s> -- herdr-swarm
+<op> <tX> --json` with `op` one of the new CLI commands `prompt`,
+  `wait`, `read`, `cancel`, `kill`, `answer` (the swarm library printed
+  as JSON; these also work locally). `wait` runs in slices under hc's
+  600-s exec cap. Readiness after spawn uses `hc get <m>/tX` for the port
+  label and `hc wait <m>/tX` for the first status.
+- When the exec fails because `herdr-swarm` is missing there, the
+  target is hc-driven (`hc send`, `hc wait`, `hc read`, `hc interrupt`,
+  `hc kill` with the full address), as any non-bridge terminal is. A
+  prefixed address never dials a local socket.
+- Verification: the fake hc simulates one machine (`--on`, prefixed
+  addresses, `exec --on`); a real check uses a loopback machine
+  (`hc machine add --name loop --via "sh -c" --session swarmtest --temp`,
+  a second core on the same host) before any ssh host.
 
 ### Not in phase 3
 
