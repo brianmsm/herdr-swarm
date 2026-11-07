@@ -17,6 +17,8 @@ const ARM_MS = 3000;
 const INDENT = 12;
 // Finished terminals shown at most, newest first.
 const FINISHED_MAX = 40;
+// After a failed fetch of the finished terminals, wait this long before trying again.
+const RETRY_MS = 5000;
 
 const isBridge = (t) => t?.labels?.["herdr.swarm"] === "acp";
 // `program` is Herdr's word for a live terminal, `agent` hc's guess for a finished one.
@@ -46,6 +48,8 @@ export default class Swarm extends View {
     this.showFinished = false;
     this.finished = new Map(); // address -> hc record of a finished terminal
     this.fetched = null; // the live set the finished ones were fetched for
+    this.fetching = false; // a fetch is in flight: a render must not start another
+    this.failedAt = 0; // when the last fetch failed; retried after RETRY_MS
     this.folded = new Set(); // addresses whose children are hidden
     this.hovered = null; // the row under the pointer
     this.prompting = null; // the row whose prompt box is open
@@ -104,16 +108,25 @@ export default class Swarm extends View {
 
   // terminals() lists live terminals only. Finished ones come from hc when the
   // toggle is on: the list (a summary), then one `hc get` (the full record:
-  // labels, parent, template) per address not seen before.
+  // labels, parent, template) per address not seen before. `fetched` records
+  // the live set only once that succeeded, so a failure is tried again (after
+  // RETRY_MS, not on every render) even if the live set never changes.
   refreshFinished(cx, live) {
-    this.fetched = live;
+    if (this.fetching) return;
+    this.fetching = true;
     cx.spawn(async (cx) => {
       try {
         const ended = ((await this.hcCall(["ls", "--all"]))?.terminals ?? []).filter((t) => t.state !== "live").slice(-FINISHED_MAX);
         const records = await Promise.all(ended.map(async (t) => this.finished.get(t.address) ?? { ...t, ...(await this.hcCall(["get", t.address])) }));
         this.finished = new Map(records.map((t) => [t.address, t]));
+        this.fetched = live;
+        this.failedAt = 0;
       } catch (e) {
+        this.fetched = null;
+        this.failedAt = Date.now();
         notify({ title: "Finished agents", body: String(e?.message ?? e), level: "error" });
+      } finally {
+        this.fetching = false;
       }
       cx.notify();
     });
@@ -355,7 +368,7 @@ export default class Swarm extends View {
     const live = terminals();
     if (this.showFinished) {
       const key = live.map((k) => k.address).join(" ");
-      if (this.fetched !== key) this.refreshFinished(cx, key);
+      if (this.fetched !== key && !this.fetching && Date.now() - this.failedAt >= RETRY_MS) this.refreshFinished(cx, key);
     }
     const shown = members(this.showFinished ? [...live, ...this.finished.values()] : live);
     const counts = Object.fromEntries(COUNTED.map((s) => [s, 0]));
