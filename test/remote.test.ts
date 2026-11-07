@@ -72,8 +72,10 @@ describe("addresses and hc helpers", () => {
     expect(isRemote("lab/t7")).toBe(true);
     expect(splitAddress("t7")).toEqual({ machine: null, terminal: "t7" });
     expect(splitAddress("lab/t7")).toEqual({ machine: "lab", terminal: "t7" });
+    // Always base64, as hc gives it: "pong\n" is cG9uZwo=.
+    expect(decodeExecOutput("cG9uZwo=")).toBe("pong\n");
     expect(decodeExecOutput(Buffer.from('{"a":1}\n').toString("base64"))).toBe('{"a":1}\n');
-    expect(decodeExecOutput('{"a":1}')).toBe('{"a":1}');
+    expect(decodeExecOutput("")).toBe("");
     expect(decodeExecOutput(undefined)).toBe("");
     const machines = await hcMachines();
     expect(machines.map((m) => [m.name, m.state])).toEqual([
@@ -92,6 +94,11 @@ describe("addresses and hc helpers", () => {
     expect(await probeSwarm("lab")).toBe(true);
     expect(await probeSwarm("bare")).toBe(false);
     expect(lacksSwarm("bare")).toBe(true);
+    // Both answers are remembered: a second probe runs nothing.
+    const before = fake.state.commands.length;
+    expect(await probeSwarm("lab")).toBe(true);
+    expect(await probeSwarm("bare")).toBe(false);
+    expect(fake.state.commands.slice(before).filter((c) => c[0] === "exec")).toEqual([]);
     forgetMachines();
     expect(lacksSwarm("bare")).toBe(false);
   });
@@ -168,7 +175,12 @@ describe("a bridge on a machine", () => {
     const [after] = await wait([child.terminal], 10);
     expect(after).toMatchObject({ settled: true, reason: "turn_end", reply: "pong (allow)" });
 
+    forgetMachines();
+    const probesBefore = execs("lab").filter((argv) => argv[1] === "--version").length;
     const members = await listSwarm();
+    // The probe is remembered: a second listing asks the machine nothing.
+    await listSwarm();
+    expect(execs("lab").filter((argv) => argv[1] === "--version")).toHaveLength(probesBefore + 1);
     const byTerminal = Object.fromEntries(members.map((m) => [m.terminal, m]));
     expect(byTerminal["lab/t1"]).toMatchObject({
       machine: "lab",

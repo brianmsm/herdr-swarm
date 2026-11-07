@@ -18,6 +18,8 @@ const PROBE_TIMEOUT_SECONDS = 30;
 
 /** Machines where an exec found no herdr-swarm, for this process. */
 const noSwarm = new Set<string>();
+/** Machines where a probe found it, for this process: `ls` asks once. */
+const hasSwarm = new Set<string>();
 
 /** Thrown when the terminal's machine has no herdr-swarm: the caller drives it through hc. */
 export class NoSwarmThere extends Error {
@@ -40,6 +42,7 @@ export function lacksSwarm(machine: string): boolean {
 /** Forget what was learnt about machines (tests). */
 export function forgetMachines(): void {
   noSwarm.clear();
+  hasSwarm.clear();
 }
 
 /**
@@ -120,10 +123,12 @@ export async function remoteOp<T>(
 /** `hc exec --on <m> -- herdr-swarm --version`: whether herdr-swarm answers there (remembered). */
 export async function probeSwarm(machine: string): Promise<boolean> {
   if (noSwarm.has(machine)) return false;
+  if (hasSwarm.has(machine)) return true;
   try {
     const res = await execThere(machine, ["herdr-swarm", "--version"], {
       timeoutSeconds: PROBE_TIMEOUT_SECONDS,
     });
+    if (res.code === 0) hasSwarm.add(machine);
     return res.code === 0;
   } catch (err) {
     if (err instanceof NoSwarmThere) return false;
