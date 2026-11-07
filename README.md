@@ -183,7 +183,7 @@ terminal, the workflow, the installed agents and the templates.
 | ------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `show?`, `notify?`, `outlive?` | `{terminal, agent, name, parent, cwd, permissions}`; returns at once                     |
 | `prompt`            | `terminal`, `text`                                                                              | `{turn}` (bridge) or hc's `{started, status, turn}`                                      |
-| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600)                                    | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`           |
+| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600, capped; see below)                 | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`           |
 | `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                   | `{terminal, text}`: the last turns (bridge) or the screen (`hc read`)                    |
 | `cancel`            | `terminal`                                                                                      | `null`                                                                                   |
 | `kill`              | `terminal`, `graceful?` (default true)                                                          | `null`                                                                                   |
@@ -211,7 +211,13 @@ Codex passes an MCP child only an allow-list of variables, so the bridge
 sends the server `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, `HC_SCOPE`, `PATH`
 (with node's directory), `HOME`, `HERDR_SWARM_CONFIG` and `XDG_CONFIG_HOME`
 when set, plus `HERDR_SWARM_PARENT_PORT`, the port of the bridge that
-started the session. Switch the tools off per run with `--no-swarm-tools`,
+started the session, and `HERDR_SWARM_TOOL_TIMEOUT` when the agent's
+registry entry has `mcpToolTimeout`: the seconds the agent gives one tool
+call. The server then clamps every `wait` to 10 s under that (at least
+5 s) and says so in the tool description, so the agent gets
+`settled: false` to act on rather than a timeout error. Codex allows 60 s
+by default, and the built-in `codex-acp` entry sets it. Switch the tools
+off per run with `--no-swarm-tools`,
 per agent with `"mcp": false` in the registry, or everywhere with
 `HERDR_SWARM_NO_MCP=1`.
 
@@ -250,7 +256,10 @@ built-in entry; `null` removes a field.
 ```
 
 Entry fields: `command`, `args`, `env`, `package`, `install`, `bypassMode`,
-`mcp` (`false` keeps the swarm tools out of that agent's sessions).
+`mcp` (`false` keeps the swarm tools out of that agent's sessions),
+`mcpToolTimeout` (seconds the agent lets one MCP tool call run; the swarm
+`wait` then returns `settled: false` before it, as with the built-in
+`codex-acp` entry's 60).
 
 ## Development
 

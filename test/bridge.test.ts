@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -18,7 +18,12 @@ import {
 
 interface RecordedSession {
   cwd: string;
-  mcpServers: { name: string; command: string; args: string[]; env: { name: string }[] }[];
+  mcpServers: {
+    name: string;
+    command: string;
+    args: string[];
+    env: { name: string; value: string }[];
+  }[];
 }
 
 function recorded(file: string): RecordedSession {
@@ -320,6 +325,29 @@ describe("bridge", () => {
       { name: "PATH", value: "/bin" },
       { name: "HERDR_SWARM_PARENT_PORT", value: "1" },
     ]);
+    // An entry's mcpToolTimeout reaches the server as HERDR_SWARM_TOOL_TIMEOUT.
+    expect(swarmMcpServer(1, { PATH: "/bin" }, 60).env).toEqual([
+      { name: "PATH", value: "/bin" },
+      { name: "HERDR_SWARM_PARENT_PORT", value: "1" },
+      { name: "HERDR_SWARM_TOOL_TIMEOUT", value: "60" },
+    ]);
+    expect(swarmMcpServer(1, { PATH: "/bin" }, 0).env).toHaveLength(2);
+  });
+
+  it("tells the MCP server the agent's tool timeout from the registry entry", async () => {
+    const registry = JSON.parse(readFileSync(sb.config, "utf8")) as {
+      agents: Record<string, Record<string, unknown>>;
+    };
+    registry.agents["fake-capped"] = { ...registry.agents.fake, mcpToolTimeout: 60 };
+    writeFileSync(sb.config, JSON.stringify(registry));
+    const record = path.join(sb.dir, "session-new.json");
+    bridge = await startBridge(sb, [], { FAKE_RECORD_FILE: record }, "fake-capped");
+    const { c } = await connectBridge(bridge);
+    const server = recorded(record).mcpServers[0]!;
+    const env = Object.fromEntries(server.env.map((v) => [v.name, v.value]));
+    expect(env.HERDR_SWARM_TOOL_TIMEOUT).toBe("60");
+    expect(env.HERDR_SWARM_PARENT_PORT).toBe(String(bridge.port));
+    c.end();
   });
 
   it("injects the swarm MCP server into session/new unless switched off", async () => {

@@ -36,6 +36,9 @@ describe("registry", () => {
   it("built-ins carry the discovered bypass modes", () => {
     expect(BUILTIN["claude-acp"]?.bypassMode).toBe("bypassPermissions");
     expect(BUILTIN["codex-acp"]?.bypassMode).toBe("agent-full-access");
+    // Codex gives an MCP tool call 60 s; the swarm server's wait must answer before that.
+    expect(BUILTIN["codex-acp"]?.mcpToolTimeout).toBe(60);
+    expect(BUILTIN["claude-acp"]?.mcpToolTimeout).toBeUndefined();
     expect(BUILTIN.gemini?.args).toEqual(["--experimental-acp"]);
   });
 

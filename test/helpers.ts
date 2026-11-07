@@ -156,13 +156,14 @@ export interface RunningBridge {
   exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
 }
 
-/** Start `herdr-swarm run fake` from source and wait for its port. */
+/** Start `herdr-swarm run <agent>` (default `fake`) from source and wait for its port. */
 export async function startBridge(
   sb: Sandbox,
   args: string[] = [],
   env: NodeJS.ProcessEnv = {},
+  agent = "fake",
 ): Promise<RunningBridge> {
-  const child = spawn(process.execPath, [CLI, "run", "fake", "--cwd", sb.work, ...args], {
+  const child = spawn(process.execPath, [CLI, "run", agent, "--cwd", sb.work, ...args], {
     env: { ...sb.env, ...env },
     stdio: ["pipe", "pipe", "pipe"],
   });

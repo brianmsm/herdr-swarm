@@ -18,6 +18,25 @@ let fake: FakeHc;
 let client: Client;
 let stderr = "";
 
+/** A transport running `herdr-swarm mcp` from source as terminal t1, under the fake hc. */
+function serverTransport(extraEnv: Record<string, string> = {}): StdioClientTransport {
+  return new StdioClientTransport({
+    command: process.execPath,
+    args: [CLI, "mcp"],
+    cwd: sb.work,
+    env: {
+      PATH: `${fake.binDir}${path.delimiter}${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ""}`,
+      HOME: fake.home,
+      HERDR_SWARM_CONFIG: sb.config,
+      HC_TERMINAL_ID: "t1",
+      HC_TERMINAL_SOCKET: fake.socketPath,
+      HC_SCOPE: "fake",
+      ...extraEnv,
+    },
+    stderr: "pipe",
+  });
+}
+
 async function call(name: string, args: Record<string, unknown> = {}): Promise<ToolResult> {
   return (await client.callTool({ name, arguments: args })) as ToolResult;
 }
@@ -40,20 +59,7 @@ beforeAll(async () => {
   expect(parent.address).toBe("t1");
   for (let i = 0; i < 100 && !fake.get("t1")?.status; i++) await sleep(100);
 
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [CLI, "mcp"],
-    cwd: sb.work,
-    env: {
-      PATH: `${fake.binDir}${path.delimiter}${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ""}`,
-      HOME: fake.home,
-      HERDR_SWARM_CONFIG: sb.config,
-      HC_TERMINAL_ID: "t1",
-      HC_TERMINAL_SOCKET: fake.socketPath,
-      HC_SCOPE: "fake",
-    },
-    stderr: "pipe",
-  });
+  const transport = serverTransport();
   transport.stderr?.on("data", (d: Buffer) => (stderr += d.toString()));
   client = new Client({ name: "mcp-test", version: "0.0.0" });
   await client.connect(transport);
@@ -136,4 +142,47 @@ describe("herdr-swarm mcp", () => {
     expect(text(unknown)).toMatch(/no terminal t99/);
     expect(stderr).not.toMatch(/Error:/);
   });
+
+  it("caps wait under the agent's tool timeout when the bridge passed one", async () => {
+    // A child whose turn outlasts any cap; its env is set through the shell since
+    // the library cannot set a child's environment.
+    const slow = await fake.run(
+      ["sh", "-c", "FAKE_DELAY_MS=20000 exec herdr-swarm run fake"],
+      ["--no-notify", "--cwd", sb.work],
+      "t1",
+    );
+    const terminal = slow.address as string;
+    for (let i = 0; i < 100 && !fake.get(terminal)?.status; i++) await sleep(100);
+
+    // 15 s minus the 10 s margin: every wait ends within 5 s.
+    const capped = new Client({ name: "mcp-test-capped", version: "0.0.0" });
+    await capped.connect(serverTransport({ HERDR_SWARM_TOOL_TIMEOUT: "15" }));
+    try {
+      const { tools } = await capped.listTools();
+      expect(tools.find((t) => t.name === "wait")!.description).toContain("capped at 5 s");
+      const prompted = (await capped.callTool({
+        name: "prompt",
+        arguments: { terminal, text: "take your time" },
+      })) as ToolResult;
+      expect(prompted.structuredContent).toEqual({ turn: 1 });
+      const started = Date.now();
+      const waited = (await capped.callTool({
+        name: "wait",
+        arguments: { terminal, timeoutSeconds: 600 },
+      })) as ToolResult;
+      const elapsed = Date.now() - started;
+      expect(waited.structuredContent).toMatchObject({
+        terminal,
+        settled: false,
+        reason: "timeout",
+        status: "working",
+      });
+      expect(elapsed).toBeGreaterThanOrEqual(4900);
+      expect(elapsed).toBeLessThan(8000);
+      await capped.callTool({ name: "kill", arguments: { terminal, graceful: false } });
+      expect(fake.get(terminal)!.state).toBe("finished");
+    } finally {
+      await capped.close().catch(() => undefined);
+    }
+  }, 30_000);
 });

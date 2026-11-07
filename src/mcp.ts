@@ -26,6 +26,23 @@ import { VERSION } from "./version.ts";
 const SERVER_NAME = "herdr-swarm";
 const DEFAULT_WAIT_SECONDS = 600;
 const DEFAULT_READ_CHARS = 16_000;
+/** A capped `wait` answers this long before the agent's own tool timeout. */
+const TOOL_TIMEOUT_MARGIN_SECONDS = 10;
+const MIN_WAIT_CAP_SECONDS = 5;
+
+/**
+ * The longest a `wait` may block, from `HERDR_SWARM_TOOL_TIMEOUT` (the seconds
+ * the agent gives one tool call; the bridge sets it from the registry's
+ * `mcpToolTimeout`), or null when unset: the agent would otherwise see a
+ * timeout error instead of `settled: false`.
+ */
+export function waitCapSeconds(env: NodeJS.ProcessEnv = process.env): number | null {
+  const raw = env.HERDR_SWARM_TOOL_TIMEOUT;
+  if (!raw) return null;
+  const seconds = Number(raw);
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  return Math.max(MIN_WAIT_CAP_SECONDS, seconds - TOOL_TIMEOUT_MARGIN_SECONDS);
+}
 
 type ToolResult = CallToolResult;
 
@@ -95,19 +112,22 @@ const spawnSchema = z.object({
     .describe("Keep the child running after your own terminal ends (default: it ends with you)."),
 });
 
-const waitSchema = z.object({
-  terminal: terminalArg.optional(),
-  terminals: z
-    .array(z.string())
-    .optional()
-    .describe("Several terminals: returns when the first settles."),
-  timeoutSeconds: z
-    .number()
-    .optional()
-    .describe(
-      `Give up after this long with settled: false (default ${DEFAULT_WAIT_SECONDS}); call again to keep waiting.`,
-    ),
-});
+// The return type is zod's inferred shape, so the handler's args stay typed.
+function waitSchema(defaultSeconds: number) {
+  return z.object({
+    terminal: terminalArg.optional(),
+    terminals: z
+      .array(z.string())
+      .optional()
+      .describe("Several terminals: returns when the first settles."),
+    timeoutSeconds: z
+      .number()
+      .optional()
+      .describe(
+        `Give up after this long with settled: false (default ${defaultSeconds}); call again to keep waiting.`,
+      ),
+  });
+}
 
 async function templateLines(): Promise<string[]> {
   try {
@@ -156,8 +176,16 @@ export async function buildInstructions(): Promise<string> {
   return lines.join("\n");
 }
 
-export function createServer(instructions: string): McpServer {
+export interface ServerOptions {
+  /** Clamp every `wait` to this many seconds; see `waitCapSeconds`. */
+  waitCap?: number | null;
+}
+
+export function createServer(instructions: string, opts: ServerOptions = {}): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: VERSION }, { instructions });
+  const cap = opts.waitCap ?? null;
+  const clampWait = (seconds: number): number => (cap === null ? seconds : Math.min(seconds, cap));
+  const defaultWait = clampWait(DEFAULT_WAIT_SECONDS);
 
   server.registerTool(
     "spawn",
@@ -189,13 +217,16 @@ export function createServer(instructions: string): McpServer {
     {
       title: "Wait for a sub-agent",
       description:
-        "Block until a terminal settles: its turn ended with nothing queued (turn_end), it was never prompted (idle), a permission is pending (permission; answer with answer_permission), it reported an error, it exited, or (hc-driven terminals) some terminal sent a message to your own terminal (message, with from). settled: false means the timeout passed; call again. reply is the agent text of the last turn, capped; read gives more. With terminals, returns {results} when the first settles, with every terminal's last known state.",
-      inputSchema: waitSchema,
+        "Block until a terminal settles: its turn ended with nothing queued (turn_end), it was never prompted (idle), a permission is pending (permission; answer with answer_permission), it reported an error, it exited, or (hc-driven terminals) some terminal sent a message to your own terminal (message, with from). settled: false means the timeout passed; call again. reply is the agent text of the last turn, capped; read gives more. With terminals, returns {results} when the first settles, with every terminal's last known state." +
+        (cap === null
+          ? ""
+          : ` This server's wait is capped at ${cap} s (under your own tool-call timeout); call again to keep waiting.`),
+      inputSchema: waitSchema(defaultWait),
     },
     tool(async (args) => {
       const targets = args.terminals ?? (args.terminal ? [args.terminal] : []);
       if (targets.length === 0) throw new Error("wait needs terminal or terminals");
-      const results = await wait(targets, args.timeoutSeconds ?? DEFAULT_WAIT_SECONDS);
+      const results = await wait(targets, clampWait(args.timeoutSeconds ?? defaultWait));
       return args.terminals ? { results } : results[0];
     }),
   );
@@ -295,7 +326,7 @@ export function createServer(instructions: string): McpServer {
 /** Serve on stdio until stdin closes. */
 export async function runMcp(): Promise<number> {
   const instructions = await buildInstructions();
-  const server = createServer(instructions);
+  const server = createServer(instructions, { waitCap: waitCapSeconds() });
   const transport = new StdioServerTransport();
   await server.connect(transport);
   await new Promise<void>((resolve) => {

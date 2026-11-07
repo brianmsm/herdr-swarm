@@ -14,6 +14,12 @@ export interface AgentEntry {
   bypassMode?: string;
   /** `false` keeps the `herdr-swarm` MCP server out of this agent's sessions. */
   mcp?: boolean;
+  /**
+   * How long the agent lets one MCP tool call run, in seconds. The swarm
+   * server then answers `wait` before that passes (`settled: false`), so the
+   * agent sees a result to act on instead of a timeout error.
+   */
+  mcpToolTimeout?: number;
 }
 
 /** A user override; `null` removes a built-in field. */
@@ -38,6 +44,8 @@ export const BUILTIN: Registry = {
     package: "@agentclientprotocol/codex-acp",
     install: "npm install -g @agentclientprotocol/codex-acp",
     bypassMode: "agent-full-access",
+    // Codex gives an MCP tool call 60 s by default.
+    mcpToolTimeout: 60,
   },
   gemini: {
     name: "gemini",
