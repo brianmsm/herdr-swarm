@@ -268,6 +268,30 @@ describe("swarm library", () => {
     expect(await readUntil("t1", "exited (")).toContain(`> <hc>${terminal} exited (`);
   });
 
+  it("stops the other waiters when one of them fails", async () => {
+    // A terminal that reports working for as long as it lives, driven through hc.
+    const busy = [
+      'process.stdout.write("\\x1b]7501;state=idle:app=busy\\x1b\\\\");',
+      'require("readline").createInterface({ input: process.stdin }).on("line", (line) => {',
+      '  if (line.trim()) process.stdout.write("\\x1b]7501;state=working:app=busy\\x1b\\\\");',
+      "});",
+    ].join("\n");
+    const plain = await fake.run([process.execPath, "-e", busy], ["--no-notify"], "t1");
+    const terminal = plain.address as string;
+    await sleep(300);
+    expect(await prompt(terminal, "go")).toMatchObject({ started: true });
+
+    // The unknown terminal rejects at once; the `hc wait` on the busy one must not run
+    // on to its 600 s timeout. The fake hc drops a wait whose hc client went away, so
+    // an orphan would still be pending there a second later.
+    const started = Date.now();
+    await expect(wait([terminal, "t99"], 600)).rejects.toThrow(/no terminal t99/);
+    expect(Date.now() - started).toBeLessThan(2000);
+    await sleep(1000);
+    expect(fake.get(terminal)!.waiters.size).toBe(0);
+    await kill(terminal, false);
+  });
+
   it("rejects a spawn with both or neither of agent and template", async () => {
     await expect(spawnChild({ agent: "fake", template: "reviewer" })).rejects.toThrow(
       /exactly one/,

@@ -392,13 +392,25 @@ export async function wait(terminals: string[], timeoutSeconds = 600): Promise<W
   if (terminals.length === 0) throw new Error("wait needs at least one terminal");
   const stop = new AbortController();
   const timeoutMs = Math.max(0, timeoutSeconds) * 1000;
-  return Promise.all(
+  const outcomes = await Promise.allSettled(
     terminals.map(async (terminal) => {
-      const result = await waitOne(terminal, timeoutMs, stop.signal);
-      if (result.settled) stop.abort();
-      return result;
+      try {
+        return await waitOne(terminal, timeoutMs, stop.signal);
+      } finally {
+        // The first to settle, time out or fail ends the others: a rejection must
+        // not leave them holding sockets or `hc wait` processes until the timeout.
+        stop.abort();
+      }
     }),
   );
+  const results: WaitResult[] = [];
+  for (const outcome of outcomes) {
+    if (outcome.status === "rejected") {
+      throw outcome.reason instanceof Error ? outcome.reason : new Error(String(outcome.reason));
+    }
+    results.push(outcome.value);
+  }
+  return results;
 }
 
 async function waitOne(

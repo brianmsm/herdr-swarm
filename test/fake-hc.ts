@@ -188,10 +188,16 @@ class Core {
     this.socketPath = socketPath;
   }
 
-  async dispatch(args: string[], caller: string | undefined, cwd: string): Promise<CliResult> {
+  /** `signal` fires when the hc client went away; a pending `wait` then ends like hc's would. */
+  async dispatch(
+    args: string[],
+    caller: string | undefined,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<CliResult> {
     const [command, ...rest] = args;
     try {
-      const stdout = await this.handle(command ?? "", rest, caller, cwd);
+      const stdout = await this.handle(command ?? "", rest, caller, cwd, signal);
       return { stdout, stderr: "", code: 0 };
     } catch (err) {
       const e = err instanceof FakeError ? err : new FakeError("internal", String(err));
@@ -205,6 +211,7 @@ class Core {
     args: string[],
     caller: string | undefined,
     cwd: string,
+    signal?: AbortSignal,
   ): Promise<string> {
     const flags = parseFlags(args);
     switch (command) {
@@ -227,7 +234,7 @@ class Core {
       case "read":
         return this.read(flags);
       case "wait":
-        return this.wait(flags);
+        return this.wait(flags, signal);
       case "interrupt": {
         const t = this.requireLive(flags.rest[0]);
         this.type(t, "\x1b");
@@ -431,21 +438,30 @@ class Core {
     for (const fn of [...t.waiters]) fn();
   }
 
-  /** Resolve true when `cond()` holds within `ms`, re-checked on every status change or exit. */
-  private until(t: FakeTerminal, cond: () => boolean, ms: number): Promise<boolean> {
+  /** Resolve true when `cond()` holds within `ms`, re-checked on every status change or
+   *  exit; false on the deadline or when `signal` fires. Pending ones show in `t.waiters`. */
+  private until(
+    t: FakeTerminal,
+    cond: () => boolean,
+    ms: number,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
     return new Promise((resolve) => {
       if (cond()) return resolve(true);
-      const timer = setTimeout(() => {
-        t.waiters.delete(check);
-        resolve(false);
-      }, ms);
-      const check = (): void => {
-        if (!cond()) return;
+      if (signal?.aborted) return resolve(false);
+      const done = (value: boolean): void => {
         clearTimeout(timer);
         t.waiters.delete(check);
-        resolve(true);
+        signal?.removeEventListener("abort", onAbort);
+        resolve(value);
+      };
+      const onAbort = (): void => done(false);
+      const timer = setTimeout(() => done(false), ms);
+      const check = (): void => {
+        if (cond()) done(true);
       };
       t.waiters.add(check);
+      signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
 
@@ -491,7 +507,7 @@ class Core {
     return flags.bools.has("json") ? `${JSON.stringify(result)}\n` : `${text}\n`;
   }
 
-  private async wait(flags: Flags): Promise<string> {
+  private async wait(flags: Flags, signal?: AbortSignal): Promise<string> {
     const t = this.require(flags.rest[0]);
     const timeoutMs = Number(flags.values.timeout ?? 60) * 1000;
     let reason: string;
@@ -502,6 +518,7 @@ class Core {
         t,
         () => t.state === "finished" || t.status?.state !== "working",
         timeoutMs,
+        signal,
       );
       reason = !changed ? "timeout" : (t.state as string) === "finished" ? "exit" : "status";
     }
@@ -643,10 +660,13 @@ export async function startFakeHc(
       const line = buffer.slice(0, nl);
       buffer = "";
       const req = JSON.parse(line) as { args: string[]; caller?: string; cwd: string };
-      void core.dispatch(req.args, req.caller, req.cwd).then((res) => {
+      void core.dispatch(req.args, req.caller, req.cwd, gone.signal).then((res) => {
         socket.end(`${JSON.stringify(res)}\n`);
       });
     });
+    // The shim process died (its caller aborted): nothing waits for the answer.
+    const gone = new AbortController();
+    socket.on("close", () => gone.abort());
     socket.on("error", () => socket.destroy());
   });
   await new Promise<void>((resolve, reject) => {
