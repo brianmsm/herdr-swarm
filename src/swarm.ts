@@ -6,7 +6,12 @@
 import path from "node:path";
 
 import type { Permissions } from "./bridge.ts";
-import { connectBridge, resolveEndpoint, type BridgeClient } from "./ctl.ts";
+import {
+  connectBridge,
+  resolveEndpoint,
+  type BridgeClient,
+  type NotificationListener,
+} from "./ctl.ts";
 import { hc, hcGet, hcJson, type HcTerminal } from "./hc.ts";
 import type { Status } from "./osc.ts";
 import { resolveAgent } from "./registry.ts";
@@ -277,13 +282,9 @@ async function waitForBridge(address: string): Promise<HcTerminal> {
   }
   let ready: Status | null;
   try {
-    ready = await withBridge(info, async (client, hello) => {
-      if (hello.state.sessionId) return hello.state.status;
-      const first = client.waitFor((method) => method === "status" || method === "exit");
-      const left = Math.max(1000, deadline - Date.now());
-      const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), left).unref());
-      const params = await Promise.race([first, timeout]);
-      return params === null ? null : (params as Status);
+    ready = await withBridge(info, (_client, hello, inbox) => {
+      if (hello.state.sessionId) return Promise.resolve(hello.state.status);
+      return firstReport(inbox, Math.max(1000, deadline - Date.now()));
     });
   } catch (err) {
     const now = await hcGet(address).catch(() => info);
@@ -295,6 +296,28 @@ async function waitForBridge(address: string): Promise<HcTerminal> {
     throw new Error(`${address}: the agent failed to start: ${ready.msg ?? "unknown reason"}`);
   }
   return info;
+}
+
+/** The bridge's first `status` or `exit` notification, or null once `timeoutMs` passed. */
+function firstReport(inbox: Inbox, timeoutMs: number): Promise<Status | null> {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const timer = setTimeout(() => finish(null), timeoutMs).unref();
+    const finish = (result: Status | null | Error): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      inbox.on(null);
+      if (result instanceof Error) reject(result);
+      else resolve(result);
+    };
+    const on: NotificationListener = (method, params) => {
+      if (method === "status" || method === "exit") finish(params as Status);
+      else if (method === "__closed__") finish(new Error("connection closed"));
+    };
+    for (const e of inbox.drain()) if (!done) on(e.method, e.params);
+    if (!done) inbox.on(on);
+  });
 }
 
 async function exitedEarly(address: string, info: HcTerminal): Promise<Error> {
@@ -597,23 +620,27 @@ async function waitBridge(
   timeoutMs: number,
   signal: AbortSignal,
 ): Promise<WaitResult> {
-  const endpoint = await resolveEndpoint(info.address, undefined, info);
-  const { client, hello } = await connectBridge(endpoint, CLIENT_NAME);
-  try {
-    const first = (hello as Hello).state;
+  return withBridge(info, async (client, hello, inbox) => {
+    const first = hello.state;
     const model = modelFrom(first);
     let reason = settledReason(model);
+    // What arrived with the hello reply is newer than its snapshot (the bridge
+    // broadcasts to a client only after answering its hello): fold it in first.
+    for (const e of inbox.drain()) {
+      if (reason !== null) break;
+      if (applyNotification(model, e.method, e.params)) reason = settledReason(model);
+    }
     if (reason === null) {
       reason = await new Promise<WaitReason | null>((resolve) => {
         const finish = (r: WaitReason | null): void => {
           clearTimeout(timer);
-          off();
+          inbox.on(null);
           signal.removeEventListener("abort", onAbort);
           resolve(r);
         };
         const onAbort = (): void => finish(null);
         const timer = setTimeout(() => finish(null), timeoutMs);
-        const off = client.onNotification((method, params) => {
+        inbox.on((method, params) => {
           if (!applyNotification(model, method, params)) return;
           const r = settledReason(model);
           if (r) finish(r);
@@ -642,9 +669,7 @@ async function waitBridge(
       pendingPermissions: model.pending,
       exit: model.exit,
     };
-  } finally {
-    client.end();
-  }
+  });
 }
 
 // ---- read ---------------------------------------------------------------------------
@@ -722,15 +747,49 @@ function capTail(text: string, maxChars: number): string {
 
 // ---- helpers ----------------------------------------------------------------------
 
+interface Notification {
+  method: string;
+  params: unknown;
+}
+
+/**
+ * The notifications of one bridge connection, held until something listens.
+ * Registered before `hello` goes out, it catches what the bridge sends in the
+ * same chunk as the reply; `drain` hands those over in order, `on` takes the
+ * live ones from then on.
+ */
+class Inbox {
+  private queued: Notification[] = [];
+  private handler: NotificationListener | null = null;
+
+  readonly push: NotificationListener = (method, params) => {
+    if (this.handler) this.handler(method, params);
+    else this.queued.push({ method, params });
+  };
+
+  /** Everything held so far, oldest first; the inbox forgets it. */
+  drain(): Notification[] {
+    const out = this.queued;
+    this.queued = [];
+    return out;
+  }
+
+  /** Deliver what comes next to `fn`; `null` holds notifications again. */
+  on(fn: NotificationListener | null): void {
+    this.handler = fn;
+  }
+}
+
 /** Connect to a bridge for one call: `hello`, run `fn`, end the connection. */
 async function withBridge<T>(
   info: HcTerminal,
-  fn: (client: BridgeClient, hello: Hello) => Promise<T>,
+  fn: (client: BridgeClient, hello: Hello, inbox: Inbox) => Promise<T>,
 ): Promise<T> {
   const endpoint = await resolveEndpoint(info.address, undefined, info);
-  const { client, hello } = await connectBridge(endpoint, CLIENT_NAME);
+  const inbox = new Inbox();
+  const { client, hello } = await connectBridge(endpoint, CLIENT_NAME, inbox.push);
   try {
-    return await fn(client, hello as Hello);
+    return await fn(client, hello as Hello, inbox);
   } finally {
     client.end();
   }

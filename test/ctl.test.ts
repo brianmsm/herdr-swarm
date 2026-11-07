@@ -1,6 +1,7 @@
+import net from "node:net";
 import { describe, expect, it } from "vitest";
 
-import { parseCtlArgs } from "../src/ctl.ts";
+import { connectBridge, parseCtlArgs } from "../src/ctl.ts";
 import { buildSpawnArgs } from "../src/spawn.ts";
 
 describe("ctl argument parsing", () => {
@@ -102,5 +103,49 @@ describe("spawn argument building", () => {
     const args = buildSpawnArgs({ agent: "claude-acp", task: "-n is not a flag" });
     expect(args.at(-1)).toBe("--task=-n is not a flag");
     expect(args.filter((a) => a === "--task")).toEqual([]);
+  });
+});
+
+describe("connectBridge", () => {
+  it("hands the listener a notification sent in the same chunk as the hello reply", async () => {
+    // A bridge stand-in: refuses the first token, and answers a good hello with the
+    // reply and a turn.end in one write, so both reach the client in one chunk.
+    const server = net.createServer((socket) => {
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => {
+        const req = JSON.parse(chunk.trim()) as {
+          id: number;
+          method: string;
+          params: { token: string };
+        };
+        if (req.method !== "hello") return;
+        if (req.params.token !== "good") {
+          const error = { code: -32001, message: "unauthorized" };
+          socket.end(`${JSON.stringify({ jsonrpc: "2.0", id: req.id, error })}\n`);
+          return;
+        }
+        const reply = { jsonrpc: "2.0", id: req.id, result: { bridge: {}, state: { turn: 1 } } };
+        const ended = { jsonrpc: "2.0", method: "turn.end", params: { turn: 1 } };
+        socket.write(`${JSON.stringify(reply)}\n${JSON.stringify(ended)}\n`);
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as net.AddressInfo).port;
+    const seen: [string, unknown][] = [];
+    try {
+      const { client, hello } = await connectBridge(
+        { port, tokens: ["bad", "good"] },
+        "test",
+        (method, params) => seen.push([method, params]),
+      );
+      expect(hello).toEqual({ bridge: {}, state: { turn: 1 } });
+      expect(seen).toEqual([["turn.end", { turn: 1 }]]);
+      // The refused connection's close never reaches the listener.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(seen).toHaveLength(1);
+      client.end();
+    } finally {
+      server.close();
+    }
   });
 });

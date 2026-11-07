@@ -213,20 +213,31 @@ export class BridgeClient {
   }
 }
 
-/** Connect and authenticate, trying each candidate token in order. */
+export type NotificationListener = (method: string, params: unknown) => void;
+
+/**
+ * Connect and authenticate, trying each candidate token in order. `listener`
+ * is registered before `hello` goes out: the client dispatches every line of a
+ * chunk at once, so a notification that shares a chunk with the hello reply
+ * would otherwise be lost. It sees nothing from a connection whose token was
+ * refused.
+ */
 export async function connectBridge(
   endpoint: Endpoint,
   clientName: string,
+  listener?: NotificationListener,
 ): Promise<{ client: BridgeClient; hello: unknown }> {
   let lastError: Error | null = null;
   for (const token of endpoint.tokens) {
     const client = new BridgeClient();
+    const off = listener ? client.onNotification(listener) : null;
     await client.connect(endpoint.port);
     try {
       const hello = await client.request("hello", { token, client: clientName });
       return { client, hello };
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
+      off?.();
       client.end();
       if ((lastError as { code?: number }).code !== -32001) throw lastError;
     }

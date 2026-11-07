@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -266,6 +267,75 @@ describe("swarm library", () => {
     expect(gone).toMatchObject({ settled: true, reason: "exit" });
     // Started without --no-notify: hc types the exit note into t1, which runs it as a prompt.
     expect(await readUntil("t1", "exited (")).toContain(`> <hc>${terminal} exited (`);
+  });
+
+  it("sees a turn.end that arrives in the same chunk as the hello reply", async () => {
+    // A scripted bridge: hello shows turn 1 running, and the same write carries its
+    // turn.end; `state` afterwards has the finished turn. A client that listens
+    // only after hello returns would miss the turn.end and wait out the timeout.
+    const snapshot = (running: boolean): State => ({
+      status: { state: running ? "working" : "done" },
+      sessionId: "s",
+      turn: 1,
+      running,
+      queued: 0,
+      transcript: running
+        ? [{ turn: 1, role: "user", text: "hi" }]
+        : [
+            { turn: 1, role: "user", text: "hi" },
+            { turn: 1, role: "agent", text: "pong from the wire" },
+          ],
+      toolCalls: {},
+      plan: null,
+      modes: { available: [], current: null },
+      commands: [],
+      pendingPermissions: [],
+      lastStopReason: running ? null : "end_turn",
+      error: null,
+    });
+    const server = net.createServer((socket) => {
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => {
+        for (const line of chunk.split("\n").filter(Boolean)) {
+          const req = JSON.parse(line) as { id: number; method: string };
+          const reply = (result: unknown): string =>
+            `${JSON.stringify({ jsonrpc: "2.0", id: req.id, result })}\n`;
+          if (req.method === "hello") {
+            const params = { turn: 1, stopReason: "end_turn" };
+            const ended = { jsonrpc: "2.0", method: "turn.end", params };
+            socket.write(
+              `${reply({ bridge: {}, state: snapshot(true) })}${JSON.stringify(ended)}\n`,
+            );
+          } else if (req.method === "state") socket.write(reply(snapshot(false)));
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as net.AddressInfo).port;
+    // Registered with hc as a bridge: the port label and a token file are all wait needs.
+    const started = await fake.run(
+      ["sleep", "60"],
+      ["--no-notify", "--label", "herdr.swarm=acp", "--label", `herdr.swarm.port=${port}`],
+      "t1",
+    );
+    const terminal = started.address as string;
+    mkdirSync(path.join(fake.home, ".herdr", "swarm"), { recursive: true });
+    writeFileSync(path.join(fake.home, ".herdr", "swarm", `${terminal}.token`), "scripted\n");
+    try {
+      const [result] = await wait([terminal], 5);
+      expect(result).toMatchObject({
+        terminal,
+        settled: true,
+        reason: "turn_end",
+        status: "done",
+        stopReason: "end_turn",
+        turn: 1,
+        reply: "pong from the wire",
+      });
+    } finally {
+      await fake.cli(["kill", terminal]);
+      server.close();
+    }
   });
 
   it("stops the other waiters when one of them fails", async () => {
