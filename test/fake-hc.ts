@@ -564,10 +564,12 @@ class Core {
       const eq = pair.indexOf("=");
       if (eq > 0) env[pair.slice(0, eq)] = pair.slice(eq + 1);
     }
-    const file = findOnPath(argv[0]!, env);
+    const cwd = flags.values.cwd ? path.resolve(this.home, flags.values.cwd) : this.home;
+    // No shell: a relative program is from the cwd, a bare one from PATH.
+    const program = argv[0]!.includes("/") ? path.resolve(cwd, argv[0]!) : argv[0]!;
+    const file = findOnPath(program, env);
     if (!file) throw new FakeError("spawn_failed", `${argv[0]}: not found`, "install it there");
     const started = Date.now();
-    const cwd = flags.values.cwd ? path.resolve(this.home, flags.values.cwd) : this.home;
     const child = spawn(file, argv.slice(1), { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
@@ -907,14 +909,17 @@ export async function startFakeHc(
   for (const key of Object.keys(base)) if (key.startsWith("HC_")) delete base[key];
   delete base.FAKE_HC_MACHINE;
   const nodeDir = path.dirname(process.execPath);
-  // Without the shim dir, the PATH is node and the system dirs only: this machine's
-  // own ~/.local/bin (a real herdr-swarm) must not stand in for the missing one.
+  // Without herdr-swarm, the PATH is hc (always on its own machine), node and the
+  // system dirs only: this machine's own ~/.local/bin (a real herdr-swarm) must not
+  // stand in for the missing one.
+  const hcOnlyDir = path.join(binDir, "hc-only");
+  mkdirSync(hcOnlyDir, { recursive: true });
   const envFor = (machineHome: string, name: string, withShim: boolean): NodeJS.ProcessEnv => ({
     ...base,
     HOME: machineHome,
     PATH: withShim
       ? [binDir, nodeDir, base.PATH ?? ""].filter(Boolean).join(":")
-      : [nodeDir, "/usr/bin", "/bin"].join(":"),
+      : [hcOnlyDir, nodeDir, "/usr/bin", "/bin"].join(":"),
     ...(name ? { FAKE_HC_MACHINE: name } : {}),
   });
   const shim = (file: string, body: string): void => {
@@ -923,6 +928,10 @@ export async function startFakeHc(
   };
   const self = fileURLToPath(import.meta.url);
   shim("hc", `FAKE_HC_SOCKET="${socketPath}" exec "${process.execPath}" "${self}" cli "$@"`);
+  shim(
+    "hc-only/hc",
+    `FAKE_HC_SOCKET="${socketPath}" exec "${process.execPath}" "${self}" cli "$@"`,
+  );
   shim("herdr-swarm", `exec "${process.execPath}" "${path.join(ROOT, "src", "cli.ts")}" "$@"`);
 
   const cores = new Map<string, Core>();

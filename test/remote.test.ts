@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -61,8 +61,16 @@ beforeAll(async () => {
   sb = makeSandbox();
   fake = await startFakeHc(sb.dir, {
     env: sb.env,
-    machines: { lab: {}, bare: { herdrSwarm: false } },
+    machines: { lab: {}, bare: { herdrSwarm: false }, homeonly: { herdrSwarm: false } },
   });
+  // homeonly: herdr-swarm is not on the core's PATH, only where install-remote puts it.
+  const wrapperDir = path.join(fake.machine("homeonly").home, ".local", "bin");
+  mkdirSync(wrapperDir, { recursive: true });
+  writeFileSync(
+    path.join(wrapperDir, "herdr-swarm"),
+    readFileSync(path.join(fake.binDir, "herdr-swarm")),
+    { mode: 0o755 },
+  );
   // Templates live on the machine that runs them.
   const templates = path.join(fake.machine("lab").home, ".config", "herdr-core", "templates");
   mkdirSync(templates, { recursive: true });
@@ -109,6 +117,7 @@ describe("addresses and hc helpers", () => {
     expect(machines.map((m) => [m.name, m.state])).toEqual([
       ["lab", "connected"],
       ["bare", "connected"],
+      ["homeonly", "connected"],
     ]);
   });
 
@@ -342,8 +351,11 @@ describe("a machine without herdr-swarm", () => {
     expect(done!.reply).toContain("pong");
     expect(lacksSwarm("bare")).toBe(true);
     const since = fake.state.commands.slice(before);
-    // One exec that found nothing, then hc itself.
-    expect(since.filter((c) => c[0] === "exec")).toHaveLength(1);
+    // The name, then the wrapper: neither there, then hc itself.
+    expect(since.filter((c) => c[0] === "exec").map((c) => c[c.indexOf("--") + 1])).toEqual([
+      "herdr-swarm",
+      ".local/bin/herdr-swarm",
+    ]);
     expect(since.some((c) => c[0] === "wait" && c[1] === "bare/t1")).toBe(true);
 
     const sent = await prompt(child.terminal, "again");
@@ -368,6 +380,36 @@ describe("a machine without herdr-swarm", () => {
     expect(fake.state.commands.at(-1)).toEqual(["interrupt", "bare/t1"]);
     await kill(child.terminal);
     for (let i = 0; i < 50 && fake.get(child.terminal)!.state !== "finished"; i++) await sleep(100);
+    expect(fake.get(child.terminal)!.state).toBe("finished");
+  }, 30_000);
+
+  it("is still driven through exec when only ~/.local/bin/herdr-swarm is there", async () => {
+    forgetMachines();
+    const child = await spawnChild({ agent: "fake", task: "ping", on: "homeonly" });
+    const [done] = await wait([child.terminal], 10);
+    expect(done).toMatchObject({
+      terminal: child.terminal,
+      settled: true,
+      reason: "turn_end",
+      reply: "pong",
+    });
+    // The bare name failed to start there; the wrapper, relative to the home, answered.
+    expect(
+      execs("homeonly")
+        .map((argv) => argv[0])
+        .slice(0, 2),
+    ).toEqual(["herdr-swarm", ".local/bin/herdr-swarm"]);
+    expect(await prompt(child.terminal, "again")).toEqual({ turn: 2 });
+    // Remembered: no second try of the bare name.
+    expect(execs("homeonly").filter((argv) => argv[0] === "herdr-swarm")).toHaveLength(1);
+    expect(execs("homeonly").at(-1)![0]).toBe(".local/bin/herdr-swarm");
+    expect(lacksSwarm("homeonly")).toBe(false);
+    const members = await listSwarm();
+    expect(members.find((m) => m.terminal === child.terminal)).toMatchObject({
+      machine: "homeonly",
+      driver: "exec",
+    });
+    await kill(child.terminal, false);
     expect(fake.get(child.terminal)!.state).toBe("finished");
   }, 30_000);
 

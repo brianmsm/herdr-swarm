@@ -20,6 +20,10 @@ const PROBE_TIMEOUT_SECONDS = 30;
 const noSwarm = new Set<string>();
 /** Machines where a probe found it, for this process: `ls` asks once. */
 const hasSwarm = new Set<string>();
+/** Per machine, the program that answered: `herdr-swarm` from PATH, or the wrapper. */
+const programs = new Map<string, string>();
+/** What install-remote writes, relative to the home `hc exec` runs in. */
+const WRAPPER = ".local/bin/herdr-swarm";
 
 /** Thrown when the terminal's machine has no herdr-swarm: the caller drives it through hc. */
 export class NoSwarmThere extends Error {
@@ -43,6 +47,7 @@ export function lacksSwarm(machine: string): boolean {
 export function forgetMachines(): void {
   noSwarm.clear();
   hasSwarm.clear();
+  programs.clear();
 }
 
 /**
@@ -63,28 +68,39 @@ function notFound(err: HcError): boolean {
   return err.kind === "spawn_failed";
 }
 
-/** Run `argv` on `machine`; a missing program there is remembered and reported as NoSwarmThere. */
-async function execThere(
+/**
+ * Run `herdr-swarm <args>` on `machine`. `hc exec` runs it without a shell,
+ * so a core whose PATH lacks ~/.local/bin cannot find the name: the wrapper
+ * install-remote wrote is tried next, relative to the home exec runs in. The
+ * program that answered is remembered; neither answering means no
+ * herdr-swarm there (NoSwarmThere, remembered too).
+ */
+async function execSwarm(
   machine: string,
-  argv: string[],
+  args: string[],
   opts: { timeoutSeconds: number; signal?: AbortSignal },
 ): Promise<HcExecResult> {
   if (noSwarm.has(machine)) throw new NoSwarmThere(machine);
-  let res: HcExecResult;
-  try {
-    res = await hcExec(machine, argv, opts);
-  } catch (err) {
-    if (err instanceof HcError && notFound(err)) {
-      noSwarm.add(machine);
-      throw new NoSwarmThere(machine, err);
+  const known = programs.get(machine);
+  const candidates = known ? [known] : ["herdr-swarm", WRAPPER];
+  let missing: HcError | undefined;
+  for (const program of candidates) {
+    let res: HcExecResult;
+    try {
+      res = await hcExec(machine, [program, ...args], opts);
+    } catch (err) {
+      if (err instanceof HcError && notFound(err)) {
+        missing = err;
+        continue;
+      }
+      throw err;
     }
-    throw err;
+    if (res.code === 127 && /not found/i.test(res.stderr)) continue;
+    programs.set(machine, program);
+    return res;
   }
-  if (res.code === 127 && /not found/i.test(res.stderr)) {
-    noSwarm.add(machine);
-    throw new NoSwarmThere(machine);
-  }
-  return res;
+  noSwarm.add(machine);
+  throw new NoSwarmThere(machine, missing);
 }
 
 export interface RemoteOpOptions {
@@ -105,7 +121,7 @@ export async function remoteOp<T>(
 ): Promise<T> {
   const { machine, terminal } = splitAddress(address);
   if (machine === null) throw new Error(`${address} is not on a machine`);
-  const res = await execThere(machine, ["herdr-swarm", op, terminal, "--json", ...args], {
+  const res = await execSwarm(machine, [op, terminal, "--json", ...args], {
     timeoutSeconds: opts.timeoutSeconds ?? OP_TIMEOUT_SECONDS,
     ...(opts.signal ? { signal: opts.signal } : {}),
   });
@@ -129,7 +145,7 @@ export async function probeSwarm(machine: string): Promise<boolean> {
   if (noSwarm.has(machine)) return false;
   if (hasSwarm.has(machine)) return true;
   try {
-    const res = await execThere(machine, ["herdr-swarm", "--version"], {
+    const res = await execSwarm(machine, ["--version"], {
       timeoutSeconds: PROBE_TIMEOUT_SECONDS,
     });
     if (res.code === 0) hasSwarm.add(machine);
