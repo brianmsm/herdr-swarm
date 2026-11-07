@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { formatAgents, listAgents } from "./agents.ts";
 import { runBridge, type Permissions } from "./bridge.ts";
 import { parseCtlArgs, runCtl } from "./ctl.ts";
+import { runMcp } from "./mcp.ts";
 import { runSpawn } from "./spawn.ts";
 import { formatSwarm, listSwarm } from "./swarm.ts";
 import { ensureNodeOnPath } from "./paths.ts";
@@ -17,6 +18,7 @@ usage:
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
   herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME]
   herdr-swarm ls [--json] [--all]
+  herdr-swarm mcp
 `;
 
 function permissions(value: string | undefined): Permissions {
@@ -77,6 +79,9 @@ async function main(argv: string[]): Promise<number> {
     }
     case "ctl":
       return runCtl(parseCtlArgs(rest));
+    case "mcp":
+      if (rest.length > 0) throw new Error("mcp takes no arguments");
+      return runMcp();
     case "ls": {
       const { values } = parseArgs({
         args: rest,
