@@ -11,7 +11,8 @@ import {
 import { ClientFactory, type Client, type RequestOptions } from "@a2a-js/sdk/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { startA2aServer, stateName, type A2aServer } from "../src/a2a-server.ts";
+import { stateName } from "../src/a2a-client.ts";
+import { startA2aServer, type A2aServer } from "../src/a2a-server.ts";
 import type { Status } from "../src/osc.ts";
 import { VERSION } from "../src/version.ts";
 import { startFakeHc, type FakeHc, type FakeTerminal } from "./fake-hc.ts";

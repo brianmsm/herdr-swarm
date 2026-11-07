@@ -17,6 +17,7 @@ import type { Status } from "./osc.ts";
 import { resolveAgent } from "./registry.ts";
 import { buildSpawnArgs, buildTemplateArgs, type HcRunOptions } from "./spawn.ts";
 import { toolCallLine, type PermissionRequest, type State } from "./state.ts";
+import { sleep } from "./util.ts";
 
 export const CLIENT_NAME = "herdr-swarm mcp";
 /** `reply` keeps this many characters of the last turn's agent text. */
@@ -886,8 +887,4 @@ async function pollUntil(
     if (Date.now() >= deadline) return false;
     await sleep(stepMs);
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
 }

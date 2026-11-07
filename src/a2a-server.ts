@@ -17,7 +17,6 @@ import {
   Role,
   SSE_HEADERS,
   TaskState,
-  taskStateToJSON,
   type Artifact,
   type Message,
   type Part,
@@ -44,6 +43,8 @@ import { oscClear, oscReport, type Status } from "./osc.ts";
 import { a2aTokenFile } from "./paths.ts";
 import { resolveAgent } from "./registry.ts";
 import { cancel, kill, lastAgentText, prompt, spawnChild, wait, whoami } from "./swarm.ts";
+import { stateName } from "./a2a-client.ts";
+import { errorMessage } from "./util.ts";
 import { VERSION } from "./version.ts";
 
 export const A2A_DEFAULTS = {
@@ -427,11 +428,6 @@ function roleOf(context: ServerCallContext): string | null {
 
 function stamp(): string {
   return new Date().toISOString();
-}
-
-/** `TASK_STATE_WORKING` as `WORKING`. */
-export function stateName(state: TaskState): string {
-  return taskStateToJSON(state).replace(/^TASK_STATE_/, "");
 }
 
 class Daemon implements AgentExecutor {
@@ -931,10 +927,6 @@ class Daemon implements AgentExecutor {
     }
     res.end();
   }
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 function headerValue(req: http.IncomingMessage, name: string): string | undefined {

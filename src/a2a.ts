@@ -22,6 +22,7 @@ import {
 import { A2A_DEFAULTS, runA2aServe, type A2aServeOptions, type A2aStatus } from "./a2a-server.ts";
 import { hc, hcGet, hcJson, type HcTerminal } from "./hc.ts";
 import { a2aTokenFile } from "./paths.ts";
+import { sleep } from "./util.ts";
 
 export const A2A_USAGE = `usage:
   herdr-swarm a2a start [serve options] [--json]
@@ -367,10 +368,6 @@ async function cancelTask(args: string[]): Promise<number> {
 
 function print(json: boolean | undefined, value: unknown, text: string): void {
   process.stdout.write(json ? `${JSON.stringify(value, null, 2)}\n` : `${text}\n`);
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export async function runA2a(argv: string[]): Promise<number> {

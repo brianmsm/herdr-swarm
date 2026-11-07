@@ -28,6 +28,7 @@ import {
 
 import { remotesFile } from "./paths.ts";
 import { capTail, REPLY_CAP } from "./swarm.ts";
+import { errorMessage, sleep } from "./util.ts";
 
 export type AuthHeader = "Authorization" | "X-API-Key";
 
@@ -557,12 +558,4 @@ export async function listRemotes(
         return summary;
       }),
   );
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
