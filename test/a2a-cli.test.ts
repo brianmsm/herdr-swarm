@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -299,6 +300,40 @@ describe("a2a start, status and stop under hc", () => {
     const text = await a2a("status");
     expect(text.stdout).toContain(`a2a daemon in t2: ${info.url}`);
     expect(text.stdout).toContain(`token: ${tokenFile}`);
+
+    // status dials the URL the daemon published, not 127.0.0.1 plus the port: a
+    // canned server on another port, named by the label, answers instead.
+    const seen: string[] = [];
+    const canned = http.createServer((req, res) => {
+      seen.push(`${req.method} ${req.url} ${req.headers.authorization ?? ""}`);
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify({
+          name: "canned",
+          version: "0",
+          url: "http://elsewhere",
+          tokenFile,
+          terminal: null,
+          agent: "fake",
+          roles: [],
+          uptimeSeconds: 1,
+          tasks: [],
+          children: [],
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => canned.listen(0, "127.0.0.1", resolve));
+    const cannedUrl = `http://127.0.0.1:${(canned.address() as { port: number }).port}`;
+    try {
+      await fake.cli(["label", "t2", `herdr.a2a.url=${cannedUrl}`]);
+      const viaLabel = await a2a("status", "--json");
+      expect(JSON.parse(viaLabel.stdout)).toMatchObject({ name: "canned", terminal: "t2" });
+      const token = readFileSync(tokenFile, "utf8").trim();
+      expect(seen).toEqual([`GET /status Bearer ${token}`]);
+    } finally {
+      canned.close();
+      await fake.cli(["label", "t2", `herdr.a2a.url=${info.url}`]);
+    }
 
     await expect(a2a("start", "--agent", "fake")).rejects.toThrow(/already running in t2/);
     expect(fake.state.commands.filter((c) => c[0] === "run")).toHaveLength(2);

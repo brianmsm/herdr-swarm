@@ -214,7 +214,10 @@ async function status(args: string[]): Promise<number> {
   if (!port) throw new Error(`the a2a daemon in ${running.address} has not published its port yet`);
   const tokenPath = labels["herdr.a2a.token"] ?? a2aTokenFile();
   const token = readFileSync(tokenPath, "utf8").trim();
-  const res = await fetch(`http://127.0.0.1:${port}/status`, {
+  // The URL the daemon published (a proxy, another bind address); the port alone
+  // is the fallback for a daemon that has not labelled it.
+  const base = (labels["herdr.a2a.url"] ?? `http://127.0.0.1:${port}`).replace(/\/+$/, "");
+  const res = await fetch(`${base}/status`, {
     headers: { Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
   });
