@@ -255,7 +255,9 @@ one turn of that child.
    spawns a child through `spawnChild` (`template` or `agent`, `task` = the
    message text, `parent` = the daemon's terminal, `permissions: bypass`,
    `name` = `<role>-<contextId prefix>`); an existing one gets `prompt`.
-   State `WORKING`.
+   State `WORKING`. A message carrying the `taskId` of a running task
+   continues it: the text is prompted to the same child and the task
+   completes with the last turn's text.
 2. The daemon `wait`s on the child. `turn_end` publishes one text artifact
    (the agent text of the turn, from `read`; `lastChunk: true`) and
    `COMPLETED`. `error` and `exit` publish `FAILED` with the message.

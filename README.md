@@ -328,7 +328,9 @@ running, and `delegate_wait` resumes it (`SubscribeToTask`, falling back
 to `GetTask` polling). The same wait cap applies as to `wait`. `reply` is
 the text of the task's artifacts, capped like `wait`'s reply; `message` is
 the last status message (a `FAILED` reason). Reuse `contextId` to keep
-talking to the same remote child. The instructions list the configured
+talking to the same remote child. A `taskId` of a task that is still
+running continues it: the text goes to the same child as a follow-up
+prompt, and the task completes with the agent text of the last turn. The instructions list the configured
 remotes by name next to the templates.
 
 ## Templates

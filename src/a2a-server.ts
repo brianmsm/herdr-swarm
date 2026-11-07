@@ -408,6 +408,9 @@ interface RunningTask {
   abort: AbortController;
   /** The bus of the request that started the task: where its final state goes. */
   bus: ExecutionEventBus;
+  /** The child's terminal once the turn is on its way; null when it never got there. */
+  started: Promise<string | null>;
+  setStarted: (terminal: string | null) => void;
   done: Promise<void>;
   finish: () => void;
 }
@@ -528,15 +531,29 @@ class Daemon implements AgentExecutor {
   async execute(ctx: RequestContext, bus: ExecutionEventBus): Promise<void> {
     const { taskId, contextId } = ctx;
     const running = this.tasks.get(taskId);
+    const message = ctx.userMessage;
     if (running) {
-      // A second message for a task that is still running joins it: the SDK
-      // would otherwise end the task's bus when this call returned.
+      // A message for a task still running continues its turn: the text goes to
+      // the child as a follow-up prompt (a bridge queues it) and this call ends
+      // with the task, whose artifact is the agent text of the last turn. The
+      // SDK would end the task's bus if this call returned earlier.
+      const terminal = await running.started;
+      if (terminal && !running.cancelled) {
+        try {
+          await prompt(terminal, messageText(message));
+        } catch (err) {
+          process.stderr.write(
+            `herdr-swarm a2a: follow-up for ${taskId} lost: ${errorMessage(err)}\n`,
+          );
+        }
+      }
       await running.done;
       return;
     }
-    const message = ctx.userMessage;
     let finish!: () => void;
     const done = new Promise<void>((resolve) => (finish = resolve));
+    let setStarted!: (terminal: string | null) => void;
+    const started = new Promise<string | null>((resolve) => (setStarted = resolve));
     const entry: RunningTask = {
       taskId,
       contextId,
@@ -547,6 +564,8 @@ class Daemon implements AgentExecutor {
       cancelled: false,
       abort: new AbortController(),
       bus,
+      started,
+      setStarted,
       done,
       finish,
     };
@@ -566,6 +585,7 @@ class Daemon implements AgentExecutor {
       await this.runTask(entry, message, bus);
     } finally {
       this.tasks.delete(taskId);
+      entry.setStarted(null);
       entry.finish();
       this.report();
     }
@@ -679,6 +699,7 @@ class Daemon implements AgentExecutor {
       return;
     }
     entry.terminal = child.terminal;
+    entry.setStarted(child.terminal);
     try {
       if (entry.cancelled) {
         // Cancelled while the child was starting: the turn is queued there.

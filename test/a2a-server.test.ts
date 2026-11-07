@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { stateName } from "../src/a2a-client.ts";
 import { startA2aServer, type A2aServer } from "../src/a2a-server.ts";
-import type { Status } from "../src/osc.ts";
+import { parseReports, type Status } from "../src/osc.ts";
 import { VERSION } from "../src/version.ts";
 import { startFakeHc, type FakeHc, type FakeTerminal } from "./fake-hc.ts";
 import { makeSandbox, sleep, type Sandbox } from "./helpers.ts";
@@ -674,6 +674,66 @@ describe("a child that starts its turn late", () => {
       expect(text(task.status?.message)).toBe("");
       expect(task.status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
       expect(text(task.artifacts[0])).toContain("tardy got it");
+    } finally {
+      await own.close();
+    }
+  }, 20_000);
+});
+
+describe("a message for a running task", () => {
+  it("continues the turn: the text reaches the child and the task completes once", async () => {
+    writeFileSync(
+      path.join(fake.home, ".config", "herdr-core", "templates", "pokey.md"),
+      "---\nname: pokey\ndescription: Takes a moment\ncommand: FAKE_DELAY_MS=1500 exec herdr-swarm run fake\n---\nYou are pokey.\n",
+    );
+    const own = await startA2aServer({
+      port: 0,
+      name: "joining swarm",
+      agent: "fake",
+      taskTimeoutSeconds: 30,
+      tokenFile: path.join(sb.dir, "a2a.token"),
+    });
+    try {
+      const pokey = await new ClientFactory().createFromUrl(
+        own.url,
+        "/pokey/.well-known/agent-card.json",
+      );
+      const states: string[] = [];
+      let ids: { taskId: string; contextId: string } | null = null;
+      let gotIds!: () => void;
+      const haveIds = new Promise<void>((resolve) => (gotIds = resolve));
+      const streamed = (async () => {
+        for await (const event of pokey.sendMessageStream(request("first"), auth)) {
+          const payload = event.payload!;
+          if (payload.$case === "task") {
+            ids = { taskId: payload.value.id, contextId: payload.value.contextId };
+            gotIds();
+          } else if (payload.$case === "statusUpdate") {
+            states.push(stateName(payload.value.status!.state));
+          }
+        }
+      })();
+      await haveIds;
+      await until(() => own.status().tasks[0]?.terminal != null);
+      const terminal = own.status().tasks[0]!.terminal!;
+      await until(() => fake.get(terminal)?.status?.state === "working");
+      // The second message carries the running task's id: it joins that task.
+      const joined = (await pokey.sendMessage(request("and this", ids!), auth)) as Task;
+      expect(joined.status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
+      expect(joined.id).toBe(ids!.taskId);
+      await streamed;
+      expect(states).toEqual(["WORKING", "COMPLETED"]);
+      const child = fake.get(terminal)!;
+      expect(child.output).toContain("> and this");
+      // Completed only once the queued turn ended: the bridge reports no `done`
+      // between back-to-back turns, so the last report is the second turn's.
+      expect(
+        parseReports(child.output)
+          .map((r) => r.state)
+          .at(-1),
+      ).toBe("done");
+      expect(joined.artifacts).toHaveLength(1);
+      expect(own.status().tasks).toEqual([]);
     } finally {
       await own.close();
     }
