@@ -165,7 +165,9 @@ describe("swarm library", () => {
   });
 
   it("races terminals, cancels a running turn, and kills gracefully then by force", async () => {
-    const slow = await bridgeWithEnv({ FAKE_DELAY_MS: "5000" });
+    // Far longer than the quick child needs even on a loaded machine: the race must
+    // end because quick settled, not because slow finished its turn.
+    const slow = await bridgeWithEnv({ FAKE_DELAY_MS: "20000" });
     const quick = await spawnChild({ agent: "fake", cwd: sb.work, task: "go" });
     await prompt(slow, "take your time");
     const results = await wait([slow, quick.terminal], 10);

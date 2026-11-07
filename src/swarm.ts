@@ -22,6 +22,8 @@ const SPAWN_POLL_MS = 100;
 /** A template spawn blocks hc until the first message went out (up to 60 s), then ~6 s. */
 const TEMPLATE_SPAWN_TIMEOUT_MS = 90_000;
 const KILL_GRACE_MS = 5000;
+/** A socket `kill` exits at once; this only covers a slow machine before `hc kill` steps in. */
+const KILL_FORCE_MS = 3000;
 const KILL_POLL_MS = 250;
 const TRUNCATED = "[truncated]";
 
@@ -343,7 +345,7 @@ export async function kill(terminal: string, graceful = true): Promise<void> {
     }
     const gone = await pollUntil(
       async () => (await hcGet(terminal)).state === "finished",
-      graceful ? KILL_GRACE_MS : 1000,
+      graceful ? KILL_GRACE_MS : KILL_FORCE_MS,
       KILL_POLL_MS,
     );
     if (gone) return;
