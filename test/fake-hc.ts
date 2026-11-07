@@ -599,9 +599,9 @@ class Core {
       timed_out: timedOut,
       truncated: false,
     };
-    const code = ended.code ?? 1;
-    if (flags.bools.has("json")) return { stdout: `${JSON.stringify(result)}\n`, code };
-    return { stdout: Buffer.concat(out).toString("utf8"), code };
+    // As hc: the program's exit code is in the result; hc itself exits 0.
+    if (flags.bools.has("json")) return { stdout: `${JSON.stringify(result)}\n`, code: 0 };
+    return { stdout: Buffer.concat(out).toString("utf8"), code: 0 };
   }
 
   /** `hc file write [--json] <path>`: stdin becomes the file, under this machine's home when relative. */

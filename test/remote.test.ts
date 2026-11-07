@@ -87,6 +87,10 @@ describe("addresses and hc helpers", () => {
   it("runs a program on a machine through hc exec and decodes what it wrote", async () => {
     const res = await hcExec("lab", ["sh", "-c", "echo out; echo err >&2; exit 3"]);
     expect(res).toMatchObject({ code: 3, stdout: "out\n", stderr: "err\n", timedOut: false });
+    // hc itself exits 0 for a failed program: the code is only in the JSON.
+    const cli = await fake.cli(["exec", "--on", "lab", "--json", "--", "sh", "-c", "exit 3"]);
+    expect(cli.code).toBe(0);
+    expect(JSON.parse(cli.stdout)).toMatchObject({ code: 3, timed_out: false });
     const slow = await hcExec("lab", ["sleep", "5"], { timeoutSeconds: 1 });
     expect(slow.timedOut).toBe(true);
     expect(slow.code).toBeNull();

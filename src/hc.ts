@@ -91,7 +91,7 @@ export async function hc(args: string[], opts: HcOptions = {}): Promise<string> 
 export interface HcRawResult {
   stdout: string;
   stderr: string;
-  /** hc's own exit code; `exec` exits with the program's. */
+  /** hc's own exit code: `exec` exits 0 even when the program failed (its code is in the JSON). */
   code: number;
 }
 
