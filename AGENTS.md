@@ -49,7 +49,9 @@ terminals and serves a control socket per agent. One bundle:
 - `pnpm install`
 - `script/build`: esbuild bundle with version injected.
 - `script/test`: `vitest run`.
-- `script/lint`: `tsc --noEmit`, `eslint src test`, `prettier --check`.
+- `script/lint`: `tsc --noEmit`, `eslint src test`, `prettier --check`, then
+  `tsc -p mods/<name>/jsconfig.json` per mod (skipped, with a note, while its
+  `gpui-kit.d.ts` is missing: `herdr-app check mods/<name>` writes it).
 - `script/install`: build, install `~/.local/bin/herdr-swarm`, the mods
   and the missing templates.
 - `prek run --all-files`: pre-commit hooks (`.pre-commit-config.yaml`).
@@ -58,6 +60,8 @@ terminals and serves a control socket per agent. One bundle:
 
 - Source runs under plain `node` type stripping: no enums, parameter
   properties or namespaces (`erasableSyntaxOnly`). Imports use `.ts`.
-- `src/**` and `test/**` are linted; `mods/**`, `tools/**`, `dist/**` are not.
+- `src/**` and `test/**` are linted; `mods/**` is type-checked only (plain JS
+  with JSDoc under Herdr's strict `jsconfig.json`, committed; `gpui-kit.d.ts`
+  is not); `tools/**`, `dist/**` are neither.
 - Registry override file: `~/.config/herdr-swarm/agents.json` or
   `HERDR_SWARM_CONFIG`. Token files: `~/.herdr/swarm/<id>.token`.

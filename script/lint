@@ -5,3 +5,14 @@ cd "$(dirname "$0")/.."
 node_modules/.bin/tsc --noEmit
 node_modules/.bin/eslint src test
 node_modules/.bin/prettier --check src test
+
+# Herdr mods: type-check each against the gpui-kit.d.ts Herdr writes next to
+# its jsconfig.json (`herdr-app check mods/<name>` writes it; it is not in git).
+for cfg in mods/*/jsconfig.json; do
+  dir=$(dirname "$cfg")
+  if [ -f "$dir/gpui-kit.d.ts" ]; then
+    node_modules/.bin/tsc -p "$cfg" --noEmit
+  else
+    echo "skip: $dir/gpui-kit.d.ts missing (run herdr-app check $dir)"
+  fi
+done
