@@ -11,14 +11,21 @@ the swarm, and bridges it to A2A agents outside Herdr. One bundle:
 - `docs/bridge-protocol.md`: the socket protocol (`hello`, `prompt`,
   `state`, notifications, OSC 7501 mapping). The contract.
 - `src/cli.ts`: entry point; dispatches `run`, `agents`, `ctl`, `spawn`,
-  `ls`, `mcp`, `a2a`.
+  `ls`, `mcp`, `a2a` and the ops `prompt`, `wait`, `read`, `cancel`,
+  `kill`, `answer`.
 - `src/bridge.ts`: `run`: spawns the adapter, ACP client, turn queue,
   permissions, PTY stdin/stdout, signals, exit paths, MCP server injection.
 - `src/stdin.ts`: `PromptReader`: PTY bytes to prompts; a bracketed paste
   is one prompt.
 - `src/swarm.ts`: the swarm library: `listSwarm`, `spawnChild`, `prompt`,
   `wait`, `read`, `lastAgentText`, `cancel`, `kill`, `answerPermission`,
-  `formatTranscript`. Bridges over their socket, other terminals through hc.
+  `formatTranscript`. Bridges over their socket, other terminals through
+  hc, bridges on a machine (`machine/tX`) through `remote.ts`.
+- `src/remote.ts`: driving a remote bridge: `remoteOp` runs `herdr-swarm
+  <op> tX --json` there with `hc exec --on`; machines without herdr-swarm
+  are remembered (`NoSwarmThere`) and fall back to hc.
+- `src/ops.ts`: the CLI ops `prompt|wait|read|cancel|kill|answer` with
+  stable JSON (the MCP tools' shapes).
 - `src/mcp.ts`: `mcp`: the stdio MCP server (twelve tools: eight over
   `swarm.ts`, `remotes` and `delegate*` over `a2a-client.ts`).
 - `src/a2a-server.ts`: `a2a serve`: the A2A daemon over `node:http` and
@@ -34,20 +41,26 @@ the swarm, and bridges it to A2A agents outside Herdr. One bundle:
 - `src/state.ts`: merged session snapshot (`State`, `Entry`) and merge rules.
 - `src/handlers.ts`: ACP client handlers `fs/*` and `terminal/*`.
 - `src/osc.ts`: OSC 7501 encoding and a parser for tests.
-- `src/registry.ts`: built-in agent table, user overrides, PATH lookup.
+- `src/registry.ts`: built-in agent table, user overrides, PATH lookup
+  with the install-directory fallback (`findCommand`).
 - `src/ctl.ts`: `ctl` argument parsing, endpoint resolution, socket client.
 - `src/spawn.ts`: `spawn`: builds and runs `hc run --bg --json`.
-- `src/agents.ts`: `agents` listing. `src/hc.ts`: `hc` helpers.
+- `src/agents.ts`: `agents` listing. `src/hc.ts`: `hc` helpers, `hcExec`
+  (`hc exec --on`), `hcMachines`, remote address helpers.
 - `src/paths.ts`: config, remotes and token file paths. `src/version.ts`.
 - `test/fake-agent.ts`: scripted ACP agent for tests (env `FAKE_*`).
 - `test/fake-hc.ts`: in-process fake herdr-core plus the `hc` shim it
-  serves (`startFakeHc`); tests never touch the real `hc` or `~/.herdr`.
+  serves (`startFakeHc`); simulates machines (`--on`, `machine/tX`,
+  `exec`, `file write`, `machine ls`); tests never touch the real `hc`
+  or `~/.herdr`.
 - `test/helpers.ts`: sandbox, bridge launcher, test socket client.
 - `test/*.test.ts`: bridge end-to-end, stdin reader, swarm library and
   `ls` (fake hc), MCP server (MCP client over stdio), registry, ctl/spawn
   args, state/osc, the A2A daemon (in-process, SDK client over a real
-  port, fake hc), the A2A client (against a scripted SDK server) and the
-  `a2a` CLI (`start`/`status`/`stop` under the fake hc).
+  port, fake hc), the A2A client (against a scripted SDK server), the
+  `a2a` CLI (`start`/`status`/`stop` under the fake hc), the CLI ops'
+  JSON, remote driving (a fake machine with and without herdr-swarm) and
+  `script/install-remote` against a fake machine.
 - `templates/`: role templates (`reviewer`, `implementer`, `researcher`)
   copied to `~/.config/herdr-core/templates/` by `script/install` when
   missing.
@@ -55,7 +68,7 @@ the swarm, and bridges it to A2A agents outside Herdr. One bundle:
   and model). `mods/acp-new/`: the spawn dialog. `tools/mock-bridge.mjs`:
   a protocol mock for mod development. `script/install` copies the mods
   into `~/.config/herdr-app/mods/` (Herdr does not hot-reload symlinks).
-- `script/`: `build`, `test`, `lint`, `install`.
+- `script/`: `build`, `test`, `lint`, `install`, `install-remote`.
 
 ## Commands
 
@@ -67,6 +80,8 @@ the swarm, and bridges it to A2A agents outside Herdr. One bundle:
   `gpui-kit.d.ts` is missing: `herdr-app check mods/<name>` writes it).
 - `script/install`: build, install `~/.local/bin/herdr-swarm`, the mods
   and the missing templates.
+- `script/install-remote <machine>`: build, then install the bundle, a
+  node-pinned wrapper and the missing templates on an hc machine.
 - `prek run --all-files`: pre-commit hooks (`.pre-commit-config.yaml`).
 
 ## Constraints

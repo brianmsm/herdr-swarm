@@ -25,7 +25,8 @@ This builds `dist/herdr-swarm.js`, installs a wrapper at
 `~/.local/bin/herdr-swarm` that runs it with the node binary found at
 install time, copies every mod in `mods/` into
 `~/.config/herdr-app/mods/`, and copies the role templates in `templates/`
-that are not yet in `~/.config/herdr-core/templates/`. The wrapper pins node because hc starts
+that are not yet in `~/.config/herdr-core/templates/`. `script/install-remote
+<machine>` does the same on an hc machine (see Machines). The wrapper pins node because hc starts
 programs with the login-session environment, which has no version-manager
 shims on `PATH`; re-run `script/install` after switching node versions or
 editing a mod (Herdr does not hot-reload a symlinked mod folder).
@@ -104,7 +105,11 @@ outside hc), mode 0600. It is removed on every exit except SIGKILL.
 ### `herdr-swarm agents [--json]`
 
 List the registry: name, whether the command is installed, the command
-line and the install hint or bypass mode.
+line, the path it resolved to, and the install hint or bypass mode. A bare
+command missing from `PATH` is looked for in `/opt/homebrew/bin`,
+`/usr/local/bin`, `~/.local/bin` and the running node's directory, in that
+order, here and by the bridge: hc starts programs with the login-session
+environment, and on a machine that `PATH` has no shims.
 
 ### `herdr-swarm ctl <terminal|port> <method> [json-params] [--wait]`
 
@@ -146,12 +151,35 @@ print hc's JSON (the new terminal address).
 The swarm as seen from this terminal: bridges, template runs and anything
 started under them or under you, parents before children and indented by
 depth. Columns: terminal, agent, name, status, permissions, cwd. `--all`
-includes finished terminals; `--json` prints the member records.
+includes finished terminals; `--json` prints the member records, with
+`machine` (the prefix of a `machine/tX` address) and `driver`: `socket`
+for a local bridge, `exec` for a bridge on a machine, `hc` for anything
+else (a plain terminal, or a bridge on a machine without herdr-swarm).
 
 ```
 t12    claude-acp  -         working  bypass  /Users/me/app
   t14  claude-acp  reviewer  done     parent  /Users/me/app
 ```
+
+### `herdr-swarm prompt|wait|read|cancel|kill|answer <terminal> ...`
+
+The swarm library as commands, for a terminal here or on a machine:
+
+```sh
+herdr-swarm prompt t7 "run the tests"
+herdr-swarm wait t7 [t8 ...] [--timeout S]
+herdr-swarm read t7 [--turns N] [--max-chars N] [--agent]
+herdr-swarm cancel t7
+herdr-swarm kill t7 [--no-graceful]
+herdr-swarm answer t7 <requestId> <optionId>
+```
+
+`--json` prints the MCP tools' result shapes (`wait` with several
+terminals: `{results}`); without it, `wait` prints the reply and a
+`-- terminal: reason, status --` line, `read` the text, `prompt` the
+turn. `read --agent` is the last turn's agent text alone. These are what
+the library runs on another machine through `hc exec --on` to drive a
+bridge there.
 
 ### `herdr-swarm mcp`
 
@@ -276,13 +304,13 @@ terminal, the workflow, the installed agents and the templates.
 
 | Tool                | Input                                                                                           | Result                                                                                   |
 | ------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `show?`, `notify?`, `outlive?` | `{terminal, agent, name, parent, cwd, permissions}`; returns at once                     |
+| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions}`; returns at once                     |
 | `prompt`            | `terminal`, `text`                                                                              | `{turn}` (bridge) or hc's `{started, status, turn}`                                      |
 | `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600, capped; see below)                 | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`           |
 | `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                   | `{terminal, text}`: the last turns (bridge) or the screen (`hc read`)                    |
 | `cancel`            | `terminal`                                                                                      | `null`                                                                                   |
 | `kill`              | `terminal`, `graceful?` (default true)                                                          | `null`                                                                                   |
-| `list`              | `all?`                                                                                          | `{terminals: [{terminal, agent, name, parent, status, permissions, cwd, state, depth}]}` |
+| `list`              | `all?`                                                                                          | `{terminals: [{terminal, agent, name, parent, status, permissions, cwd, state, machine, driver, depth}]}` |
 | `answer_permission` | `terminal`, `requestId`, `optionId`                                                             | `null`                                                                                   |
 | `remotes`           | –                                                                                               | `{remotes: [{name, url, header, token, card?: {name, description, version, skills}, error?}]}` |
 | `delegate`          | `remote` (name or URL), `text`, `contextId?`, `taskId?`, `timeoutSeconds?`                      | `{remote, taskId, contextId, state, settled, reply, message?}`                           |
@@ -332,6 +360,34 @@ talking to the same remote child. A `taskId` of a task that is still
 running continues it: the text goes to the same child as a follow-up
 prompt, and the task completes with the agent text of the last turn. The instructions list the configured
 remotes by name next to the templates.
+
+## Machines
+
+hc reaches other machines over ssh (`hc machine add`, `hc machine ls`);
+their terminals are `machine/tX`, and every command here takes that
+address. `spawn` with `on` (the tool, or `herdr-swarm spawn --on`) starts
+the child there with `hc run --on`; the MCP instructions list the
+machines. hc forwards no ports, so a bridge there cannot be dialled from
+here: the library drives it by running the commands above on that
+machine, `hc exec --on <m> --json --timeout <s> -- herdr-swarm <op> tX
+--json`, and reading the JSON. `wait` runs in slices under hc's 600 s
+exec cap until your timeout. Readiness after a spawn comes from `hc get`
+(the port label, then the first status report).
+
+Put herdr-swarm there first:
+
+```sh
+script/install-remote <machine>
+```
+
+It finds that machine's node through a login shell, writes the bundle to
+`~/.local/lib/herdr-swarm/`, a wrapper pinning that node to
+`~/.local/bin/herdr-swarm`, and the role templates it does not have, all
+with `hc file write --on`, and ends by running `herdr-swarm agents
+--json` there. Idempotent. A machine without herdr-swarm is remembered for
+the process: its bridges are driven through hc (`hc send`, `hc wait`,
+`hc read` on the full address), with the screen for a transcript and no
+way to answer a held permission; `ls` shows `driver: "hc"` for them.
 
 ## Templates
 

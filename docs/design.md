@@ -338,15 +338,29 @@ outside it. The "daemon proxies their ports" idea is dropped.
   `hc machine ls` names.
 - A bridge on another machine is controlled where its socket is: the
   library runs `hc exec --on <m> --json --timeout <s> -- herdr-swarm
-<op> <tX> --json` with `op` one of the new CLI commands `prompt`,
-  `wait`, `read`, `cancel`, `kill`, `answer` (the swarm library printed
-  as JSON; these also work locally). `wait` runs in slices under hc's
-  600-s exec cap. Readiness after spawn uses `hc get <m>/tX` for the port
-  label and `hc wait <m>/tX` for the first status.
-- When the exec fails because `herdr-swarm` is missing there, the
-  target is hc-driven (`hc send`, `hc wait`, `hc read`, `hc interrupt`,
-  `hc kill` with the full address), as any non-bridge terminal is. A
-  prefixed address never dials a local socket.
+<op> <tX> --json` with `op` one of the CLI commands `prompt`, `wait`,
+  `read` (`--agent` for the last turn's agent text), `cancel`, `kill`,
+  `answer` (the swarm library printed as JSON; these also work locally).
+  `wait` runs in slices under hc's 600-s exec cap (590 s each;
+  `HERDR_SWARM_WAIT_CHUNK_SECONDS` shortens them for tests) until the
+  caller's timeout or signal. Readiness after spawn is read from `hc get
+<m>/tX`, polled: the port label, then the first status report (`hc
+  wait` would sit out a first turn already running). A template spawn
+  checks the template on that machine (`hc exec --on m -- hc templates
+--json`).
+- When the exec finds no `herdr-swarm` there (hc's `spawn_failed`, or
+  exit 127), the machine is remembered for the process and the target is
+  hc-driven (`hc send`, `hc wait`, `hc read`, `hc interrupt`, `hc kill`
+  with the full address), as any non-bridge terminal is; a held
+  permission cannot be answered that way. `ls` shows `machine` and
+  `driver` (`socket`, `exec`, `hc`). A prefixed address never dials a
+  local socket.
+- `script/install-remote <m>` puts herdr-swarm there: node found through
+  a login shell (`hc exec --on m -- sh -lc`), the bundle, a wrapper
+  pinning that node and the missing templates written with `hc file
+  write --on`. The registry looks for a bare command off PATH in
+  `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and node's own
+  directory, here and in the bridge there.
 - Verification: the fake hc simulates one machine (`--on`, prefixed
   addresses, `exec --on`); a real check uses a loopback machine
   (`hc machine add --name loop --via "sh -c" --session swarmtest --temp`,
