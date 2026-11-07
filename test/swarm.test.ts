@@ -1,0 +1,318 @@
+import { execFile } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import type { State } from "../src/state.ts";
+import {
+  answerPermission,
+  cancel,
+  formatSwarm,
+  formatTranscript,
+  isBridge,
+  kill,
+  listSwarm,
+  prompt,
+  read,
+  spawnChild,
+  wait,
+  whoami,
+} from "../src/swarm.ts";
+import { startFakeHc, type FakeHc } from "./fake-hc.ts";
+import { CLI, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
+
+const execFileAsync = promisify(execFile);
+
+let sb: Sandbox;
+let fake: FakeHc;
+let savedEnv: NodeJS.ProcessEnv;
+
+beforeAll(async () => {
+  sb = makeSandbox();
+  fake = await startFakeHc(sb.dir, { env: sb.env });
+  // A template whose program is the bridge with the fake agent.
+  const templates = path.join(fake.home, ".config", "herdr-core", "templates");
+  mkdirSync(templates, { recursive: true });
+  writeFileSync(
+    path.join(templates, "reviewer.md"),
+    "---\nname: reviewer\ndescription: Reviews code\ncommand: herdr-swarm run fake\n---\nYou review code.\nReport findings.\n",
+  );
+  // The test process is the caller: it lives in t1, a bridge started under the fake hc.
+  const parent = await fake.run(["herdr-swarm", "run", "fake"], ["--cwd", sb.work]);
+  expect(parent.address).toBe("t1");
+  savedEnv = { ...process.env };
+  for (const key of Object.keys(process.env)) if (key.startsWith("HC_")) delete process.env[key];
+  process.env.PATH = `${fake.binDir}${path.delimiter}${process.env.PATH ?? ""}`;
+  process.env.HOME = fake.home;
+  process.env.HERDR_SWARM_CONFIG = sb.config;
+  process.env.HC_TERMINAL_ID = "t1";
+  process.env.HC_TERMINAL_SOCKET = fake.socketPath;
+  process.env.HC_SCOPE = "fake";
+  await waitForPort("t1");
+});
+
+afterAll(async () => {
+  process.env = savedEnv;
+  await fake.close();
+  sb.cleanup();
+});
+
+async function waitForPort(address: string): Promise<void> {
+  for (let i = 0; i < 100; i++) {
+    if (fake.get(address)?.labels["herdr.swarm.port"]) return;
+    await sleep(100);
+  }
+  throw new Error(`${address} published no port`);
+}
+
+/** A bridge child of t1 whose fake agent sees `env` (the lib cannot set a child's env). */
+async function bridgeWithEnv(env: Record<string, string>, args: string[] = []): Promise<string> {
+  const assignments = Object.entries(env)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(" ");
+  const line = `${assignments} exec herdr-swarm run fake ${args.join(" ")}`;
+  const started = await fake.run(["sh", "-c", line], ["--no-notify", "--cwd", sb.work], "t1");
+  const address = started.address as string;
+  await waitForPort(address);
+  for (let i = 0; i < 100 && !fake.get(address)?.status; i++) await sleep(100);
+  return address;
+}
+
+async function readUntil(terminal: string, needle: string, ms = 5000): Promise<string> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const { text } = await read(terminal, { turns: 5 });
+    if (text.includes(needle) || Date.now() > deadline) return text;
+    await sleep(100);
+  }
+}
+
+describe("swarm library", () => {
+  it("knows its own terminal and recognises bridges", async () => {
+    expect(whoami()).toBe("t1");
+    expect(isBridge({ address: "x", labels: { "herdr.swarm": "acp" } })).toBe(true);
+    expect(isBridge({ address: "x", labels: {} })).toBe(false);
+    const idle = await wait(["t1"], 5);
+    expect(idle[0]).toMatchObject({ terminal: "t1", settled: true, reason: "idle", turn: 0 });
+  });
+
+  it("spawns a child bridge, prompts it, waits, reads and lists it under the caller", async () => {
+    const child = await spawnChild({ agent: "fake", task: "ping", name: "worker", cwd: sb.work });
+    expect(child).toEqual({
+      terminal: "t2",
+      agent: "fake",
+      name: "worker",
+      parent: "t1",
+      cwd: sb.work,
+      permissions: "bypass",
+    });
+    const t = fake.get("t2")!;
+    expect(t.argv.slice(0, 3)).toEqual(["herdr-swarm", "run", "fake"]);
+    expect(t.notify).toBe(false);
+    expect(t.labels).toMatchObject({ "herdr.swarm": "acp", "herdr.swarm.agent": "fake" });
+
+    const [done] = await wait(["t2"], 10);
+    expect(done).toMatchObject({
+      terminal: "t2",
+      settled: true,
+      reason: "turn_end",
+      status: "done",
+      stopReason: "end_turn",
+      turn: 1,
+      reply: "pong",
+      pendingPermissions: [],
+      exit: null,
+    });
+
+    const transcript = await read("t2");
+    expect(transcript.text).toBe("> ping\npong\n[execute] Fake tool (completed)\n\n-- end_turn --");
+
+    const res = await prompt("t2", "again");
+    expect(res).toEqual({ turn: 2 });
+    const [second] = await wait(["t2"], 10);
+    expect(second).toMatchObject({ settled: true, reason: "turn_end", turn: 2, reply: "pong" });
+    const two = await read("t2", { turns: 2 });
+    expect(two.text).toContain("> ping\n");
+    expect(two.text).toContain("> again\n");
+    const small = await read("t2", { maxChars: 12 });
+    expect(small.text).toMatch(/^\[truncated\]\n.{12}$/s);
+
+    const members = await listSwarm();
+    expect(members.map((m) => [m.terminal, m.parent, m.depth])).toEqual([
+      ["t1", null, 0],
+      ["t2", "t1", 1],
+    ]);
+    expect(members[1]).toMatchObject({
+      agent: "fake",
+      name: "worker",
+      status: "done",
+      permissions: "bypass",
+      cwd: sb.work,
+      state: "live",
+      bridge: true,
+    });
+    expect(formatSwarm(members)).toBe(
+      [
+        `t1    fake  -       idle  bypass  ${sb.work}`,
+        `  t2  fake  worker  done  bypass  ${sb.work}`,
+      ].join("\n"),
+    );
+    const { stdout } = await execFileAsync(process.execPath, [CLI, "ls"], { env: process.env });
+    expect(stdout).toBe(`${formatSwarm(members)}\n`);
+    const json = await execFileAsync(process.execPath, [CLI, "ls", "--json"], { env: process.env });
+    expect(JSON.parse(json.stdout)).toEqual(members);
+  });
+
+  it("races terminals, cancels a running turn, and kills gracefully then by force", async () => {
+    const slow = await bridgeWithEnv({ FAKE_DELAY_MS: "5000" });
+    const quick = await spawnChild({ agent: "fake", cwd: sb.work, task: "go" });
+    await prompt(slow, "take your time");
+    const results = await wait([slow, quick.terminal], 10);
+    const byTerminal = Object.fromEntries(results.map((r) => [r.terminal, r]));
+    expect(byTerminal[quick.terminal]).toMatchObject({ settled: true, reason: "turn_end" });
+    expect(byTerminal[slow]).toMatchObject({
+      settled: false,
+      reason: "timeout",
+      status: "working",
+    });
+
+    await cancel(slow);
+    const [cancelled] = await wait([slow], 10);
+    expect(cancelled).toMatchObject({ settled: true, reason: "turn_end", stopReason: "cancelled" });
+
+    await kill(slow);
+    expect(fake.get(slow)!.state).toBe("finished");
+    expect(fake.get(slow)!.exit_code).toBe(0);
+
+    await kill(quick.terminal, false);
+    expect(fake.get(quick.terminal)!.state).toBe("finished");
+    expect(fake.get(quick.terminal)!.exit_code).toBe(1);
+    const [gone] = await wait([quick.terminal], 5);
+    expect(gone).toMatchObject({ settled: true, reason: "exit", exit: { code: 1 } });
+    // Killing a finished terminal is a no-op.
+    await kill(quick.terminal);
+  });
+
+  it("holds a permission in parent mode and answers it", async () => {
+    const terminal = await bridgeWithEnv({ FAKE_PERMISSION: "1" }, ["--permissions", "parent"]);
+    expect(fake.get(terminal)!.labels["herdr.swarm.permissions"]).toBe("parent");
+    await prompt(terminal, "ping");
+    const blocked = (await wait([terminal], 10))[0]!;
+    expect(blocked).toMatchObject({ settled: true, reason: "permission", status: "blocked" });
+    expect(blocked.pendingPermissions).toHaveLength(1);
+    const request = blocked.pendingPermissions[0]!;
+    await answerPermission(terminal, request.requestId, "allow");
+    const [after] = await wait([terminal], 10);
+    expect(after).toMatchObject({ settled: true, reason: "turn_end", reply: "pong (allow)" });
+    await expect(answerPermission("t1", "nope", "allow")).rejects.toThrow(/unknown_request/);
+    await kill(terminal);
+  });
+
+  it("spawns a template and hc types the role body plus the task as the first prompt", async () => {
+    const child = await spawnChild({ template: "reviewer", task: "look at src", cwd: sb.work });
+    expect(child).toMatchObject({
+      agent: "reviewer",
+      template: "reviewer",
+      parent: "t1",
+      cwd: sb.work,
+      permissions: "bypass",
+      firstMessage: { sent: true },
+    });
+    const t = fake.get(child.terminal)!;
+    expect(t.template).toBe("reviewer");
+    const [done] = await wait([child.terminal], 10);
+    expect(done).toMatchObject({ settled: true, reason: "turn_end", reply: "pong" });
+    const text = (await read(child.terminal)).text;
+    expect(text).toContain(
+      '> <hc from="t1" reach="hc send t1 when done or stuck">You review code.\nReport findings.\n\nlook at src</hc>',
+    );
+    const members = await listSwarm();
+    const row = members.find((m) => m.terminal === child.terminal)!;
+    expect(row).toMatchObject({ template: "reviewer", agent: "fake", parent: "t1", depth: 1 });
+    await kill(child.terminal);
+  });
+
+  it("drives a plain status-reporting terminal through hc", async () => {
+    const tui = [
+      'process.stdout.write("\\x1b]7501;state=idle:app=tui\\x1b\\\\");',
+      'require("readline").createInterface({ input: process.stdin }).on("line", (line) => {',
+      "  if (!line.trim()) return;",
+      '  process.stdout.write("\\x1b]7501;state=working:app=tui\\x1b\\\\");',
+      '  process.stdout.write("got: " + line + "\\n");',
+      '  process.stdout.write("\\x1b]7501;state=done:app=tui\\x1b\\\\");',
+      "});",
+    ].join("\n");
+    const plain = await fake.run([process.execPath, "-e", tui], [], "t1");
+    const terminal = plain.address as string;
+    await sleep(300);
+    const sent = await prompt(terminal, "hello");
+    expect(sent).toMatchObject({ started: true });
+    const done = (await wait([terminal], 5))[0]!;
+    expect(done).toMatchObject({ settled: true, reason: "turn_end", status: "done", turn: 1 });
+    expect(done.reply).toContain('got: <hc from="t1">hello</hc>');
+    expect((await read(terminal)).text).toContain("got: ");
+    const members = await listSwarm();
+    expect(members.find((m) => m.terminal === terminal)).toMatchObject({
+      agent: "tui",
+      parent: "t1",
+      bridge: false,
+    });
+    await cancel(terminal);
+    await kill(terminal);
+    const [gone] = await wait([terminal], 5);
+    expect(gone).toMatchObject({ settled: true, reason: "exit" });
+    // Started without --no-notify: hc types the exit note into t1, which runs it as a prompt.
+    expect(await readUntil("t1", "exited (")).toContain(`> <hc>${terminal} exited (`);
+  });
+
+  it("rejects a spawn with both or neither of agent and template", async () => {
+    await expect(spawnChild({ agent: "fake", template: "reviewer" })).rejects.toThrow(
+      /exactly one/,
+    );
+    await expect(spawnChild({})).rejects.toThrow(/exactly one/);
+    await expect(spawnChild({ agent: "nope" })).rejects.toThrow(/unknown agent/);
+  });
+});
+
+describe("formatTranscript", () => {
+  const state: State = {
+    status: { state: "done" },
+    sessionId: "s",
+    turn: 2,
+    running: false,
+    queued: 0,
+    transcript: [
+      { turn: 1, role: "user", text: "first" },
+      { turn: 1, role: "thought", text: "hmm" },
+      { turn: 1, role: "agent", text: "one" },
+      { turn: 2, role: "user", text: "second" },
+      { turn: 2, role: "agent", text: "two" },
+      { turn: 2, role: "tool", text: "Run ls", toolCallId: "tc" },
+      { turn: 2, role: "agent", text: " more" },
+    ],
+    toolCalls: {
+      tc: { toolCallId: "tc", title: "Run ls", kind: "execute", status: "failed", turn: 2 },
+    },
+    plan: null,
+    modes: { available: [], current: null },
+    commands: [],
+    pendingPermissions: [],
+    lastStopReason: "end_turn",
+    error: null,
+  };
+
+  it("prints the last turn like the PTY, without thoughts", () => {
+    expect(formatTranscript(state)).toBe(
+      "> second\ntwo\n[execute] Run ls (failed)\n more\n\n-- end_turn --",
+    );
+  });
+
+  it("prints several turns separated by blank lines and caps the tail", () => {
+    expect(formatTranscript(state, 2)).toBe(
+      "> first\none\n\n> second\ntwo\n[execute] Run ls (failed)\n more\n\n-- end_turn --",
+    );
+    expect(formatTranscript(state, 2, 10)).toBe("[truncated]\nnd_turn --");
+    expect(formatTranscript({ ...state, running: true }, 1)).not.toContain("-- end_turn --");
+  });
+});
