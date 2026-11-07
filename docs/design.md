@@ -199,8 +199,11 @@ Express, gRPC and database subpaths stay out of the bundle).
   (`validateVersion` does). The client is `ClientFactory.createFromUrl`;
   auth headers go in `RequestOptions.serviceParameters`.
 - Claude Code and Codex have no native A2A. Gemini CLI consumes A2A agents
-  ("remote subagents") but speaks 0.3 (`@a2a-js/sdk` 0.3.11); the SDK's
-  `legacyCompat` serves 0.3 next to 1.0.
+  ("remote subagents") but speaks 0.3 (`@a2a-js/sdk` 0.3.11). The SDK's
+  `legacyCompat` option belongs to its Express layer; without Express,
+  `LegacyJsonRpcTransportHandler` (`compat/v0_3/server`) answers 0.3
+  requests at the same paths and the 0.3 card is built by hand (the SDK
+  does not export its converter).
 
 ### Daemon (`herdr-swarm a2a serve`)
 
