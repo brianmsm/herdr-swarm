@@ -140,6 +140,13 @@ so a late client can place tool cards from the snapshot alone.
 - stdin: each line is a `prompt`. Empty lines are ignored. The tty echoes
   typed lines, so the bridge does not print them again; prompts from
   `--task` or the socket print as `> text`.
+- Bracketed paste: the bridge enables it (`ESC [ ? 2004 h` after the
+  banner, `ESC [ ? 2004 l` on exit). A paste (`ESC [ 200 ~` ... `ESC [ 201 ~`)
+  is one prompt whatever it contains: inner newlines stay, outer whitespace
+  is trimmed, an empty paste is ignored, text typed before the start marker
+  on the same line begins the prompt, and the Enter hc presses afterwards is
+  an empty line. hc's `<hc from="..." ...>text</hc>` wrapper around template
+  bodies and `hc send` text is passed through as prompt text.
 - stdout: the transcript as text. Agent text chunks stream as they arrive;
   thoughts are not printed; each tool call prints one line
   `[kind] title (status)` when it starts, and once more if it fails; each

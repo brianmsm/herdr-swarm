@@ -1,10 +1,13 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { swarmMcpServer } from "../src/bridge.ts";
 import { parseReports } from "../src/osc.ts";
 import type { State } from "../src/state.ts";
+import { PASTE_END, PASTE_OFF, PASTE_ON, PASTE_START } from "../src/stdin.ts";
 import {
+  CLI,
   connectBridge,
   makeSandbox,
   sleep,
@@ -12,6 +15,15 @@ import {
   type RunningBridge,
   type Sandbox,
 } from "./helpers.ts";
+
+interface RecordedSession {
+  cwd: string;
+  mcpServers: { name: string; command: string; args: string[]; env: { name: string }[] }[];
+}
+
+function recorded(file: string): RecordedSession {
+  return JSON.parse(readFileSync(file, "utf8")) as RecordedSession;
+}
 
 let sb: Sandbox;
 let bridge: RunningBridge | null;
@@ -176,6 +188,13 @@ describe("bridge", () => {
     const start = await c.notification("turn.start", (p: { turn: number }) => p.turn === 2);
     expect(start.params).toEqual({ turn: 2, text: "second from stdin" });
     await c.notification("turn.end", (p: { turn: number }) => p.turn === 2);
+    // A bracketed paste, as hc types a template body, is one prompt; Enter follows later.
+    const pasted = '<hc from="t5" reach="hc send t5 when done or stuck">Role.\n\nthe task</hc>';
+    bridge.child.stdin!.write(`${PASTE_START}${pasted}${PASTE_END}`);
+    const third = await c.notification("turn.start", (p: { turn: number }) => p.turn === 3);
+    expect(third.params).toEqual({ turn: 3, text: pasted });
+    bridge.child.stdin!.write("\r");
+    await c.notification("turn.end", (p: { turn: number }) => p.turn === 3);
     const res = await c.request("close");
     expect(res.result).toBeNull();
     const exit = await c.notification("exit");
@@ -184,6 +203,9 @@ describe("bridge", () => {
 
     const out = bridge.stdout();
     expect(out).toMatch(/^herdr-swarm \S+ · fake · .* · port \d+\n/);
+    expect(out.indexOf(PASTE_ON)).toBe(out.indexOf("\n") + 1);
+    expect(out.lastIndexOf(PASTE_OFF)).toBeLessThan(out.lastIndexOf("state=clear"));
+    expect(c.notifications("turn.start")).toHaveLength(3);
     expect(out).toContain("> first\n");
     expect(out).toContain("pong");
     expect(out).not.toContain("hmm");
@@ -194,6 +216,8 @@ describe("bridge", () => {
     );
     expect(states).toEqual([
       "idle:fake",
+      "working:fake",
+      "done:fake",
       "working:fake",
       "done:fake",
       "working:fake",
@@ -265,6 +289,91 @@ describe("bridge", () => {
     expect(existsSync(path.join(sb.home, ".herdr", "swarm", `${bridge.child.pid}.token`))).toBe(
       false,
     );
+  });
+
+  it("builds the MCP server entry from the variables that are set", () => {
+    const entry = swarmMcpServer(4321, {
+      HC_TERMINAL_ID: "t9",
+      HC_TERMINAL_SOCKET: "/tmp/hc.sock",
+      HC_SCOPE: "local",
+      PATH: "/usr/bin",
+      HOME: "/home/me",
+      HERDR_SWARM_CONFIG: "/cfg/agents.json",
+      XDG_CONFIG_HOME: "/xdg",
+      OTHER: "ignored",
+    });
+    expect(entry.name).toBe("herdr-swarm");
+    expect(entry.command).toBe(process.execPath);
+    // argv[1] is the running program: the bundle, src/cli.ts, or here the test runner.
+    expect(entry.args).toEqual([path.resolve(process.argv[1]!), "mcp"]);
+    expect(entry.env).toEqual([
+      { name: "HC_TERMINAL_ID", value: "t9" },
+      { name: "HC_TERMINAL_SOCKET", value: "/tmp/hc.sock" },
+      { name: "HC_SCOPE", value: "local" },
+      { name: "PATH", value: "/usr/bin" },
+      { name: "HOME", value: "/home/me" },
+      { name: "HERDR_SWARM_CONFIG", value: "/cfg/agents.json" },
+      { name: "XDG_CONFIG_HOME", value: "/xdg" },
+      { name: "HERDR_SWARM_PARENT_PORT", value: "4321" },
+    ]);
+    expect(swarmMcpServer(1, { PATH: "/bin", XDG_CONFIG_HOME: "" }).env).toEqual([
+      { name: "PATH", value: "/bin" },
+      { name: "HERDR_SWARM_PARENT_PORT", value: "1" },
+    ]);
+  });
+
+  it("injects the swarm MCP server into session/new unless switched off", async () => {
+    const record = path.join(sb.dir, "session-new.json");
+    // HC_TERMINAL_ID stays unset here: with it the bridge would call the real `hc label`.
+    bridge = await startBridge(sb, [], {
+      FAKE_RECORD_FILE: record,
+      HC_TERMINAL_SOCKET: "/tmp/hc.sock",
+      HC_SCOPE: "local",
+      XDG_CONFIG_HOME: "",
+    });
+    const { c } = await connectBridge(bridge);
+    const session = recorded(record);
+    expect(session.cwd).toBe(sb.work);
+    expect(session.mcpServers).toHaveLength(1);
+    const server = session.mcpServers[0]!;
+    expect(server.name).toBe("herdr-swarm");
+    expect(server.command).toBe(process.execPath);
+    expect(server.args).toEqual([CLI, "mcp"]);
+    const env = Object.fromEntries(
+      (server.env as { name: string; value: string }[]).map((v) => [v.name, v.value]),
+    );
+    expect(Object.keys(env).sort()).toEqual(
+      [
+        "HC_SCOPE",
+        "HC_TERMINAL_SOCKET",
+        "HERDR_SWARM_CONFIG",
+        "HERDR_SWARM_PARENT_PORT",
+        "HOME",
+        "PATH",
+      ].sort(),
+    );
+    expect(env).toMatchObject({
+      HC_SCOPE: "local",
+      HOME: sb.home,
+      HERDR_SWARM_CONFIG: sb.config,
+      HERDR_SWARM_PARENT_PORT: String(bridge.port),
+    });
+    expect(env.PATH!.split(path.delimiter)).toContain(path.dirname(process.execPath));
+    c.end();
+    bridge.child.kill("SIGKILL");
+    await bridge.exited;
+
+    bridge = await startBridge(sb, ["--no-swarm-tools"], { FAKE_RECORD_FILE: record });
+    const off = await connectBridge(bridge);
+    expect(recorded(record).mcpServers).toEqual([]);
+    off.c.end();
+    bridge.child.kill("SIGKILL");
+    await bridge.exited;
+
+    bridge = await startBridge(sb, [], { FAKE_RECORD_FILE: record, HERDR_SWARM_NO_MCP: "1" });
+    const viaEnv = await connectBridge(bridge);
+    expect(recorded(record).mcpServers).toEqual([]);
+    viaEnv.c.end();
   });
 
   it("exits 0 on SIGTERM and 1 on kill", async () => {

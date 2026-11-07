@@ -75,10 +75,13 @@ herdr-core terminal.
 | `--task TEXT`                  | Queue `TEXT` as the first prompt                          |
 | `--mode ID`                    | Switch the agent to this session mode after `session/new` |
 | `--name NAME`                  | A display name, recorded by the caller                    |
+| `--no-swarm-tools`             | Do not inject the `herdr-swarm` MCP server (see below)    |
 
 Inside the terminal, every non-empty line typed on stdin (or sent with
-`hc send`) is a prompt. Agent text streams to stdout; tool calls print as
-`[kind] title (status)`; each turn ends with `-- <stopReason> --`.
+`hc send`) is a prompt; a bracketed paste, such as the template body hc
+types, is one prompt whatever it contains. Agent text streams to stdout;
+tool calls print as `[kind] title (status)`; each turn ends with
+`-- <stopReason> --`.
 
 The bridge listens on `127.0.0.1:<random port>` and writes the port to the
 `herdr.swarm.port` label on its terminal, plus `herdr.swarm=acp`,
@@ -162,7 +165,8 @@ built-in entry; `null` removes a field.
 }
 ```
 
-Entry fields: `command`, `args`, `env`, `package`, `install`, `bypassMode`.
+Entry fields: `command`, `args`, `env`, `package`, `install`, `bypassMode`,
+`mcp` (`false` keeps the swarm tools out of that agent's sessions).
 
 ## Development
 

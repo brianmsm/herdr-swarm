@@ -12,6 +12,8 @@ export interface AgentEntry {
   install?: string;
   /** The agent's own permission-bypass mode id, switched to in `bypass` mode. */
   bypassMode?: string;
+  /** `false` keeps the `herdr-swarm` MCP server out of this agent's sessions. */
+  mcp?: boolean;
 }
 
 /** A user override; `null` removes a built-in field. */
