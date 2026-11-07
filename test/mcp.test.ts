@@ -48,7 +48,7 @@ function text(res: ToolResult): string {
 
 beforeAll(async () => {
   sb = makeSandbox();
-  fake = await startFakeHc(sb.dir, { env: sb.env });
+  fake = await startFakeHc(sb.dir, { env: sb.env, machines: { lab: {} } });
   const templates = path.join(fake.home, ".config", "herdr-core", "templates");
   mkdirSync(templates, { recursive: true });
   writeFileSync(
@@ -107,6 +107,8 @@ describe("herdr-swarm mcp", () => {
     expect(instructions).toContain("terminal t1");
     expect(instructions).toContain("- fake");
     expect(instructions).toContain("- reviewer: Reviews code");
+    expect(instructions).toContain("Machines (spawn with on");
+    expect(instructions).toContain("- lab (connected): lab.fake");
     expect(instructions).toContain("A2A remotes (delegate with remote");
     expect(instructions).toContain("- lab: http://127.0.0.1:1");
   }, 20_000);
@@ -179,6 +181,35 @@ describe("herdr-swarm mcp", () => {
     expect(killed.structuredContent).toBeUndefined();
     expect(fake.get("t2")!.state).toBe("finished");
   }, 25_000);
+
+  it("spawns a child on a machine and drives it through hc exec", async () => {
+    const spawned = await call("spawn", { agent: "fake", task: "ping", on: "lab" });
+    expect(spawned.isError).toBeFalsy();
+    expect(spawned.structuredContent).toMatchObject({ terminal: "lab/t1", agent: "fake" });
+    const waited = await call("wait", { terminal: "lab/t1", timeoutSeconds: 10 });
+    expect(waited.structuredContent).toMatchObject({
+      terminal: "lab/t1",
+      settled: true,
+      reason: "turn_end",
+      reply: "pong",
+    });
+    const execs = fake.state.commands.filter((c) => c[0] === "exec" && c[2] === "lab");
+    expect(execs.at(-1)!.slice(execs.at(-1)!.indexOf("--") + 1, -2)).toEqual([
+      "herdr-swarm",
+      "wait",
+      "t1",
+      "--json",
+    ]);
+    const listed = await call("list");
+    const rows = (listed.structuredContent as { terminals: Record<string, unknown>[] }).terminals;
+    expect(rows.find((r) => r.terminal === "lab/t1")).toMatchObject({
+      machine: "lab",
+      driver: "exec",
+    });
+    const killed = await call("kill", { terminal: "lab/t1" });
+    expect(killed.isError).toBeFalsy();
+    expect(fake.get("lab/t1")!.state).toBe("finished");
+  }, 30_000);
 
   it("returns isError results instead of throwing", async () => {
     const both = await call("spawn", { agent: "fake", template: "reviewer" });

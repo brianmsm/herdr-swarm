@@ -10,7 +10,7 @@ import * as z from "zod";
 
 import { delegate, delegateCancel, delegateWait, listRemotes, loadRemotes } from "./a2a-client.ts";
 import { listAgents } from "./agents.ts";
-import { hcTemplates } from "./hc.ts";
+import { hcMachines, hcTemplates } from "./hc.ts";
 import { remotesFile } from "./paths.ts";
 import {
   answerPermission,
@@ -112,6 +112,12 @@ const spawnSchema = z.object({
     .boolean()
     .optional()
     .describe("Keep the child running after your own terminal ends (default: it ends with you)."),
+  on: z
+    .string()
+    .optional()
+    .describe(
+      "Run the child on another hc machine (see instructions); its terminal is <machine>/tX and the other tools take that address. herdr-swarm must be installed there (script/install-remote), else it is driven through hc at lower fidelity.",
+    ),
 });
 
 // The return type is zod's inferred shape, so the handler's args stay typed.
@@ -136,6 +142,17 @@ async function templateLines(): Promise<string[]> {
     return (await hcTemplates({ timeoutMs: 5000 }))
       .filter((t) => !t.error)
       .map((t) => `- ${t.name}${t.description ? `: ${t.description}` : ""}`);
+  } catch {
+    return [];
+  }
+}
+
+/** The machines hc has added here, with their line; fetched once per instructions build. */
+async function machineLines(): Promise<string[]> {
+  try {
+    return (await hcMachines({ timeoutMs: 5000 })).map(
+      (m) => `- ${m.name}${m.state ? ` (${m.state})` : ""}${m.host ? `: ${m.host}` : ""}`,
+    );
   } catch {
     return [];
   }
@@ -167,6 +184,7 @@ export async function buildInstructions(): Promise<string> {
   const me = whoami();
   const agents = agentLines();
   const templates = await templateLines();
+  const machines = await machineLines();
   const remotes = remoteLines();
   const lines = [
     me
@@ -183,6 +201,9 @@ export async function buildInstructions(): Promise<string> {
     templates.length
       ? `Templates (spawn with template; the body is the role prompt):\n${templates.join("\n")}`
       : "No templates are installed.",
+    machines.length
+      ? `Machines (spawn with on; the child's terminal is <machine>/tX):\n${machines.join("\n")}`
+      : "No other machines are added here (hc machine add).",
     remotes.length
       ? `A2A remotes (delegate with remote; remotes shows their cards): agents outside this Herdr, each task a text in and a text reply out.\n${remotes.join("\n")}`
       : `No A2A remotes are configured (${remotesFile()}); delegate also takes a URL.`,
