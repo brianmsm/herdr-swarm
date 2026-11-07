@@ -379,29 +379,41 @@ describe("swarm library", () => {
   });
 
   it("reports a child that exits before its first status rather than calling it started", async () => {
-    const pending = spawnChild({ agent: "slow", cwd: sb.work });
-    pending.catch(() => undefined);
-    let slow = null as ReturnType<FakeHc["get"]> | null;
-    for (let i = 0; i < 100 && !slow; i++) {
-      slow = [...fake.state.terminals.values()].find(
-        (t) => t.labels["herdr.swarm.agent"] === "slow" && Boolean(t.labels["herdr.swarm.port"]),
+    // A socket kill broadcasts `exit` at once; a SIGTERM runs the bridge's graceful
+    // close, which must not report the session idle on its way out either. (The fake
+    // hc's own `kill` would SIGKILL after 1 s, before that close is through.)
+    const endings: [string, (address: string) => Promise<unknown>][] = [
+      ["kill requested", (address) => kill(address, false)],
+      ["SIGTERM", async (address) => process.kill(fake.get(address)!.pid!, "SIGTERM")],
+    ];
+    for (const [reason, end] of endings) {
+      const pending = spawnChild({ agent: "slow", cwd: sb.work });
+      pending.catch(() => undefined);
+      let slow = null as ReturnType<FakeHc["get"]> | null;
+      for (let i = 0; i < 100 && !slow; i++) {
+        slow = [...fake.state.terminals.values()].find(
+          (t) =>
+            t.state === "live" &&
+            t.labels["herdr.swarm.agent"] === "slow" &&
+            Boolean(t.labels["herdr.swarm.port"]),
+        );
+        if (!slow) await sleep(100);
+      }
+      const address = slow!.address;
+      // spawnChild connects as soon as the port label is up (it polls every 100 ms);
+      // after a moment it is waiting for the first status, which is still 10 s away.
+      await sleep(1000);
+      expect(slow!.status).toBeNull();
+      await end(address);
+      await expect(pending).rejects.toThrow(
+        new RegExp(
+          `^${address}: the agent exited before it was ready \\(${reason}\\)\nherdr-swarm `,
+        ),
       );
-      if (!slow) await sleep(100);
+      for (let i = 0; i < 50 && fake.get(address)!.state !== "finished"; i++) await sleep(100);
+      expect(fake.get(address)!.state).toBe("finished");
     }
-    const address = slow!.address;
-    // spawnChild connects as soon as the port label is up (it polls every 100 ms); after
-    // a moment it is waiting for the first status, which is still 10 s away. A socket
-    // kill now makes the bridge broadcast `exit` with no `status` before it.
-    await sleep(1000);
-    expect(slow!.status).toBeNull();
-    await kill(address, false);
-    await expect(pending).rejects.toThrow(
-      new RegExp(
-        `^${address}: the agent exited before it was ready \\(kill requested\\)\nherdr-swarm `,
-      ),
-    );
-    expect(fake.get(address)!.state).toBe("finished");
-  }, 20_000);
+  }, 30_000);
 
   it("refuses a template hc does not have instead of running it as a program", async () => {
     // A misspelt name must not reach `hc run`, which would start `reviewr <task>`.

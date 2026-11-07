@@ -179,6 +179,10 @@ export class Bridge {
       await this.fail(reason);
       return;
     }
+    // A close or kill that arrived during startup is already ending the process
+    // (it rejected the pending request, which startAgent may have swallowed): the
+    // session must not be reported idle or pumped on the way out.
+    if (this.closing) return;
     this.report({ state: "idle" });
     this.pump();
   }

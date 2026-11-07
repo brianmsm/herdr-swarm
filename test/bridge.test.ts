@@ -12,6 +12,7 @@ import {
   makeSandbox,
   sleep,
   startBridge,
+  TestClient,
   type RunningBridge,
   type Sandbox,
 } from "./helpers.ts";
@@ -402,6 +403,51 @@ describe("bridge", () => {
     const viaEnv = await connectBridge(bridge);
     expect(recorded(record).mcpServers).toEqual([]);
     viaEnv.c.end();
+  });
+
+  it("reports no status when closed while the session is still being set up", async () => {
+    // session/set_mode takes 10 s, so the session is unpublished for that long. A
+    // SIGTERM or a socket close then rejects that request, which startAgent swallows:
+    // the bridge must still not report idle on its way out, over the socket or the PTY.
+    for (const how of ["SIGTERM", "close"] as const) {
+      bridge = await startBridge(sb, [], { FAKE_SET_MODE_DELAY_MS: "10000" });
+      const c = new TestClient();
+      await c.connect(bridge.port);
+      await c.call("hello", { token: bridge.token, client: "test" });
+      // The agent's commands update follows its session/new reply, so once it is
+      // here and the session is still unpublished, set_mode is what is pending.
+      await c.notification(
+        "update",
+        (p: { update: { sessionUpdate: string } }) =>
+          p.update.sessionUpdate === "available_commands_update",
+      );
+      const state = (await c.call("state")) as State;
+      expect(state.sessionId).toBeNull();
+      expect(state.commands).toHaveLength(1);
+      if (how === "SIGTERM") bridge.child.kill("SIGTERM");
+      else await c.call("close");
+      const exit = await c.notification("exit");
+      expect(exit.params).toEqual({
+        code: 0,
+        reason: how === "SIGTERM" ? "SIGTERM" : "close requested",
+      });
+      expect(await bridge.exited).toEqual({ code: 0, signal: null });
+      expect(c.notifications("status")).toEqual([]);
+      expect(parseReports(bridge.stdout()).map((r) => r.state)).toEqual(["clear"]);
+    }
+  }, 20_000);
+
+  it("reports error and exits 1 when the agent fails at startup", async () => {
+    const registry = JSON.parse(readFileSync(sb.config, "utf8")) as {
+      agents: Record<string, Record<string, unknown>>;
+    };
+    registry.agents.broken = { command: "sh", args: ["-c", "echo no acp here >&2; exit 3"] };
+    writeFileSync(sb.config, JSON.stringify(registry));
+    bridge = await startBridge(sb, [], {}, "broken");
+    expect(await bridge.exited).toEqual({ code: 1, signal: null });
+    expect(bridge.stdout()).toContain("herdr-swarm: agent exited (code 3)");
+    expect(bridge.stdout()).toContain("no acp here");
+    expect(parseReports(bridge.stdout()).map((r) => r.state)).toEqual(["error", "clear"]);
   });
 
   it("exits 0 on SIGTERM and 1 on kill", async () => {

@@ -188,7 +188,12 @@ export async function startBridge(
     };
     tick();
   });
-  const token = readFileSync(path.join(sb.home, ".herdr", "swarm", `${child.pid}.token`), "utf8");
+  let token = "";
+  try {
+    token = readFileSync(path.join(sb.home, ".herdr", "swarm", `${child.pid}.token`), "utf8");
+  } catch {
+    /* a bridge whose agent failed at once has already exited and removed it */
+  }
   return { child, port, token, stdout: () => out, stderr: () => err, exited };
 }
 
