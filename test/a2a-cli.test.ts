@@ -8,6 +8,7 @@ import {
   buildA2aStartArgs,
   formatRemotes,
   formatResult,
+  normalizeServeArgs,
   parseSendArgs,
   parseServeArgs,
 } from "../src/a2a.ts";
@@ -64,6 +65,25 @@ describe("a2a serve flags", () => {
 });
 
 describe("a2a start", () => {
+  it("makes --token-file absolute against the caller's cwd before hc runs the daemon", () => {
+    const absolute = path.resolve("a2a.token");
+    expect(normalizeServeArgs(["--token-file", "a2a.token", "--port", "0"])).toEqual([
+      "--token-file",
+      absolute,
+      "--port",
+      "0",
+    ]);
+    expect(normalizeServeArgs(["--token-file=a2a.token"])).toEqual([`--token-file=${absolute}`]);
+    expect(normalizeServeArgs(["--agent", "fake", "--token-file", "/t/x.token"])).toEqual([
+      "--agent",
+      "fake",
+      "--token-file",
+      "/t/x.token",
+    ]);
+    const args = buildA2aStartArgs(normalizeServeArgs(["--token-file", "rel.token"]));
+    expect(args.slice(-2)).toEqual(["--token-file", path.resolve("rel.token")]);
+  });
+
   it("builds the hc run command line for the daemon terminal", () => {
     expect(
       buildA2aStartArgs(["--port", "7511", "--agent", "fake"], ["/usr/bin/node", "/opt/hs.js"]),

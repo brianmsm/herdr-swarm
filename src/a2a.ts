@@ -91,6 +91,23 @@ export function parseServeArgs(args: string[]): A2aServeOptions {
   };
 }
 
+/**
+ * The serve flags with every path made absolute against the caller's cwd: the
+ * daemon runs in whatever cwd hc gives its terminal.
+ */
+export function normalizeServeArgs(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--token-file" && i + 1 < args.length) {
+      out.push(arg, path.resolve(args[++i]!));
+    } else if (arg.startsWith("--token-file=")) {
+      out.push(`--token-file=${path.resolve(arg.slice("--token-file=".length))}`);
+    } else out.push(arg);
+  }
+  return out;
+}
+
 /** This program as hc should run it: the running node plus the bundle (or the source entry). */
 export function selfProgram(): string[] {
   return [process.execPath, path.resolve(process.argv[1] ?? "")];
@@ -163,7 +180,9 @@ async function start(args: string[]): Promise<number> {
       `an a2a daemon is already running in ${running.address} (${url}); herdr-swarm a2a stop ends it`,
     );
   }
-  const started = await hcJson<{ address: string }>(buildA2aStartArgs(serveArgs));
+  const started = await hcJson<{ address: string }>(
+    buildA2aStartArgs(normalizeServeArgs(serveArgs)),
+  );
   const info = await waitForDaemon(started.address);
   const result = {
     terminal: started.address,
