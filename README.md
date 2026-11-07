@@ -367,7 +367,10 @@ hc reaches other machines over ssh (`hc machine add`, `hc machine ls`);
 their terminals are `machine/tX`, and every command here takes that
 address. `spawn` with `on` (the tool, or `herdr-swarm spawn --on`) starts
 the child there with `hc run --on`; the MCP instructions list the
-machines. hc forwards no ports, so a bridge there cannot be dialled from
+machines. hc links the child to the calling terminal across machines
+(`parent` here shows your own address); a `parent` given to `spawnChild`
+must be a terminal on that machine or your own, since hc resolves it
+there. hc forwards no ports, so a bridge there cannot be dialled from
 here: the library drives it by running the commands above on that
 machine, `hc exec --on <m> --json --timeout <s> -- herdr-swarm <op> tX
 --json`, and reading the JSON. `wait` runs in slices under hc's 600 s

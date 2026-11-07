@@ -108,10 +108,23 @@ describe("a bridge on a machine", () => {
   let terminal: string;
 
   it("is spawned with hc run --on and driven through hc exec", async () => {
-    const child = await spawnChild({ agent: "fake", task: "ping", on: "lab", name: "worker" });
-    expect(child).toMatchObject({ terminal: "lab/t1", agent: "fake", name: "worker" });
+    const child = await spawnChild({
+      agent: "fake",
+      task: "ping",
+      on: "lab",
+      name: "worker",
+      parent: "t1",
+    });
+    // hc links the child to the calling terminal across machines: no --parent sent.
+    expect(child).toMatchObject({
+      terminal: "lab/t1",
+      agent: "fake",
+      name: "worker",
+      parent: "t1",
+    });
     terminal = child.terminal;
     const run = fake.state.commands.find((c) => c[0] === "run" && c.includes("--on"))!;
+    expect(run).not.toContain("--parent");
     expect(run.slice(run.indexOf("--on"), run.indexOf("--on") + 2)).toEqual(["--on", "lab"]);
     expect(run.slice(run.indexOf("--") + 1, run.indexOf("--") + 4)).toEqual([
       "herdr-swarm",
@@ -237,6 +250,41 @@ describe("a bridge on a machine", () => {
       delete process.env.HERDR_SWARM_WAIT_CHUNK_SECONDS;
     }
   }, 40_000);
+
+  it("takes a parent on that machine bare and refuses one it cannot link", async () => {
+    // A parent on the machine itself: hc resolves it there, so it goes bare.
+    const under = await spawnChild({ agent: "fake", on: "lab", parent: terminal });
+    expect(under.parent).toBe(terminal);
+    const run = fake.state.commands.filter((c) => c[0] === "run").at(-1)!;
+    expect(run.slice(run.indexOf("--parent"), run.indexOf("--parent") + 2)).toEqual([
+      "--parent",
+      splitAddress(terminal).terminal,
+    ]);
+    const runs = fake.state.commands.filter((c) => c[0] === "run").length;
+    await expect(spawnChild({ agent: "fake", on: "lab", parent: "t9" })).rejects.toThrow(
+      "hc cannot link a child on lab to t9; spawn from that terminal",
+    );
+    await expect(spawnChild({ agent: "fake", on: "lab", parent: "bare/t1" })).rejects.toThrow(
+      /cannot link a child on lab to bare\/t1/,
+    );
+    expect(fake.state.commands.filter((c) => c[0] === "run")).toHaveLength(runs);
+    // The fake, as hc: an explicit --parent is looked up on that machine.
+    const refused = await fake.cli([
+      "run",
+      "--bg",
+      "--json",
+      "--on",
+      "lab",
+      "--parent",
+      "t99",
+      "--",
+      "sleep",
+      "1",
+    ]);
+    expect(refused.code).toBe(1);
+    expect(JSON.parse(refused.stderr)).toMatchObject({ error: { kind: "not_found" } });
+    await kill(under.terminal, false);
+  }, 30_000);
 });
 
 describe("a machine without herdr-swarm", () => {

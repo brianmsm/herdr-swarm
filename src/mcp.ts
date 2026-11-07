@@ -116,7 +116,7 @@ const spawnSchema = z.object({
     .string()
     .optional()
     .describe(
-      "Run the child on another hc machine (see instructions); its terminal is <machine>/tX and the other tools take that address. herdr-swarm must be installed there (script/install-remote), else it is driven through hc at lower fidelity.",
+      "Run the child on another hc machine (see instructions); its terminal is <machine>/tX and the other tools take that address, and hc links it to your terminal across machines. herdr-swarm must be installed there (script/install-remote), else it is driven through hc at lower fidelity.",
     ),
 });
 

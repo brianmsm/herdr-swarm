@@ -11,7 +11,10 @@
  * (run, exec, file) and `lab/tX` addresses reach it, and its addresses come
  * back prefixed `lab/`; `hc ls` lists its terminals after the local ones and
  * `hc machine ls` names it. A program started there (run or exec) sees the
- * machine's namespace as its own. A parent across machines is not kept.
+ * machine's namespace as its own. As hc does, a child started across machines
+ * gets the calling terminal as its parent (kept there as `local/tX`, shown
+ * here as the bare local address); an explicit `--parent` resolves on that
+ * machine, `not_found` otherwise.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import {
@@ -226,6 +229,8 @@ function sleep(ms: number): Promise<void> {
 
 /** `t7` as this core gives it; `lab/t7` once it crosses to the local core. */
 const BARE_ADDRESS = /^t\d+$/;
+/** How a machine's core keeps a parent that lives on the local core. */
+const CROSS = "local/";
 
 /** Prefix the terminal addresses in a result that crossed from machine `m`. */
 function prefixAddresses(value: unknown, m: string): unknown {
@@ -234,7 +239,9 @@ function prefixAddresses(value: unknown, m: string): unknown {
   const out: Record<string, unknown> = {};
   for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
     if ((key === "address" || key === "terminal" || key === "parent") && typeof v === "string") {
-      out[key] = BARE_ADDRESS.test(v) ? `${m}/${v}` : v;
+      // A parent on the local core comes back as the bare local address.
+      if (key === "parent" && v.startsWith(CROSS)) out[key] = v.slice(CROSS.length);
+      else out[key] = BARE_ADDRESS.test(v) ? `${m}/${v}` : v;
     } else out[key] = prefixAddresses(v, m);
   }
   return out;
@@ -307,13 +314,15 @@ class Core {
     m: string,
     command: string,
     args: string[],
+    caller: string | undefined,
     cwd: string,
     signal: AbortSignal | undefined,
     stdin: string | undefined,
   ): Promise<Handled> {
     const target = this.machine(m);
-    // No caller: a parent across machines is not kept (see the file comment).
-    const out = await target.handle(command, args, undefined, cwd, signal, stdin);
+    // The caller crosses with the run, as hc links a child to its calling terminal.
+    const crossCaller = command === "run" && caller ? `${CROSS}${caller}` : undefined;
+    const out = await target.handle(command, args, crossCaller, cwd, signal, stdin);
     const text = typeof out === "string" ? out : out.stdout;
     let prefixed = text;
     if (text.startsWith("{")) {
@@ -338,13 +347,7 @@ class Core {
     const on = flags.values.on;
     if (on !== undefined && (command === "run" || command === "exec" || command === "file")) {
       if (on === this.name) return this.handle(command, stripOn(args), caller, cwd, signal, stdin);
-      const stripped = stripOn(args).filter((a, i, all) => {
-        // A parent from here means nothing there.
-        if (a === "--parent") return false;
-        if (i > 0 && all[i - 1] === "--parent") return false;
-        return !a.startsWith("--parent=");
-      });
-      return this.crossTo(on, command, stripped, cwd, signal, stdin);
+      return this.crossTo(on, command, stripOn(args), caller, cwd, signal, stdin);
     }
     const first = flags.rest[0];
     if (first && first.includes("/") && command !== "run" && command !== "exec") {
@@ -352,7 +355,7 @@ class Core {
       const m = first.slice(0, slash);
       const bare = first.slice(slash + 1);
       const rewritten = args.map((a) => (a === first ? bare : a));
-      return this.crossTo(m, command, rewritten, cwd, signal, stdin);
+      return this.crossTo(m, command, rewritten, caller, cwd, signal, stdin);
     }
     switch (command) {
       case "run":
@@ -420,8 +423,16 @@ class Core {
     const cwd = flags.values.cwd ? path.resolve(callerCwd, flags.values.cwd) : callerCwd;
     let parent: string | null = null;
     if (!flags.bools.has("no-parent")) {
-      const wanted = flags.values.parent ?? caller;
-      if (wanted && this.terminals.has(wanted)) parent = wanted;
+      const explicit = flags.values.parent;
+      if (explicit !== undefined) {
+        // As hc: resolved on this machine, whoever asked.
+        if (!this.terminals.has(explicit)) {
+          throw new FakeError("not_found", `no terminal "${explicit}"`, "hc ls");
+        }
+        parent = explicit;
+      } else if (caller && (caller.startsWith(CROSS) || this.terminals.has(caller))) {
+        parent = caller;
+      }
     }
     const labels: Record<string, string> = {};
     for (const pair of flags.labels) {

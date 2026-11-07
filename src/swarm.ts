@@ -256,11 +256,12 @@ export async function spawnChild(opts: SpawnChildOptions): Promise<SpawnChildRes
   if (opts.permissions && opts.permissions !== "bypass" && opts.permissions !== "parent") {
     throw new Error(`permissions must be bypass or parent, not ${String(opts.permissions)}`);
   }
+  const parent = parentOn(opts.on, opts.parent);
   const common: HcRunOptions = {
     noNotify: opts.notify !== true,
     ...(opts.name ? { name: opts.name } : {}),
     ...(opts.cwd ? { cwd: opts.cwd } : {}),
-    ...(opts.parent ? { parent: opts.parent } : {}),
+    ...(parent ? { parent } : {}),
     ...(opts.outlive ? { outlive: true } : {}),
     ...(opts.on ? { on: opts.on } : {}),
   };
@@ -311,6 +312,21 @@ export async function spawnChild(opts: SpawnChildOptions): Promise<SpawnChildRes
   const first = started.first_message ?? info?.first_message;
   if (first) result.firstMessage = first;
   return result;
+}
+
+/**
+ * The `--parent` of a spawn on machine `on`. hc resolves it there, so a
+ * terminal here cannot be named: without one, hc links the child to the
+ * calling terminal across machines (`hc get m/tX` then shows it as parent),
+ * so the caller's own terminal is left out; a terminal on that machine is
+ * given bare; anything else cannot be linked.
+ */
+function parentOn(on: string | undefined, parent: string | undefined): string | undefined {
+  if (!on || parent === undefined) return parent;
+  if (parent === whoami()) return undefined;
+  const split = splitAddress(parent);
+  if (split.machine === on) return split.terminal;
+  throw new Error(`hc cannot link a child on ${on} to ${parent}; spawn from that terminal`);
 }
 
 /**
