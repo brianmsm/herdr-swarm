@@ -189,7 +189,7 @@ export function createServer(instructions: string): McpServer {
     {
       title: "Wait for a sub-agent",
       description:
-        "Block until a terminal settles: its turn ended with nothing queued (turn_end), it was never prompted (idle), a permission is pending (permission; answer with answer_permission), it reported an error, or it exited. settled: false means the timeout passed; call again. reply is the agent text of the last turn, capped; read gives more. With terminals, returns {results} when the first settles, with every terminal's last known state.",
+        "Block until a terminal settles: its turn ended with nothing queued (turn_end), it was never prompted (idle), a permission is pending (permission; answer with answer_permission), it reported an error, it exited, or (hc-driven terminals) some terminal sent a message to your own terminal (message, with from). settled: false means the timeout passed; call again. reply is the agent text of the last turn, capped; read gives more. With terminals, returns {results} when the first settles, with every terminal's last known state.",
       inputSchema: waitSchema,
     },
     tool(async (args) => {

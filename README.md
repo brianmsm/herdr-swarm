@@ -191,8 +191,9 @@ over its socket; any other terminal through `hc send`, `hc wait`, `hc read`,
 `hc interrupt` and `hc kill`, so a template that starts a plain TUI agent
 works too. `wait` settles with `reason` `turn_end` (nothing running or
 queued after a turn), `idle` (never prompted), `permission` (parent mode;
-answer with `answer_permission`), `error`, `exit`, or `timeout`
-(`settled: false`; call again). With several terminals it returns when the
+answer with `answer_permission`), `error`, `exit`, `message` (an
+hc-driven target: some terminal sent a message to the caller's own
+terminal; `from` names it), or `timeout` (`settled: false`; call again). With several terminals it returns when the
 first settles and reports the others' last known state. `reply` is the
 last turn's agent text, capped at 8000 characters. `show: true` copies the
 parent's `herdr.space` label so Herdr opens a tab for the child.

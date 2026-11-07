@@ -136,7 +136,7 @@ export function formatSwarm(members: SwarmMember[]): string {
     `${"  ".repeat(m.depth)}${m.terminal}`,
     m.agent ?? "-",
     m.name ?? "-",
-    m.status ?? "-",
+    m.state === "finished" ? "finished" : (m.status ?? "-"),
     m.permissions ?? "-",
     m.cwd,
   ]);
@@ -364,7 +364,8 @@ export async function answerPermission(
 
 // ---- wait -------------------------------------------------------------------------
 
-export type WaitReason = "idle" | "turn_end" | "permission" | "error" | "exit" | "timeout";
+export type WaitReason =
+  "idle" | "turn_end" | "permission" | "error" | "exit" | "message" | "timeout";
 
 export interface WaitResult {
   terminal: string;
@@ -376,6 +377,8 @@ export interface WaitResult {
   reply: string | null;
   pendingPermissions: PermissionRequest[];
   exit: { code: number | null; reason: string | null } | null;
+  /** `reason: "message"`: the terminal that sent a message to this process's own terminal. */
+  from?: string;
 }
 
 /**
@@ -435,6 +438,7 @@ interface HcWaitJson {
   turn?: number;
   exit_code?: number | null;
   signal?: string | null;
+  from?: string;
 }
 
 async function waitHc(
@@ -458,20 +462,23 @@ async function waitHc(
   const turn = res.turn ?? 0;
   // hc: `ended` is true for both a status change and an exit; `reason` tells them apart.
   const exitedNow = res.reason === "exit" || res.exit_code != null || Boolean(res.signal);
+  // hc also ends a wait when some terminal sends a message to the caller's own terminal.
   const reason: WaitReason = exitedNow
     ? "exit"
-    : !res.ended || res.reason === "timeout"
-      ? "timeout"
-      : res.status === "blocked"
-        ? "permission"
-        : res.status === "error"
-          ? "error"
-          : turn > 0
-            ? "turn_end"
-            : "idle";
+    : res.reason === "message"
+      ? "message"
+      : !res.ended || res.reason === "timeout"
+        ? "timeout"
+        : res.status === "blocked"
+          ? "permission"
+          : res.status === "error"
+            ? "error"
+            : turn > 0
+              ? "turn_end"
+              : "idle";
   const reply =
     reason === "timeout" ? null : await readScreen(terminal, REPLY_CAP).catch(() => null);
-  return {
+  const result: WaitResult = {
     terminal,
     settled: reason !== "timeout",
     reason,
@@ -484,6 +491,8 @@ async function waitHc(
       ? { code: res.exit_code ?? null, reason: res.signal ? `signal ${res.signal}` : null }
       : null,
   };
+  if (reason === "message" && res.from) result.from = res.from;
+  return result;
 }
 
 /** What the waiter tracks from `hello` and the notifications that follow. */
