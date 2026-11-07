@@ -9,6 +9,7 @@ import type { State } from "../src/state.ts";
 import {
   answerPermission,
   cancel,
+  FINISHED_MAX,
   formatSwarm,
   formatTranscript,
   isBridge,
@@ -410,6 +411,30 @@ describe("swarm library", () => {
     );
     expect(fake.state.terminals.size).toBe(before);
   });
+
+  it("lists every live terminal but fetches only the newest finished ones", async () => {
+    // Fifty short-lived children of t1: more finished terminals than the cap.
+    const spawned: string[] = [];
+    for (let i = 0; i < 50; i++) {
+      spawned.push((await fake.run(["true"], ["--no-notify"], "t1")).address as string);
+    }
+    const all = (): ReturnType<FakeHc["get"]>[] => spawned.map((a) => fake.get(a));
+    for (let i = 0; i < 100 && all().some((t) => t?.state !== "finished"); i++) await sleep(100);
+    expect(all().every((t) => t?.state === "finished")).toBe(true);
+
+    const live = [...fake.state.terminals.values()].filter((t) => t.state === "live");
+    const before = fake.state.commands.length;
+    const members = await listSwarm({ all: true });
+    const gets = fake.state.commands.slice(before).filter((c) => c[0] === "get");
+    expect(gets).toHaveLength(live.length + FINISHED_MAX);
+    for (const t of live) expect(members.map((m) => m.terminal)).toContain(t.address);
+    const finished = members.filter((m) => m.state === "finished").map((m) => m.terminal);
+    expect(finished).toHaveLength(FINISHED_MAX);
+    // hc lists oldest first: the tail of the fifty is kept, the head dropped.
+    expect(finished).toContain(spawned[49]);
+    expect(finished).not.toContain(spawned[0]);
+    expect((await listSwarm()).every((m) => m.state === "live")).toBe(true);
+  }, 20_000);
 });
 
 describe("formatTranscript", () => {

@@ -71,7 +71,8 @@ export interface FakeHc {
   binDir: string;
   socketPath: string;
   home: string;
-  state: { terminals: Map<string, FakeTerminal> };
+  /** `commands`: every hc command line dispatched so far, oldest first. */
+  state: { terminals: Map<string, FakeTerminal>; commands: string[][] };
   /** Run one hc command line as if typed by `caller` (its HC_TERMINAL_ID). */
   cli(args: string[], caller?: string): Promise<CliResult>;
   /** `hc run --bg --json [flags] -- argv...`, parsed. */
@@ -175,6 +176,7 @@ function sleep(ms: number): Promise<void> {
 
 class Core {
   readonly terminals = new Map<string, FakeTerminal>();
+  readonly commands: string[][] = [];
   private nextAddress = 1;
   private closed = false;
 
@@ -196,6 +198,7 @@ class Core {
     signal?: AbortSignal,
   ): Promise<CliResult> {
     const [command, ...rest] = args;
+    this.commands.push([...args]);
     try {
       const stdout = await this.handle(command ?? "", rest, caller, cwd, signal);
       return { stdout, stderr: "", code: 0 };
@@ -678,7 +681,7 @@ export async function startFakeHc(
     binDir,
     socketPath,
     home,
-    state: { terminals: core.terminals },
+    state: { terminals: core.terminals, commands: core.commands },
     cli: (args, caller) => core.dispatch(args, caller, process.cwd()),
     run: async (argv, flags = [], caller) => {
       const res = await core.dispatch(

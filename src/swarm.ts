@@ -22,6 +22,8 @@ export const CLIENT_NAME = "herdr-swarm mcp";
 /** `reply` keeps this many characters of the last turn's agent text. */
 export const REPLY_CAP = 8000;
 const GET_CONCURRENCY = 8;
+/** `listSwarm({all})` fetches at most this many finished terminals, the newest ones. */
+export const FINISHED_MAX = 40;
 const SPAWN_TIMEOUT_MS = 30_000;
 const SPAWN_POLL_MS = 100;
 /** A template spawn blocks hc until the first message went out (up to 60 s), then ~6 s. */
@@ -66,12 +68,18 @@ export interface SwarmMember {
  * the caller. Tree order, parents first.
  */
 export async function listSwarm(opts: { all?: boolean } = {}): Promise<SwarmMember[]> {
-  const ls = await hcJson<{ terminals?: { address: string }[] }>([
+  const ls = await hcJson<{ terminals?: { address: string; state?: string }[] }>([
     "ls",
     "--json",
     ...(opts.all ? ["--all"] : []),
   ]);
-  const addresses = (ls.terminals ?? []).map((t) => t.address);
+  // One `hc get` per row: every live terminal, but of the finished ones (the core
+  // remembers every one) only the newest; hc lists oldest first.
+  const rows = ls.terminals ?? [];
+  const finished = new Set(rows.filter((t) => t.state === "finished").slice(-FINISHED_MAX));
+  const addresses = rows
+    .filter((t) => t.state !== "finished" || finished.has(t))
+    .map((t) => t.address);
   const infos = await mapLimit(addresses, GET_CONCURRENCY, (address) =>
     hcGet(address).catch(() => null),
   );
