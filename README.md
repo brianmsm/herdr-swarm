@@ -54,6 +54,15 @@ npm install -g @google/gemini-cli                      # Gemini CLI
 
 - `mods/acp-new`: the spawn dialog (agent, task, permissions, folder).
   Open it with `herdr-app do mod.open --name acp-new`, or bind a key.
+- `mods/swarm`: the swarm board, a sidebar (`place: right`) built on
+  Herdr's live `terminals()`: the swarm as a tree (bridges, their
+  sub-agents, template runs), counts by status, and per row Open (an
+  `acp` tab attached to the bridge), Prompt, Cancel and Kill; a "show
+  finished" toggle lists ended terminals. Herdr docks a new sidebar mod
+  into the shown layout the first time it sees the folder; until then,
+  `herdr-app do pane.split --direction right --mod swarm` opens it.
+  Suggested key: `"mod:swarm": { "ctrl-n": "swarm.new" }` (opens the
+  spawn dialog).
 - Suggested keys for `keys.json` (not installed for you):
   `"mod:acp": { "cmd-.": "acp.cancel", "cmd-shift-w": "acp.close", "cmd-l": "acp.focus" }`.
 - `tools/mock-bridge.mjs` speaks the bridge protocol without an agent, for

@@ -102,16 +102,16 @@ The server identifies its own terminal from `HC_TERMINAL_ID`; children it
 starts with `hc run` get that terminal as `parent` automatically. Tools
 appear to Claude and Codex as `mcp__herdr-swarm__<tool>`.
 
-| Tool                | Input                                                                                | Result                                                                                        |
-| ------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `show?`, `notify?`, `outlive?` | `{terminal, agent, name, parent, cwd, permissions}`                                 |
-| `prompt`            | `terminal`, `text`                                                                   | `{turn}` (bridge) or hc's `{started, status, turn}`                                            |
-| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600)                         | per terminal: `{settled, status, stopReason, reply, pendingPermissions, exit}`                 |
-| `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                        | transcript text of the last turns (bridge) or the screen (`hc read`)                           |
-| `cancel`            | `terminal`                                                                           | `null`                                                                                        |
-| `kill`              | `terminal`, `graceful?` (default true)                                               | `null`                                                                                        |
-| `list`              | `all?`                                                                               | the swarm: `{terminal, agent, name, parent, status, permissions, cwd, state}` per terminal     |
-| `answer_permission` | `terminal`, `requestId`, `optionId`                                                  | `null`                                                                                        |
+| Tool                | Input                                                                                           | Result                                                                                     |
+| ------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `show?`, `notify?`, `outlive?` | `{terminal, agent, name, parent, cwd, permissions}`                                        |
+| `prompt`            | `terminal`, `text`                                                                              | `{turn}` (bridge) or hc's `{started, status, turn}`                                        |
+| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600)                                    | per terminal: `{settled, status, stopReason, reply, pendingPermissions, exit}`             |
+| `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                   | transcript text of the last turns (bridge) or the screen (`hc read`)                       |
+| `cancel`            | `terminal`                                                                                      | `null`                                                                                     |
+| `kill`              | `terminal`, `graceful?` (default true)                                                          | `null`                                                                                     |
+| `list`              | `all?`                                                                                          | the swarm: `{terminal, agent, name, parent, status, permissions, cwd, state}` per terminal |
+| `answer_permission` | `terminal`, `requestId`, `optionId`                                                             | `null`                                                                                     |
 
 A target is a bridge when its terminal carries `herdr.swarm=acp`: the tool
 talks to its socket. Any other terminal is driven through hc (`hc send`,
@@ -119,14 +119,18 @@ talks to its socket. Any other terminal is driven through hc (`hc send`,
 starts a plain TUI agent works too.
 
 `wait` settles when the target has no turn running and none queued after
-at least one turn, when a permission request is pending (parent mode),
-when the agent exits, or at the timeout (`settled: false`; call again).
-With several terminals it returns when the first settles. `reply` is the
-agent text of the last turn, capped; `read` gives more.
+at least one turn (`turn_end`), when it was never prompted (`idle`), when
+a permission request is pending (`permission`, parent mode), on an agent
+error, when the agent exits, when an hc-driven target's wait ends because
+some terminal sent a message to the caller's own terminal (`message`), or
+at the timeout (`settled: false`; call again). With several terminals it
+returns when the first settles. `reply` is the agent text of the last
+turn, capped; `read` gives more.
 
 `spawn` with `agent` runs `hc run --bg --json --no-notify ... --
 herdr-swarm run <agent> ...` and returns once the bridge has published
-its port label. With `template` it runs `hc run --bg --json --no-notify
+its port label and its session accepts prompts (the first status
+report). With `template` it runs `hc run --bg --json --no-notify
 <template> <task>`; hc sends the template body plus the task as the first
 message once the program reports status. `--no-notify` is the default
 because hc otherwise types exit notes into the parent PTY, which the
