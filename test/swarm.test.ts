@@ -256,7 +256,8 @@ describe("swarm library", () => {
     ].join("\n");
     const plain = await fake.run([process.execPath, "-e", tui], [], "t1");
     const terminal = plain.address as string;
-    await sleep(300);
+    // Ready once the program reported its first status; a fixed delay loses under load.
+    for (let i = 0; i < 100 && !fake.get(terminal)?.status; i++) await sleep(100);
     const sent = await prompt(terminal, "hello");
     expect(sent).toMatchObject({ started: true });
     const done = (await wait([terminal], 5))[0]!;
@@ -356,7 +357,8 @@ describe("swarm library", () => {
     ].join("\n");
     const plain = await fake.run([process.execPath, "-e", busy], ["--no-notify"], "t1");
     const terminal = plain.address as string;
-    await sleep(300);
+    // Ready once the program reported its first status; a fixed delay loses under load.
+    for (let i = 0; i < 100 && !fake.get(terminal)?.status; i++) await sleep(100);
     expect(await prompt(terminal, "go")).toMatchObject({ started: true });
 
     // The unknown terminal rejects at once; the `hc wait` on the busy one must not run
