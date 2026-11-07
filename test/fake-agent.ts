@@ -4,7 +4,8 @@
  * Env: FAKE_PERMISSION=1 asks for a permission each turn; FAKE_DELAY_MS=N
  * waits N ms before ending the turn (so `cancel` can be observed);
  * FAKE_ECHO=1 echoes the prompt as a user_message_chunk; FAKE_EXIT_ON=<text>
- * exits the process with code 3 when a prompt contains that text.
+ * exits the process with code 3 when a prompt contains that text;
+ * FAKE_SET_MODE_DELAY_MS=N makes session/set_mode take N ms.
  */
 import { Readable, Writable } from "node:stream";
 import {
@@ -58,6 +59,8 @@ const app = agent({ name: "fake-agent" })
   .onRequest(methods.agent.session.setMode, async ({ params, client }) => {
     if (!MODES.some((m) => m.id === params.modeId))
       throw new Error(`unknown mode ${params.modeId}`);
+    const delay = Number(process.env.FAKE_SET_MODE_DELAY_MS ?? 0);
+    if (delay > 0) await new Promise((r) => setTimeout(r, delay));
     mode = params.modeId;
     await update(client, { sessionUpdate: "current_mode_update", currentModeId: mode });
     return {};

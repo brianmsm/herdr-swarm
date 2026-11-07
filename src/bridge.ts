@@ -107,6 +107,11 @@ export class Bridge {
     process.on("SIGTERM", () => void this.close("SIGTERM"));
     process.on("SIGINT", () => void this.close("SIGINT"));
     process.on("SIGHUP", () => void this.close("SIGHUP"));
+    // A PTY that went away makes stdout writes fail; without a listener Node would
+    // exit 1 before finish() removes the token and sends `exit`.
+    process.stdout.on("error", () => {
+      /* writes are skipped once stdout is no longer writable */
+    });
 
     this.writeToken();
     this.port = await this.server.listen();
@@ -185,8 +190,6 @@ export class Bridge {
       cwd: this.opts.cwd,
       mcpServers: [],
     });
-    this.sessionId = session.sessionId;
-    this.store.state.sessionId = session.sessionId;
     if (session.modes) {
       this.store.state.modes = {
         available: session.modes.availableModes,
@@ -211,6 +214,9 @@ export class Bridge {
         }
       }
     }
+    // Publish the session only now, so a `hello` never sees it before its mode is set.
+    this.sessionId = session.sessionId;
+    this.store.state.sessionId = session.sessionId;
   }
 
   private onUpdate(update: SessionUpdate, sessionId: string): void {
@@ -347,8 +353,13 @@ export class Bridge {
   }
 
   private async cancel(): Promise<void> {
+    // Queued turns end first, in order; the running turn ends when the agent answers.
+    const dropped = this.queue;
     this.queue = [];
     this.setQueued();
+    for (const turn of dropped) {
+      this.server.broadcast("turn.end", { turn: turn.turn, stopReason: "cancelled" });
+    }
     if (this.running && this.conn && this.sessionId) {
       await this.conn.agent.notify(methods.agent.session.cancel, { sessionId: this.sessionId });
     }
@@ -454,7 +465,7 @@ export class Bridge {
    *  cannot forge OSC 7501 reports or move the cursor. Newlines and tabs stay. */
   private out(raw: string): void {
     const text = ptySafe(raw);
-    if (text === "") return;
+    if (text === "" || !process.stdout.writable) return;
     process.stdout.write(text);
     this.atLineStart = text.endsWith("\n");
   }
@@ -467,7 +478,7 @@ export class Bridge {
 
   private report(status: Status): void {
     this.store.state.status = status;
-    process.stdout.write(oscReport(status, this.app));
+    if (process.stdout.writable) process.stdout.write(oscReport(status, this.app));
     this.server.broadcast("status", status);
   }
 
@@ -523,7 +534,7 @@ export class Bridge {
     await settle(() => this.running === null, 500);
     this.report({ state: "error", msg: reason });
     this.line(`herdr-swarm: ${reason}`);
-    await this.endChild(CLOSE_GRACE_MS);
+    await this.endChild(CLOSE_GRACE_MS - 500);
     await this.finish(1, reason);
   }
 
@@ -594,7 +605,7 @@ export class Bridge {
   private async finish(code: number, reason: string): Promise<void> {
     this.terminals.killAll();
     this.server.broadcast("exit", { code, reason });
-    process.stdout.write(oscClear());
+    if (process.stdout.writable) process.stdout.write(oscClear());
     await this.server.close();
     this.removeToken();
     await flushStdout();

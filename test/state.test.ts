@@ -15,12 +15,14 @@ describe("state merge", () => {
     ).toBe("a");
     s.apply({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "t" } }, 1);
     s.apply({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "b" } }, 1);
+    s.apply({ sessionUpdate: "tool_call", toolCallId: "x", title: "X" }, 2);
     s.apply({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "c" } }, 2);
     expect(s.state.transcript).toEqual([
       { turn: 1, role: "user", text: "hi!" },
       { turn: 1, role: "agent", text: "a" },
       { turn: 1, role: "thought", text: "t" },
       { turn: 1, role: "agent", text: "b" },
+      { turn: 2, role: "tool", text: "X", toolCallId: "x" },
       { turn: 2, role: "agent", text: "c" },
     ]);
   });
@@ -67,6 +69,10 @@ describe("state merge", () => {
       s.apply({ sessionUpdate: "tool_call_update", toolCallId: "t2", status: "in_progress" }, 2),
     ).toBe("[tool] t2 (in_progress)");
     expect(s.state.toolCalls.t2?.turn).toBe(2);
+    expect(s.state.transcript).toEqual([
+      { turn: 1, role: "tool", text: "Run", toolCallId: "t1" },
+      { turn: 2, role: "tool", text: "t2", toolCallId: "t2" },
+    ]);
     s.apply(
       { sessionUpdate: "plan", entries: [{ content: "x", priority: "low", status: "pending" }] },
       1,
@@ -93,6 +99,39 @@ describe("state merge", () => {
     expect(s.state.commands).toEqual([{ name: "b", description: "B" }]);
     s.apply({ sessionUpdate: "current_mode_update", currentModeId: "yolo" }, 1);
     expect(s.state.modes.current).toBe("yolo");
+  });
+
+  it("keeps only the tail of a single entry that outgrows the cap", () => {
+    const s = new StateStore(100);
+    for (let i = 0; i < 30; i++) {
+      s.apply(
+        {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `${i}`.padStart(10, "é") },
+        },
+        1,
+      );
+    }
+    expect(s.state.transcript).toHaveLength(1);
+    const text = s.state.transcript[0]!.text;
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(100);
+    expect(text.endsWith("29")).toBe(true);
+    expect(text).not.toContain("\uFFFD");
+  });
+
+  it("prunes tool calls older than the oldest surviving turn", () => {
+    const s = new StateStore(100);
+    s.apply({ sessionUpdate: "tool_call", toolCallId: "old", title: "Old" }, 1);
+    s.apply({ sessionUpdate: "tool_call", toolCallId: "new", title: "New" }, 9);
+    for (let i = 2; i < 12; i++) {
+      s.apply(
+        { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "x".repeat(30) } },
+        i,
+      );
+    }
+    expect(s.state.transcript[0]!.turn).toBeGreaterThan(1);
+    expect(s.state.toolCalls.old).toBeUndefined();
+    expect(s.state.toolCalls.new).toBeDefined();
   });
 
   it("drops the oldest entries past the transcript cap", () => {

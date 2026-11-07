@@ -11,12 +11,19 @@ import type {
 
 import type { Status } from "./osc.ts";
 
-export type Role = "user" | "agent" | "thought";
+export type Role = "user" | "agent" | "thought" | "tool";
 
+/**
+ * One transcript entry. Chunks merge into the last entry with the same turn
+ * and role. A `tool` entry marks where a tool call first appeared (its `text`
+ * is the title; details live in `State.toolCalls[toolCallId]`), so a late
+ * client can interleave tool cards with the text around them.
+ */
 export interface Entry {
   turn: number;
   role: Role;
   text: string;
+  toolCallId?: string;
 }
 
 export interface PermissionRequest {
@@ -121,6 +128,7 @@ export class StateStore {
       case "tool_call": {
         const { sessionUpdate: _s, ...call } = update;
         this.state.toolCalls[call.toolCallId] = { ...call, turn };
+        this.push({ turn, role: "tool", text: call.title, toolCallId: call.toolCallId });
         return toolCallLine(call);
       }
       case "tool_call_update": {
@@ -133,6 +141,7 @@ export class StateStore {
             (existing as Record<string, unknown>)[key] = value;
         }
         this.state.toolCalls[toolCallId] = existing;
+        if (!known) this.push({ turn, role: "tool", text: existing.title, toolCallId });
         // One line per tool call: at creation, or again when it fails.
         if (!known || (existing.status === "failed" && !wasFailed)) return toolCallLine(existing);
         return null;
@@ -176,9 +185,29 @@ export class StateStore {
   }
 
   private trim(): void {
+    let dropped = false;
     while (this.transcriptBytes > this.cap && this.state.transcript.length > 1) {
-      const dropped = this.state.transcript.shift()!;
-      this.transcriptBytes -= Buffer.byteLength(dropped.text);
+      const entry = this.state.transcript.shift()!;
+      this.transcriptBytes -= Buffer.byteLength(entry.text);
+      dropped = true;
+    }
+    // A single turn can outgrow the cap on its own: keep the tail of its text.
+    if (this.transcriptBytes > this.cap && this.state.transcript.length === 1) {
+      const only = this.state.transcript[0]!;
+      const buf = Buffer.from(only.text, "utf8");
+      only.text = buf
+        .subarray(buf.length - this.cap)
+        .toString("utf8")
+        .replace(/^\uFFFD/, "");
+      this.transcriptBytes = Buffer.byteLength(only.text);
+      dropped = true;
+    }
+    if (!dropped) return;
+    // Tool calls older than the oldest surviving turn have nothing to attach to.
+    const oldest = this.state.transcript[0]?.turn;
+    if (oldest === undefined) return;
+    for (const [id, call] of Object.entries(this.state.toolCalls)) {
+      if (call.turn < oldest) delete this.state.toolCalls[id];
     }
   }
 }

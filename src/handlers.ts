@@ -66,6 +66,10 @@ export class TerminalManager {
 
   constructor(defaultCwd: string) {
     this.defaultCwd = defaultCwd;
+    // Terminals are detached (their own process group) so a whole pipeline can be
+    // killed at once; the cost is that they outlive a bridge that dies by SIGKILL.
+    // Every other exit path reaches this synchronous hook.
+    process.on("exit", () => this.killAll());
   }
 
   create(params: CreateTerminalRequest): CreateTerminalResponse {
@@ -73,7 +77,7 @@ export class TerminalManager {
     const env: NodeJS.ProcessEnv = { ...process.env };
     for (const v of params.env ?? []) env[v.name] = v.value;
     const child = spawn(params.command, params.args ?? [], {
-      cwd: params.cwd ?? this.defaultCwd,
+      cwd: params.cwd ? requireAbsolute(params.cwd) : this.defaultCwd,
       env,
       stdio: ["ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",

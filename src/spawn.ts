@@ -25,10 +25,11 @@ export function buildSpawnArgs(opts: SpawnOptions): string[] {
   args.push("--label", "herdr.swarm=acp", "--label", `herdr.swarm.agent=${opts.agent}`);
   if (opts.space) args.push("--label", `herdr.space=${opts.space}`);
   if (opts.tab) args.push("--label", `herdr.tab=${opts.tab}`);
+  // `--opt=value` forms: a task that starts with "-" must not look like a flag.
   args.push("--", "herdr-swarm", "run", opts.agent);
-  if (cwd) args.push("--cwd", cwd);
-  if (opts.permissions) args.push("--permissions", opts.permissions);
-  if (opts.task) args.push("--task", opts.task);
+  if (cwd) args.push(`--cwd=${cwd}`);
+  if (opts.permissions) args.push(`--permissions=${opts.permissions}`);
+  if (opts.task) args.push(`--task=${opts.task}`);
   return args;
 }
 

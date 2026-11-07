@@ -31,7 +31,9 @@ afterEach(async () => {
 
 describe("bridge", () => {
   it("runs a prompt in bypass mode, auto-answers the permission, and merges state", async () => {
-    bridge = await startBridge(sb, [], { FAKE_PERMISSION: "1" });
+    // set_mode is slow, so the first hello usually lands between session/new and the
+    // mode switch: the snapshot must then show no session rather than a half-ready one.
+    bridge = await startBridge(sb, [], { FAKE_PERMISSION: "1", FAKE_SET_MODE_DELAY_MS: "200" });
     const { c, hello } = await connectBridge(bridge);
     expect(hello.bridge).toMatchObject({
       agent: "fake",
@@ -39,6 +41,8 @@ describe("bridge", () => {
       cwd: sb.work,
       terminal: null,
     });
+    const first = hello.state as unknown as State;
+    expect(first.sessionId === null || first.modes.current === "yolo").toBe(true);
 
     const state0 = (await c.call("state")) as State;
     expect(state0.sessionId).toBe("fake-session-1");
@@ -76,7 +80,9 @@ describe("bridge", () => {
     expect(state.transcript).toEqual([
       { turn: 1, role: "user", text: "ping" },
       { turn: 1, role: "thought", text: "hmm" },
-      { turn: 1, role: "agent", text: "pong (always)" },
+      { turn: 1, role: "agent", text: "pong" },
+      { turn: 1, role: "tool", text: "Fake tool", toolCallId: "tc-1" },
+      { turn: 1, role: "agent", text: " (always)" },
     ]);
     expect(state.toolCalls["tc-1"]).toMatchObject({
       title: "Fake tool",
@@ -129,7 +135,7 @@ describe("bridge", () => {
     expect(end.params).toEqual({ turn: 1, stopReason: "end_turn" });
     const state = (await c.call("state")) as State;
     expect(state.pendingPermissions).toEqual([]);
-    expect(state.transcript.at(-1)).toEqual({ turn: 1, role: "agent", text: "pong (allow)" });
+    expect(state.transcript.at(-1)).toEqual({ turn: 1, role: "agent", text: " (allow)" });
     c.end();
   });
 
@@ -141,9 +147,13 @@ describe("bridge", () => {
     await c.notification("turn.start");
     expect(((await c.call("state")) as State).queued).toBe(1);
     await c.call("cancel");
-    const end = await c.notification("turn.end");
-    expect(end.params).toEqual({ turn: 1, stopReason: "cancelled" });
+    await c.notification("turn.end", (p: { turn: number }) => p.turn === 1);
     await sleep(100);
+    // The queued turn ends first, then the running one once the agent answers.
+    expect(c.notifications("turn.end")).toEqual([
+      { turn: 2, stopReason: "cancelled" },
+      { turn: 1, stopReason: "cancelled" },
+    ]);
     expect(c.notifications("turn.start")).toHaveLength(1);
     // queue: +1 (first prompt), 0 (dequeued), +1 (second prompt), 0 (cancel cleared it)
     expect(c.notifications("queue")).toEqual([
@@ -236,6 +246,25 @@ describe("bridge", () => {
     const reports = parseReports(bridge.stdout());
     expect(reports.at(-2)?.state).toBe("error");
     expect(reports.at(-1)?.state).toBe("clear");
+  });
+
+  it("still closes cleanly and removes the token when the PTY is gone", async () => {
+    bridge = await startBridge(sb, ["--task=-dash first"]);
+    const { c } = await connectBridge(bridge);
+    const start = await c.notification("turn.start");
+    expect(start.params).toEqual({ turn: 1, text: "-dash first" });
+    await c.notification("turn.end");
+    // Close the read side of stdout: every later PTY write fails with EPIPE.
+    bridge.child.stdout!.destroy();
+    await sleep(50);
+    await c.call("prompt", { text: "write more" });
+    await c.notification("turn.end", (p: { turn: number }) => p.turn === 2);
+    await c.request("close");
+    expect((await c.notification("exit")).params).toEqual({ code: 0, reason: "close requested" });
+    expect(await bridge.exited).toEqual({ code: 0, signal: null });
+    expect(existsSync(path.join(sb.home, ".herdr", "swarm", `${bridge.child.pid}.token`))).toBe(
+      false,
+    );
   });
 
   it("exits 0 on SIGTERM and 1 on kill", async () => {

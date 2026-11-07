@@ -43,7 +43,17 @@ interface Conn {
   socket: net.Socket;
   client: RpcClient;
   buffer: string;
+  /** Where the next newline search starts, so partial lines are not rescanned. */
+  scan: number;
 }
+
+/** Buffer caps: small until `hello` succeeds, generous after. */
+const PRE_AUTH_BUFFER_CAP = 64 * 1024;
+const BUFFER_CAP = 16 * 1024 * 1024;
+/** A connection that has not said `hello` within this time is dropped. */
+const HELLO_TIMEOUT_MS = 5000;
+/** A client that stops reading is dropped rather than buffered without bound. */
+const MAX_WRITE_BACKLOG = 8 << 20;
 
 /**
  * The bridge's newline JSON-RPC server on 127.0.0.1. The first message on a
@@ -85,7 +95,12 @@ export class RpcServer {
   broadcast(method: string, params: unknown): void {
     const line = JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n";
     for (const conn of this.conns) {
-      if (conn.client.authed && conn.socket.writable) conn.socket.write(line);
+      if (!conn.client.authed || !conn.socket.writable) continue;
+      if (conn.socket.writableLength > MAX_WRITE_BACKLOG) {
+        conn.socket.destroy();
+        continue;
+      }
+      conn.socket.write(line);
     }
   }
 
@@ -114,18 +129,25 @@ export class RpcServer {
       socket,
       client: { id: this.nextId++, name: "", authed: false },
       buffer: "",
+      scan: 0,
     };
     this.conns.add(conn);
     socket.setEncoding("utf8");
+    socket.setTimeout(HELLO_TIMEOUT_MS, () => {
+      if (!conn.client.authed) socket.destroy();
+    });
     socket.on("data", (chunk: string) => {
       conn.buffer += chunk;
       let nl: number;
-      while ((nl = conn.buffer.indexOf("\n")) >= 0) {
+      while ((nl = conn.buffer.indexOf("\n", conn.scan)) >= 0) {
         const line = conn.buffer.slice(0, nl).trim();
         conn.buffer = conn.buffer.slice(nl + 1);
+        conn.scan = 0;
         if (line) void this.onLine(conn, line);
       }
-      if (conn.buffer.length > 16 * 1024 * 1024) socket.destroy();
+      conn.scan = conn.buffer.length;
+      const cap = conn.client.authed ? BUFFER_CAP : PRE_AUTH_BUFFER_CAP;
+      if (conn.buffer.length > cap) socket.destroy();
     });
     socket.on("error", () => socket.destroy());
     socket.on("close", () => this.conns.delete(conn));
@@ -186,6 +208,7 @@ export class RpcServer {
         return;
       }
       conn.client.authed = true;
+      conn.socket.setTimeout(0);
       conn.client.name = typeof p.client === "string" ? p.client : "";
       try {
         await this.respond(conn, id, this.opts.onHello(params, conn.client));

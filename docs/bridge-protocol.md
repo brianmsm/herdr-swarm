@@ -21,17 +21,18 @@ the A2A daemon (phase 3).
 
 ## Labels the bridge sets on its terminal
 
-| Label | Value |
-|---|---|
-| `herdr.swarm` | `acp` |
-| `herdr.swarm.agent` | registry name (`claude-acp`, `codex-acp`, ...) |
-| `herdr.swarm.port` | the TCP port |
-| `herdr.swarm.session` | the ACP `sessionId`, once known |
-| `herdr.swarm.permissions` | `bypass` or `parent` |
+| Label                     | Value                                          |
+| ------------------------- | ---------------------------------------------- |
+| `herdr.swarm`             | `acp`                                          |
+| `herdr.swarm.agent`       | registry name (`claude-acp`, `codex-acp`, ...) |
+| `herdr.swarm.port`        | the TCP port                                   |
+| `herdr.swarm.session`     | the ACP `sessionId`, once known                |
+| `herdr.swarm.permissions` | `bypass` or `parent`                           |
 
 ## Requests (client → bridge)
 
 ### `hello {token, client}`
+
 Result: `{bridge: Bridge, state: State}`.
 
 ```
@@ -40,54 +41,68 @@ Bridge = { version, protocol: "1", terminal: string|null, agent: string, cwd: st
 ```
 
 ### `state`
+
 Result: `State` (below).
 
 ### `prompt {text, images?}`
+
 Queues a user turn. `images`: `[{mimeType, data(base64)}]`, optional.
 Result: `{turn: number}` at once. The turn runs when the agent is idle;
 turns run one at a time in order. `turn.start` and `turn.end` report
 progress.
 
 ### `cancel`
+
 Sends `session/cancel` for the running turn and drops queued turns.
-Result: `null`.
+Queued turns end with `stopReason` `cancelled`: their `turn.end` go out at
+once, in order, before the running turn's own `turn.end`. Result: `null`.
 
 ### `answer_permission {requestId, optionId}`
+
 Answers a pending request (parent mode). Result: `null`. Error
 `-32002 unknown_request` when the id is not pending.
 
 ### `set_mode {modeId}`
+
 Sends `session/set_mode`. Result: `null`.
 
 ### `close`
+
 Cancels, sends `session/close` when the agent supports it, ends the agent
 process, exits 0. Result: `null`, sent before exit.
 
 ### `kill`
+
 Ends the agent process at once, exits 1. Result: `null`.
 
 ## Notifications (bridge → client)
 
 ### `update {update}`
+
 The ACP `session/update` params verbatim (`sessionId`, `update`). Every
 `sessionUpdate` variant passes through unchanged.
 
 ### `status {state, kind?, msg?}`
+
 Mirrors the OSC 7501 report: `state` in `idle|working|blocked|done|error`.
 
 ### `queue {queued}`
+
 Sent whenever the number of waiting turns changes.
 
 ### `turn.start {turn, text}` / `turn.end {turn, stopReason}`
+
 `stopReason`: ACP's `end_turn|max_tokens|max_turn_requests|refusal|cancelled`,
 or `error`.
 
 ### `permission.request {requestId, toolCall, options}`
+
 Parent mode only. `toolCall` and `options` as ACP sends them.
 
 ### `permission.answered {requestId, optionId?, cancelled?}`
 
 ### `exit {code, reason}`
+
 Last message before the bridge exits.
 
 ## State
@@ -111,7 +126,9 @@ State = {
   lastStopReason: string|null,
   error: string|null
 }
-Entry = { turn, role: "user"|"agent"|"thought", text }   // chunks merged per turn and role
+Entry = { turn, role: "user"|"agent"|"thought"|"tool", text, toolCallId? }
+// chunks merged per turn and role; a "tool" entry (text = title) marks where a
+// tool call first appeared, so tool cards interleave with the text
 ```
 
 `PlanEntry`, `Mode`, `AvailableCommand` are ACP's shapes. `ToolCall` is
@@ -134,21 +151,22 @@ so a late client can place tool cards from the snapshot alone.
 
 ## OSC 7501 mapping
 
-| Event | Report |
-|---|---|
-| session ready, no turn | `state=idle:app=<agent>` |
-| turn starts | `state=working:app=<agent>` |
-| turn ends, stopReason end_turn or cancelled, nothing queued | `state=done:app=<agent>` |
-| turn ends with another stopReason, nothing queued | `state=done:app=<agent>:msg=<b64 stopReason>` |
-| `session/prompt` rejected | `state=error:app=<agent>:msg=<b64 reason>` |
-| permission held (parent mode) | `state=blocked:kind=permission:app=<agent>:msg=<b64 title>` |
-| agent exit or protocol error | `state=error:app=<agent>:msg=<b64 reason>` |
-| bridge exit | `state=clear` |
+| Event                                                       | Report                                                      |
+| ----------------------------------------------------------- | ----------------------------------------------------------- |
+| session ready, no turn                                      | `state=idle:app=<agent>`                                    |
+| turn starts                                                 | `state=working:app=<agent>`                                 |
+| turn ends, stopReason end_turn or cancelled, nothing queued | `state=done:app=<agent>`                                    |
+| turn ends with another stopReason, nothing queued           | `state=done:app=<agent>:msg=<b64 stopReason>`               |
+| `session/prompt` rejected                                   | `state=error:app=<agent>:msg=<b64 reason>`                  |
+| permission held (parent mode)                               | `state=blocked:kind=permission:app=<agent>:msg=<b64 title>` |
+| agent exit or protocol error                                | `state=error:app=<agent>:msg=<b64 reason>`                  |
+| bridge exit                                                 | `state=clear`                                               |
 
 `app` is the registry name.
 
 ## Errors
 
-JSON-RPC error codes: `-32600` invalid request, `-32601` unknown method,
-`-32602` invalid params, `-32001` unauthorized, `-32002` unknown_request,
-`-32003` no_session (before `session/new` succeeds or after close).
+JSON-RPC error codes: `-32700` parse error, `-32600` invalid request,
+`-32601` unknown method, `-32602` invalid params, `-32603` internal (a
+handler threw), `-32001` unauthorized, `-32002` unknown_request, `-32003`
+no_session (before `session/new` succeeds or after close).

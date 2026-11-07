@@ -92,12 +92,15 @@ describe("spawn argument building", () => {
       "herdr-swarm",
       "run",
       "codex-acp",
-      "--cwd",
-      "/w",
-      "--permissions",
-      "parent",
-      "--task",
-      "fix it",
+      "--cwd=/w",
+      "--permissions=parent",
+      "--task=fix it",
     ]);
+  });
+
+  it("passes a task that starts with a dash as one --task= argument", () => {
+    const args = buildSpawnArgs({ agent: "claude-acp", task: "-n is not a flag" });
+    expect(args.at(-1)).toBe("--task=-n is not a flag");
+    expect(args.filter((a) => a === "--task")).toEqual([]);
   });
 });

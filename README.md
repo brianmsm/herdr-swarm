@@ -43,13 +43,13 @@ npm install -g @google/gemini-cli                      # Gemini CLI
 The bridge. Normally started by `spawn` or by the Herdr mod, inside a
 herdr-core terminal.
 
-| Option | Meaning |
-|---|---|
-| `--cwd DIR` | Session working directory (default: current directory) |
-| `--permissions bypass\|parent` | Permission policy, see below (default `bypass`) |
-| `--task TEXT` | Queue `TEXT` as the first prompt |
-| `--mode ID` | Switch the agent to this session mode after `session/new` |
-| `--name NAME` | A display name, recorded by the caller |
+| Option                         | Meaning                                                   |
+| ------------------------------ | --------------------------------------------------------- |
+| `--cwd DIR`                    | Session working directory (default: current directory)    |
+| `--permissions bypass\|parent` | Permission policy, see below (default `bypass`)           |
+| `--task TEXT`                  | Queue `TEXT` as the first prompt                          |
+| `--mode ID`                    | Switch the agent to this session mode after `session/new` |
+| `--name NAME`                  | A display name, recorded by the caller                    |
 
 Inside the terminal, every non-empty line typed on stdin (or sent with
 `hc send`) is a prompt. Agent text streams to stdout; tool calls print as
@@ -59,7 +59,7 @@ The bridge listens on `127.0.0.1:<random port>` and writes the port to the
 `herdr.swarm.port` label on its terminal, plus `herdr.swarm=acp`,
 `herdr.swarm.agent`, `herdr.swarm.permissions` and `herdr.swarm.session`.
 The auth token is in `~/.herdr/swarm/<terminal>.token` (`<pid>.token`
-outside hc), mode 0600, removed on exit.
+outside hc), mode 0600. It is removed on every exit except SIGKILL.
 
 ### `herdr-swarm agents [--json]`
 
@@ -70,8 +70,9 @@ line and the install hint or bypass mode.
 
 Send one request to a bridge and print the JSON result. The terminal is an
 hc address such as `t7`; the port is looked up from its labels and the
-token from the token file. With a bare port, pass `--token` or let it try
-every token file. `--wait` on `prompt` waits for the matching `turn.end`
+token from the token file. With a bare port, pass `--token`, set
+`HERDR_SWARM_TOKEN`, or let it try every token file. `--wait` on `prompt`
+waits for the matching `turn.end`
 and prints it.
 
 ```sh
@@ -91,14 +92,14 @@ Methods: `state`, `prompt`, `cancel`, `answer_permission`, `set_mode`,
 Start a bridge in a new herdr-core terminal with `hc run --bg --json` and
 print hc's JSON (the new terminal address).
 
-| Option | Meaning |
-|---|---|
-| `--task TEXT` | First prompt |
-| `--cwd DIR` | Working directory |
-| `--permissions MODE` | `bypass` or `parent` |
+| Option                   | Meaning                                        |
+| ------------------------ | ---------------------------------------------- |
+| `--task TEXT`            | First prompt                                   |
+| `--cwd DIR`              | Working directory                              |
+| `--permissions MODE`     | `bypass` or `parent`                           |
 | `--space ID`, `--tab ID` | Herdr labels so the window adopts the terminal |
-| `--on MACHINE` | Run on another hc machine |
-| `--name NAME` | hc terminal name |
+| `--on MACHINE`           | Run on another hc machine                      |
+| `--name NAME`            | hc terminal name                               |
 
 ## Permissions
 
