@@ -55,8 +55,12 @@ export function waitChunkSeconds(env: NodeJS.ProcessEnv = process.env): number {
   return Math.min(WAIT_CHUNK_SECONDS, raw);
 }
 
+/**
+ * hc could not start the program there: only its own `spawn_failed`. Never
+ * the message: a local failure's text carries the argv, prompt included.
+ */
 function notFound(err: HcError): boolean {
-  return err.kind === "spawn_failed" || /not found|ENOENT|no such file/i.test(err.message);
+  return err.kind === "spawn_failed";
 }
 
 /** Run `argv` on `machine`; a missing program there is remembered and reported as NoSwarmThere. */

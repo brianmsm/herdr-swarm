@@ -1,9 +1,16 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { decodeExecOutput, hcExec, hcMachines, isRemote, splitAddress } from "../src/hc.ts";
-import { forgetMachines, lacksSwarm, probeSwarm, waitChunkSeconds } from "../src/remote.ts";
+import {
+  forgetMachines,
+  lacksSwarm,
+  NoSwarmThere,
+  probeSwarm,
+  remoteOp,
+  waitChunkSeconds,
+} from "../src/remote.ts";
 import {
   answerPermission,
   cancel,
@@ -17,6 +24,27 @@ import {
 } from "../src/swarm.ts";
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
 import { makeSandbox, sleep, type Sandbox } from "./helpers.ts";
+
+/**
+ * Put an `hc` in front of the fake's for one call: `exec` runs `onExec` (a
+ * shell line) instead; everything else reaches the fake.
+ */
+async function withBrokenExec<T>(onExec: string, run: () => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(path.join(sb.dir, "broken-hc-"));
+  writeFileSync(
+    path.join(dir, "hc"),
+    `#!/bin/sh\ncase "$1" in exec) ${onExec} ;; esac\nexec "${fake.binDir}/hc" "$@"\n`,
+    { mode: 0o755 },
+  );
+  const saved = process.env.PATH;
+  process.env.PATH = `${dir}${path.delimiter}${saved ?? ""}`;
+  try {
+    return await run();
+  } finally {
+    process.env.PATH = saved;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 let sb: Sandbox;
 let fake: FakeHc;
@@ -105,6 +133,18 @@ describe("addresses and hc helpers", () => {
     expect(fake.state.commands.slice(before).filter((c) => c[0] === "exec")).toEqual([]);
     forgetMachines();
     expect(lacksSwarm("bare")).toBe(false);
+  });
+
+  it("does not take a local hc failure mentioning 'not found' for a missing herdr-swarm", async () => {
+    // hc itself dies (as on a timeout): Node's message carries the argv, prompt text
+    // included. Only hc's own spawn_failed means the program is missing there.
+    forgetMachines();
+    const failing = withBrokenExec("kill -TERM $$", () =>
+      remoteOp("lab/t1", "prompt", ["--", "the config file was not found"]),
+    );
+    await expect(failing).rejects.toThrow(/hc exec --on failed: Command failed/);
+    await expect(failing).rejects.not.toBeInstanceOf(NoSwarmThere);
+    expect(lacksSwarm("lab")).toBe(false);
   });
 });
 
