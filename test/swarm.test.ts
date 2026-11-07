@@ -369,6 +369,15 @@ describe("swarm library", () => {
     await expect(spawnChild({})).rejects.toThrow(/exactly one/);
     await expect(spawnChild({ agent: "nope" })).rejects.toThrow(/unknown agent/);
   });
+
+  it("refuses a template hc does not have instead of running it as a program", async () => {
+    // A misspelt name must not reach `hc run`, which would start `reviewr <task>`.
+    const before = fake.state.terminals.size;
+    await expect(spawnChild({ template: "reviewr", task: "look" })).rejects.toThrow(
+      'unknown template "reviewr" (known: reviewer)',
+    );
+    expect(fake.state.terminals.size).toBe(before);
+  });
 });
 
 describe("formatTranscript", () => {

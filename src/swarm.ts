@@ -12,7 +12,7 @@ import {
   type BridgeClient,
   type NotificationListener,
 } from "./ctl.ts";
-import { hc, hcGet, hcJson, type HcTerminal } from "./hc.ts";
+import { hc, hcGet, hcJson, hcTemplates, type HcTerminal } from "./hc.ts";
 import type { Status } from "./osc.ts";
 import { resolveAgent } from "./registry.ts";
 import { buildSpawnArgs, buildTemplateArgs, type HcRunOptions } from "./spawn.ts";
@@ -240,6 +240,7 @@ export async function spawnChild(opts: SpawnChildOptions): Promise<SpawnChildRes
     };
   }
 
+  await requireTemplate(opts.template!);
   const args = buildTemplateArgs({
     template: opts.template!,
     ...(opts.task !== undefined ? { task: opts.task } : {}),
@@ -259,6 +260,13 @@ export async function spawnChild(opts: SpawnChildOptions): Promise<SpawnChildRes
   const first = started.first_message ?? info?.first_message;
   if (first) result.firstMessage = first;
   return result;
+}
+
+/** Throw unless hc has a usable template `name`: `hc run` would otherwise run it as a program. */
+async function requireTemplate(name: string): Promise<void> {
+  const known = (await hcTemplates()).filter((t) => !t.error).map((t) => t.name);
+  if (known.includes(name)) return;
+  throw new Error(`unknown template "${name}" (known: ${[...known].sort().join(", ")})`);
 }
 
 function permissionsLabel(info: HcTerminal | null): Permissions | null {

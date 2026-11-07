@@ -9,7 +9,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod";
 
 import { listAgents } from "./agents.ts";
-import { hcJson } from "./hc.ts";
+import { hcTemplates } from "./hc.ts";
 import {
   answerPermission,
   cancel,
@@ -131,10 +131,7 @@ function waitSchema(defaultSeconds: number) {
 
 async function templateLines(): Promise<string[]> {
   try {
-    const res = await hcJson<{
-      templates?: { name: string; description?: string; error?: string }[];
-    }>(["templates", "--json"], { timeoutMs: 5000 });
-    return (res.templates ?? [])
+    return (await hcTemplates({ timeoutMs: 5000 }))
       .filter((t) => !t.error)
       .map((t) => `- ${t.name}${t.description ? `: ${t.description}` : ""}`);
   } catch {

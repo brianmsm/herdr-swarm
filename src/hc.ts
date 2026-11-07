@@ -79,3 +79,17 @@ export async function hcLabel(
 export async function hcGet(terminal: string): Promise<HcTerminal> {
   return hcJson<HcTerminal>(["get", terminal, "--json"]);
 }
+
+/** One row of `hc templates --json`; a file hc could not parse carries `error`. */
+export interface HcTemplate {
+  name: string;
+  description?: string;
+  command?: string;
+  error?: string;
+}
+
+/** The templates hc knows, usable ones first in hc's order; broken ones keep their `error`. */
+export async function hcTemplates(opts: HcOptions = {}): Promise<HcTemplate[]> {
+  const res = await hcJson<{ templates?: HcTemplate[] }>(["templates", "--json"], opts);
+  return res.templates ?? [];
+}
