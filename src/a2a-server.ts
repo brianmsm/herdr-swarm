@@ -67,6 +67,9 @@ const REAP_TICK_MIN_MS = 50;
 const ROLE_REFRESH_MIN_MS = 5000;
 /** A child found idle (turn not started yet) is waited for again after this long. */
 const IDLE_RECHECK_MS = 250;
+/** How long a failed turn's error status may take to reach hc after the turn's end. */
+const ERROR_STATUS_TRIES = 5;
+const ERROR_STATUS_POLL_MS = 100;
 const OSC_APP = "a2a";
 const TOKEN_DESCRIPTION = "The daemon token (a2a.token)";
 
@@ -777,6 +780,12 @@ class Daemon implements AgentExecutor {
       if (entry.cancelled || entry.abort.signal.aborted) return { kind: "cancelled" };
       switch (result!.reason) {
         case "turn_end": {
+          if (result!.stopReason === "error" || result!.status === "error") {
+            // The bridge broadcasts the turn's end before it reports the error
+            // status, so the wait settles as a plain turn end.
+            const why = (await errorStatus(terminal)) ?? result!.stopReason ?? "error";
+            return { kind: "failed", message: `the turn failed: ${why}` };
+          }
           const text = await lastAgentText(terminal).catch(() => result!.reply ?? "");
           return { kind: "completed", text };
         }
@@ -792,8 +801,7 @@ class Daemon implements AgentExecutor {
             message: "child asked for a permission; A2A children run in bypass mode",
           };
         case "error": {
-          const info = await hcGet(terminal).catch(() => null);
-          const why = info?.status?.msg;
+          const why = await errorStatus(terminal);
           return { kind: "failed", message: `the child reported an error${why ? `: ${why}` : ""}` };
         }
         case "exit": {
@@ -997,6 +1005,16 @@ class Daemon implements AgentExecutor {
     }
     res.end();
   }
+}
+
+/** The `msg` of the terminal's error status, giving the report a moment to land. */
+async function errorStatus(terminal: string): Promise<string | null> {
+  for (let i = 0; i < ERROR_STATUS_TRIES; i++) {
+    const info = await hcGet(terminal).catch(() => null);
+    if (info?.status?.state === "error") return info.status.msg || null;
+    await sleep(ERROR_STATUS_POLL_MS);
+  }
+  return null;
 }
 
 function headerValue(req: http.IncomingMessage, name: string): string | undefined {

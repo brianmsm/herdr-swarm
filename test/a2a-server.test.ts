@@ -409,6 +409,43 @@ describe("herdr-swarm a2a serve", () => {
     expect(text(again.artifacts[0])).toBe("pong");
   });
 
+  it("fails the task when the turn fails, instead of completing it empty", async () => {
+    // The bridge broadcasts turn.end {stopReason: "error"} before its error
+    // status: a wait settles as turn_end with stopReason error and no reply.
+    writeFileSync(
+      path.join(fake.home, ".config", "herdr-core", "templates", "flaky.md"),
+      "---\nname: flaky\ndescription: Refuses some words\ncommand: FAKE_DELAY_MS=1500 FAKE_FAIL_ON=forbidden exec herdr-swarm run fake\n---\nYou are flaky.\n",
+    );
+    // Its own daemon: the shared one re-reads templates at most once per 5 s.
+    const own = await startA2aServer({
+      port: 0,
+      name: "flaky swarm",
+      agent: "fake",
+      taskTimeoutSeconds: 30,
+      tokenFile: path.join(sb.dir, "a2a.token"),
+    });
+    try {
+      const flaky = await new ClientFactory().createFromUrl(
+        own.url,
+        "/flaky/.well-known/agent-card.json",
+      );
+      const task = (await flaky.sendMessage(request("say the forbidden word"), auth)) as Task;
+      // The ACP SDK reports a thrown error as "Internal error": the bridge's status msg.
+      expect(text(task.status?.message)).toBe("the turn failed: Internal error");
+      expect(task.status?.state).toBe(TaskState.TASK_STATE_FAILED);
+      expect(task.artifacts).toEqual([]);
+      // The child lives on: the next message in the context completes.
+      const next = (await flaky.sendMessage(
+        request("hello", { contextId: task.contextId }),
+        auth,
+      )) as Task;
+      expect(next.status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
+      expect(text(next.artifacts[0])).toBe("pong");
+    } finally {
+      await own.close();
+    }
+  }, 20_000);
+
   it("kills a child idle past the idle timeout and spawns a fresh one next time", async () => {
     const reaper = await startA2aServer({
       port: 0,
