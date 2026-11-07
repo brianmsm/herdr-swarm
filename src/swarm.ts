@@ -441,14 +441,25 @@ export interface WaitResult {
   from?: string;
 }
 
+export interface WaitOptions {
+  /** Aborting it ends the wait early, as a timeout would (`settled: false`). */
+  signal?: AbortSignal;
+}
+
 /**
  * Wait until one of the terminals settles: nothing running or queued after a
  * turn, a permission pending, the agent gone, or the timeout. Every terminal's
  * last known state comes back; `settled` is true only for those that settled.
  */
-export async function wait(terminals: string[], timeoutSeconds = 600): Promise<WaitResult[]> {
+export async function wait(
+  terminals: string[],
+  timeoutSeconds = 600,
+  opts: WaitOptions = {},
+): Promise<WaitResult[]> {
   if (terminals.length === 0) throw new Error("wait needs at least one terminal");
   const stop = new AbortController();
+  if (opts.signal?.aborted) stop.abort();
+  else opts.signal?.addEventListener("abort", () => stop.abort(), { once: true });
   const timeoutMs = Math.max(0, timeoutSeconds) * 1000;
   const outcomes = await Promise.allSettled(
     terminals.map(async (terminal) => {
@@ -728,6 +739,22 @@ export async function read(
   return { terminal, text: await readScreen(terminal, maxChars) };
 }
 
+/** The A2A daemon hands back whole turns: this is the most it keeps of one. */
+export const TURN_TEXT_CAP = 1_000_000;
+
+/**
+ * The agent text of a terminal's last turn, without `reply`'s cap: a bridge's
+ * transcript entries for that turn, or the screen of any other terminal.
+ */
+export async function lastAgentText(terminal: string, maxChars = TURN_TEXT_CAP): Promise<string> {
+  const info = await hcGet(terminal);
+  if (isBridge(info) && info.state !== "finished") {
+    const state = (await withBridge(info, (c) => c.request("state"))) as State;
+    return capTail(agentText(state, state.turn), maxChars);
+  }
+  return readScreen(terminal, maxChars);
+}
+
 async function readScreen(terminal: string, maxChars: number): Promise<string> {
   const res = await hcJson<{ text?: string }>(["read", terminal, "--json", "--lines", "200"]);
   return capTail((res.text ?? "").trim(), maxChars);
@@ -775,7 +802,7 @@ function agentText(state: State, turn: number): string {
 }
 
 /** Keep the last `maxChars` characters, marked as cut. */
-function capTail(text: string, maxChars: number): string {
+export function capTail(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   return `${TRUNCATED}\n${text.slice(text.length - maxChars)}`;
 }

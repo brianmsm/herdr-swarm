@@ -14,6 +14,12 @@ export function listAgents(): AgentStatus[] {
     });
 }
 
+/** The agent the A2A swarm card spawns when `--agent` is not given: the first installed one. */
+export function defaultAgent(): string {
+  const agents = listAgents();
+  return (agents.find((a) => a.installed) ?? agents[0])?.name ?? "claude-acp";
+}
+
 export function formatAgents(agents: AgentStatus[]): string {
   const rows = agents.map((a) => [
     a.name,

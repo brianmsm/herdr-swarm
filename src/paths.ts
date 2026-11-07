@@ -14,6 +14,15 @@ export function configFile(): string {
   return path.join(base, "herdr-swarm", "agents.json");
 }
 
+/** The A2A remotes file: `$HERDR_SWARM_REMOTES`, else `$XDG_CONFIG_HOME/herdr-swarm/remotes.json`. */
+export function remotesFile(): string {
+  const explicit = process.env.HERDR_SWARM_REMOTES;
+  if (explicit) return explicit;
+  const xdg = process.env.XDG_CONFIG_HOME;
+  const base = xdg && path.isAbsolute(xdg) ? xdg : path.join(homeDir(), ".config");
+  return path.join(base, "herdr-swarm", "remotes.json");
+}
+
 /** Where bridges write their auth tokens. */
 export function tokenDir(): string {
   return path.join(homeDir(), ".herdr", "swarm");
@@ -21,6 +30,11 @@ export function tokenDir(): string {
 
 export function tokenFile(id: string): string {
   return path.join(tokenDir(), `${id}.token`);
+}
+
+/** The A2A daemon's bearer token, shared by every `serve` on this machine. */
+export function a2aTokenFile(): string {
+  return tokenFile("a2a");
 }
 
 /**

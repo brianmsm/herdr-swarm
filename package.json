@@ -21,6 +21,7 @@
     "lint": "script/lint"
   },
   "dependencies": {
+    "@a2a-js/sdk": "1.3.0",
     "@agentclientprotocol/sdk": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
     "zod": "4.6.7"
