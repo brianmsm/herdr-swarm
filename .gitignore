@@ -3,6 +3,5 @@ dist
 coverage
 *.log
 
-# Herdr writes these into loaded mod folders
+# Herdr writes this into loaded mod folders (and a jsconfig.json, which is committed)
 mods/*/gpui-kit.d.ts
-mods/*/jsconfig.json
