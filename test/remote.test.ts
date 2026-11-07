@@ -322,6 +322,20 @@ describe("a bridge on a machine", () => {
     // A parent on the machine itself: hc resolves it there, so it goes bare.
     const under = await spawnChild({ agent: "fake", on: "lab", parent: terminal });
     expect(under.parent).toBe(terminal);
+    // As hc shows parents: on the machine prefixed, the local caller bare, and
+    // the machine itself keeps the caller qualified (`local/tX` in the fake).
+    const get = async (address: string, machine = ""): Promise<{ parent: string | null }> =>
+      JSON.parse((await fake.cli(["get", address, "--json"], undefined, machine)).stdout);
+    expect((await get(under.terminal)).parent).toBe(terminal);
+    expect((await get(terminal)).parent).toBe("t1");
+    expect((await get(splitAddress(terminal).terminal, "lab")).parent).toBe("local/t1");
+    const rows = (
+      JSON.parse((await fake.cli(["ls", "--json"])).stdout) as {
+        terminals: { address: string; parent: string | null }[];
+      }
+    ).terminals;
+    expect(rows.find((r) => r.address === under.terminal)?.parent).toBe(terminal);
+    expect(rows.find((r) => r.address === terminal)?.parent).toBe("t1");
     const run = fake.state.commands.filter((c) => c[0] === "run").at(-1)!;
     expect(run.slice(run.indexOf("--parent"), run.indexOf("--parent") + 2)).toEqual([
       "--parent",

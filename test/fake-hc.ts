@@ -798,6 +798,12 @@ class Core {
       const eq = pair.indexOf("=");
       if (eq > 0) wanted[pair.slice(0, eq)] = pair.slice(eq + 1);
     }
+    // A parent as hc shows it from here: on the machine `m/tX`, the local caller bare.
+    const parentOf = (t: FakeTerminal, prefix: string): string | null => {
+      if (t.parent === null) return null;
+      if (t.parent.startsWith(CROSS)) return t.parent.slice(CROSS.length);
+      return `${prefix}${t.parent}`;
+    };
     const rows = (core: Core, prefix: string): Record<string, unknown>[] =>
       [...core.terminals.values()]
         .filter((t) => flags.bools.has("all") || t.state === "live")
@@ -807,6 +813,7 @@ class Core {
             address: `${prefix}${t.address}`,
             agent: path.basename(t.argv[0]!),
             cwd: t.cwd,
+            parent: parentOf(t, prefix),
             state: t.state,
             turn: t.turn,
           };
