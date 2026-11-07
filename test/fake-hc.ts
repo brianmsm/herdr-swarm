@@ -896,10 +896,14 @@ export async function startFakeHc(
   for (const key of Object.keys(base)) if (key.startsWith("HC_")) delete base[key];
   delete base.FAKE_HC_MACHINE;
   const nodeDir = path.dirname(process.execPath);
+  // Without the shim dir, the PATH is node and the system dirs only: this machine's
+  // own ~/.local/bin (a real herdr-swarm) must not stand in for the missing one.
   const envFor = (machineHome: string, name: string, withShim: boolean): NodeJS.ProcessEnv => ({
     ...base,
     HOME: machineHome,
-    PATH: [withShim ? binDir : "", nodeDir, base.PATH ?? ""].filter(Boolean).join(":"),
+    PATH: withShim
+      ? [binDir, nodeDir, base.PATH ?? ""].filter(Boolean).join(":")
+      : [nodeDir, "/usr/bin", "/bin"].join(":"),
     ...(name ? { FAKE_HC_MACHINE: name } : {}),
   });
   const shim = (file: string, body: string): void => {
