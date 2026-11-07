@@ -198,6 +198,7 @@ the URL, the token path, the open tasks and the children it holds.
 | `--idle-timeout S`   | Kill a child with no task for this long (default 1800)                  |
 | `--task-timeout S`   | Fail a task still running after this long (default 3600)                |
 | `--token-file FILE`  | The token file (default `~/.herdr/swarm/a2a.token`)                     |
+| `--legacy`           | Also serve A2A 0.3 at the same paths (Gemini CLI speaks 0.3)             |
 
 Auth: a bearer token in `~/.herdr/swarm/a2a.token`, created on the first
 `serve` (mode 0600). Every request except the cards must carry
@@ -226,8 +227,10 @@ in-memory store, which dies with the daemon, as do its children. A child
 idle for `--idle-timeout` is killed; the next message in its context gets
 a fresh one without the old history. Only text parts are accepted
 (anything else is `InvalidParams`); only text comes back. Requests must
-send `A2A-Version: 1.0` (the spec reads a missing header as 0.3, which
-the daemon does not serve).
+send `A2A-Version: 1.0`: the spec reads a missing header as 0.3, which the
+daemon serves only with `--legacy` (the cards then also list a 0.3
+interface, and a request without the header gets the 0.3 card and
+methods).
 
 #### The client
 

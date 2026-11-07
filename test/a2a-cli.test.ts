@@ -53,6 +53,8 @@ describe("a2a serve flags", () => {
       taskTimeoutSeconds: 12,
       tokenFile: path.resolve("tok"),
     });
+    expect(parseServeArgs(["--legacy"]).legacy).toBe(true);
+    expect(parseServeArgs([]).legacy).toBeUndefined();
     expect(() => parseServeArgs(["--port", "x"])).toThrow(/--port must be a port number/);
     expect(() => parseServeArgs(["--port", "70000"])).toThrow(/--port/);
     expect(() => parseServeArgs(["--idle-timeout", "-1"])).toThrow(/--idle-timeout/);

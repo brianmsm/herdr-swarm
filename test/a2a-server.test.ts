@@ -432,3 +432,89 @@ describe("herdr-swarm a2a serve", () => {
     }
   });
 });
+
+describe("herdr-swarm a2a serve --legacy", () => {
+  it("serves the 0.3 card and methods to clients without A2A-Version, 1.0 to the rest", async () => {
+    const legacy = await startA2aServer({
+      port: 0,
+      name: "legacy swarm",
+      agent: "fake",
+      idleTimeoutSeconds: 60,
+      taskTimeoutSeconds: 30,
+      tokenFile: path.join(sb.dir, "a2a.token"),
+      legacy: true,
+    });
+    try {
+      const cardUrl = `${legacy.url}/reviewer/.well-known/agent-card.json`;
+      const old = await fetch(cardUrl);
+      expect(old.headers.get("vary")).toBe("A2A-Version");
+      expect(await old.json()).toMatchObject({
+        name: "legacy swarm: reviewer",
+        url: `${legacy.url}/reviewer`,
+        preferredTransport: "JSONRPC",
+        protocolVersion: "0.3",
+        capabilities: { streaming: true, pushNotifications: false },
+        skills: [{ id: "reviewer", name: "reviewer", description: "Reviews code", tags: ["role"] }],
+        securitySchemes: {
+          bearer: { type: "http", scheme: "bearer" },
+          apiKey: { type: "apiKey", in: "header", name: "X-API-Key" },
+        },
+        security: [{ bearer: [] }, { apiKey: [] }],
+        supportedInterfaces: [
+          { url: `${legacy.url}/reviewer`, protocolBinding: "JSONRPC", protocolVersion: "1.0" },
+          { url: `${legacy.url}/reviewer`, protocolBinding: "JSONRPC", protocolVersion: "0.3" },
+        ],
+      });
+      const current = (await (
+        await fetch(cardUrl, { headers: { "A2A-Version": "1.0" } })
+      ).json()) as WireCard;
+      expect(current.protocolVersion).toBeUndefined();
+      expect(current.supportedInterfaces).toHaveLength(2);
+      expect(current.securitySchemes.bearer).toEqual({
+        httpAuthSecurityScheme: { description: expect.any(String), scheme: "bearer" },
+      });
+
+      // A 0.3 client: `message/send` with 0.3 parts and no version header.
+      const rpc = (
+        method: string,
+        params: unknown,
+        headers: Record<string, string> = {},
+      ): Promise<WireError & { result?: Record<string, unknown> }> =>
+        fetch(`${legacy.url}/reviewer`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            Authorization: `Bearer ${legacy.token}`,
+            ...headers,
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 3, method, params }),
+        }).then((r) => r.json() as Promise<WireError & { result?: Record<string, unknown> }>);
+      const message = (parts: unknown[]) => ({
+        message: { kind: "message", messageId: "legacy-1", role: "user", parts },
+      });
+      const sent = await rpc("message/send", message([{ kind: "text", text: "ping" }]));
+      expect(sent.result).toMatchObject({
+        kind: "task",
+        status: { state: "completed" },
+        artifacts: [{ parts: [{ kind: "text", text: "pong" }] }],
+      });
+      const child = childNamed(`reviewer-${(sent.result!.contextId as string).slice(0, 8)}`);
+      expect(child?.template).toBe("reviewer");
+      const refused = await rpc("message/send", message([{ kind: "file", file: { uri: "x" } }]));
+      expect(refused.error).toMatchObject({
+        code: -32602,
+        message: expect.stringContaining("part 0 is file"),
+      });
+      // The same daemon still speaks 1.0 to a client that asks for it.
+      const modern = await rpc(
+        "SendMessage",
+        { message: { messageId: "m-1", role: "ROLE_USER", parts: [{ text: "ping" }] } },
+        { "A2A-Version": "1.0" },
+      );
+      expect(modern.result).toMatchObject({ task: { status: { state: "TASK_STATE_COMPLETED" } } });
+      expect(legacy.status().children).toHaveLength(2);
+    } finally {
+      await legacy.close();
+    }
+  }, 20_000);
+});

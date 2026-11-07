@@ -27,7 +27,7 @@ export const A2A_USAGE = `usage:
   herdr-swarm a2a start [serve options] [--json]
   herdr-swarm a2a stop
   herdr-swarm a2a status [--json]
-  herdr-swarm a2a serve [--host H] [--port P] [--public-url URL] [--name NAME] [--agent AGENT] [--idle-timeout S] [--task-timeout S] [--token-file FILE]
+  herdr-swarm a2a serve [--host H] [--port P] [--public-url URL] [--name NAME] [--agent AGENT] [--idle-timeout S] [--task-timeout S] [--token-file FILE] [--legacy]
   herdr-swarm a2a remotes [--json]
   herdr-swarm a2a card <remote|url> [--token T]
   herdr-swarm a2a send <remote|url> <text> [--context C] [--task T] [--no-wait] [--timeout S] [--token T] [--json]
@@ -48,6 +48,7 @@ const SERVE_OPTIONS = {
   "idle-timeout": { type: "string" },
   "task-timeout": { type: "string" },
   "token-file": { type: "string" },
+  legacy: { type: "boolean" },
 } as const;
 
 function seconds(flag: string, value: string | undefined, fallback: number): number {
@@ -85,6 +86,7 @@ export function parseServeArgs(args: string[]): A2aServeOptions {
     ...(values["token-file"] !== undefined
       ? { tokenFile: path.resolve(values["token-file"]) }
       : {}),
+    ...(values.legacy ? { legacy: true } : {}),
   };
 }
 

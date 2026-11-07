@@ -36,6 +36,7 @@ import {
   type ServerCallContext,
   type User,
 } from "@a2a-js/sdk/server";
+import { LegacyJsonRpcTransportHandler } from "@a2a-js/sdk/compat/v0_3/server";
 
 import { defaultAgent } from "./agents.ts";
 import { hcGet, hcLabel, hcPath, hcTemplates, type HcTemplate } from "./hc.ts";
@@ -63,6 +64,7 @@ const INVALID_PARAMS = -32602;
 const REAP_TICK_MAX_MS = 30_000;
 const REAP_TICK_MIN_MS = 50;
 const OSC_APP = "a2a";
+const TOKEN_DESCRIPTION = "The daemon token (a2a.token)";
 
 export interface A2aServeOptions {
   host?: string;
@@ -77,6 +79,8 @@ export interface A2aServeOptions {
   idleTimeoutSeconds?: number;
   taskTimeoutSeconds?: number;
   tokenFile?: string;
+  /** Also serve A2A 0.3 at the same paths (Gemini CLI); a request without `A2A-Version` is 0.3. */
+  legacy?: boolean;
   /** Receives what the daemon reports over OSC 7501: `working` with `<n> tasks`, else `idle`. */
   onStatus?: (status: Status) => void;
 }
@@ -174,6 +178,7 @@ export interface CardOptions {
   name: string;
   baseUrl: string;
   agent: string;
+  legacy: boolean;
 }
 
 function skillOf(id: string, name: string, description: string, tag: string) {
@@ -215,6 +220,8 @@ export function makeCard(
   const interfaces = [
     { url, protocolBinding: BINDING, protocolVersion: PROTOCOL_VERSION, tenant: "" },
   ];
+  if (opts.legacy)
+    interfaces.push({ url, protocolBinding: BINDING, protocolVersion: LEGACY_VERSION, tenant: "" });
   return {
     name: role ? `${opts.name}: ${role}` : opts.name,
     description,
@@ -231,21 +238,13 @@ export function makeCard(
       bearer: {
         scheme: {
           $case: "httpAuthSecurityScheme",
-          value: {
-            description: "The daemon token (a2a.token)",
-            scheme: "bearer",
-            bearerFormat: "",
-          },
+          value: { description: TOKEN_DESCRIPTION, scheme: "bearer", bearerFormat: "" },
         },
       },
       apiKey: {
         scheme: {
           $case: "apiKeySecurityScheme",
-          value: {
-            description: "The daemon token (a2a.token)",
-            location: "header",
-            name: "X-API-Key",
-          },
+          value: { description: TOKEN_DESCRIPTION, location: "header", name: "X-API-Key" },
         },
       },
     },
@@ -257,6 +256,54 @@ export function makeCard(
     defaultOutputModes: ["text/plain"],
     skills,
     signatures: [],
+  };
+}
+
+/** `0.3`, anything below 1.0, or no version at all: a legacy (0.3) request. */
+export function isLegacyVersion(version: string | undefined): boolean {
+  if (!version) return true;
+  const major = Number.parseInt(version, 10);
+  return Number.isFinite(major) && major < 1;
+}
+
+/**
+ * The 0.3 shape of a card (the SDK's converter is not exported): `url` and
+ * `preferredTransport` instead of interfaces, JSON-schema security schemes.
+ */
+export function legacyCard(card: AgentCard): Record<string, unknown> {
+  const primary =
+    card.supportedInterfaces.find((i) => i.protocolVersion === LEGACY_VERSION) ??
+    card.supportedInterfaces[0];
+  return {
+    name: card.name,
+    description: card.description,
+    version: card.version,
+    url: primary?.url ?? "",
+    preferredTransport: BINDING,
+    protocolVersion: LEGACY_VERSION,
+    capabilities: {
+      streaming: card.capabilities?.streaming ?? false,
+      pushNotifications: card.capabilities?.pushNotifications ?? false,
+    },
+    supportsAuthenticatedExtendedCard: false,
+    defaultInputModes: card.defaultInputModes,
+    defaultOutputModes: card.defaultOutputModes,
+    skills: card.skills.map((s) => ({
+      id: s.id,
+      name: s.name,
+      description: s.description,
+      tags: s.tags,
+    })),
+    securitySchemes: {
+      bearer: { type: "http", scheme: "bearer", description: TOKEN_DESCRIPTION },
+      apiKey: { type: "apiKey", in: "header", name: "X-API-Key", description: TOKEN_DESCRIPTION },
+    },
+    security: [{ bearer: [] }, { apiKey: [] }],
+    supportedInterfaces: card.supportedInterfaces.map((i) => ({
+      url: i.url,
+      protocolBinding: i.protocolBinding,
+      protocolVersion: i.protocolVersion,
+    })),
   };
 }
 
@@ -312,9 +359,17 @@ export function messageText(message: Message): string {
  * part that is not `{text}` (the SDK would otherwise fail the task instead of
  * answering InvalidParams). Null when the request is fine.
  */
+/** The 1.0 and the 0.3 names of the two methods that carry a message. */
+const SEND_METHODS = new Set<unknown>([
+  "SendMessage",
+  "SendStreamingMessage",
+  "message/send",
+  "message/stream",
+]);
+
 export function rejectNonTextParts(request: unknown): string | null {
   const req = request as { method?: unknown; params?: { message?: { parts?: unknown } } };
-  if (req?.method !== "SendMessage" && req?.method !== "SendStreamingMessage") return null;
+  if (!SEND_METHODS.has(req?.method)) return null;
   const parts = req.params?.message?.parts;
   if (!Array.isArray(parts)) return null;
   for (const [i, part] of parts.entries()) {
@@ -356,6 +411,8 @@ interface RoleEntry {
   card: AgentCard;
   handler: DefaultRequestHandler;
   rpc: JsonRpcTransportHandler;
+  /** With `--legacy`: answers 0.3 requests. */
+  legacyRpc: LegacyJsonRpcTransportHandler | null;
 }
 
 type TurnOutcome =
@@ -395,6 +452,7 @@ class Daemon implements AgentExecutor {
   readonly tokenFile: string;
   readonly idleTimeoutMs: number;
   readonly taskTimeoutMs: number;
+  readonly legacy: boolean;
   baseUrl = "";
   private templates: HcTemplate[] = [];
   private readonly onStatus: ((status: Status) => void) | undefined;
@@ -408,6 +466,7 @@ class Daemon implements AgentExecutor {
     this.idleTimeoutMs = (opts.idleTimeoutSeconds ?? A2A_DEFAULTS.idleTimeoutSeconds) * 1000;
     this.taskTimeoutMs = (opts.taskTimeoutSeconds ?? A2A_DEFAULTS.taskTimeoutSeconds) * 1000;
     this.onStatus = opts.onStatus;
+    this.legacy = opts.legacy === true;
     const tick = Math.min(REAP_TICK_MAX_MS, Math.max(REAP_TICK_MIN_MS, this.idleTimeoutMs / 2));
     this.reaper = setInterval(() => this.reap(), tick);
     this.reaper.unref();
@@ -418,7 +477,12 @@ class Daemon implements AgentExecutor {
   /** (Re)build the cards from hc's templates. */
   async refreshRoles(): Promise<void> {
     this.templates = (await hcTemplates()).filter((t) => !t.error);
-    const cardOpts: CardOptions = { name: this.name, baseUrl: this.baseUrl, agent: this.agent };
+    const cardOpts: CardOptions = {
+      name: this.name,
+      baseUrl: this.baseUrl,
+      agent: this.agent,
+      legacy: this.legacy,
+    };
     const wanted = new Set<string | null>([null, ...this.templates.map((t) => t.name)]);
     for (const key of [...this.roles.keys()]) if (!wanted.has(key)) this.roles.delete(key);
     for (const role of wanted) {
@@ -426,7 +490,13 @@ class Daemon implements AgentExecutor {
       const existing = this.roles.get(role);
       if (existing && JSON.stringify(existing.card) === JSON.stringify(card)) continue;
       const handler = new DefaultRequestHandler(card, this.store, this, this.buses);
-      this.roles.set(role, { role, card, handler, rpc: new JsonRpcTransportHandler(handler) });
+      this.roles.set(role, {
+        role,
+        card,
+        handler,
+        rpc: new JsonRpcTransportHandler(handler),
+        legacyRpc: this.legacy ? new LegacyJsonRpcTransportHandler(handler) : null,
+      });
     }
   }
 
@@ -779,10 +849,12 @@ class Daemon implements AgentExecutor {
   }
 
   private serveCard(req: http.IncomingMessage, res: http.ServerResponse, entry: RoleEntry): void {
-    const body = JSON.stringify(AgentCard.toJSON(entry.card));
+    const legacy = this.legacy && isLegacyVersion(headerValue(req, "a2a-version"));
+    const body = JSON.stringify(legacy ? legacyCard(entry.card) : AgentCard.toJSON(entry.card));
     const etag = `W/"${createHash("sha256").update(body).digest("hex").slice(0, 16)}"`;
     res.setHeader("ETag", etag);
     res.setHeader("Cache-Control", `max-age=${CARD_MAX_AGE}`);
+    if (this.legacy) res.setHeader("Vary", "A2A-Version");
     if (req.headers["if-none-match"] === etag) {
       res.writeHead(304);
       res.end();
@@ -830,7 +902,8 @@ class Daemon implements AgentExecutor {
       requestedVersion: requested,
     });
     context.state.set(ROLE_KEY, entry.role);
-    const out = await entry.rpc.handle(body, context);
+    const rpc = entry.legacyRpc && isLegacyVersion(requested) ? entry.legacyRpc : entry.rpc;
+    const out = await rpc.handle(body, context);
     if (!isAsyncIterable(out)) {
       sendJson(res, 200, JSON.stringify(out));
       return;
