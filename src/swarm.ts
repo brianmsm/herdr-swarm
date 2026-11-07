@@ -459,20 +459,28 @@ export async function wait(
 ): Promise<WaitResult[]> {
   if (terminals.length === 0) throw new Error("wait needs at least one terminal");
   const stop = new AbortController();
+  const onAbort = (): void => stop.abort();
   if (opts.signal?.aborted) stop.abort();
-  else opts.signal?.addEventListener("abort", () => stop.abort(), { once: true });
+  else opts.signal?.addEventListener("abort", onAbort, { once: true });
   const timeoutMs = Math.max(0, timeoutSeconds) * 1000;
-  const outcomes = await Promise.allSettled(
-    terminals.map(async (terminal) => {
-      try {
-        return await waitOne(terminal, timeoutMs, stop.signal);
-      } finally {
-        // The first to settle, time out or fail ends the others: a rejection must
-        // not leave them holding sockets or `hc wait` processes until the timeout.
-        stop.abort();
-      }
-    }),
-  );
+  let outcomes: PromiseSettledResult<WaitResult>[];
+  try {
+    outcomes = await Promise.allSettled(
+      terminals.map(async (terminal) => {
+        try {
+          return await waitOne(terminal, timeoutMs, stop.signal);
+        } finally {
+          // The first to settle, time out or fail ends the others: a rejection must
+          // not leave them holding sockets or `hc wait` processes until the timeout.
+          stop.abort();
+        }
+      }),
+    );
+  } finally {
+    // The daemon waits many times on one per-task signal: a listener left
+    // behind per wait would pile up there.
+    opts.signal?.removeEventListener("abort", onAbort);
+  }
   const results: WaitResult[] = [];
   for (const outcome of outcomes) {
     if (outcome.status === "rejected") {

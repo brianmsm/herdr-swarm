@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { getEventListeners } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -490,5 +491,17 @@ describe("formatTranscript", () => {
     );
     expect(formatTranscript(state, 2, 10)).toBe("[truncated]\nnd_turn --");
     expect(formatTranscript({ ...state, running: true }, 1)).not.toContain("-- end_turn --");
+  });
+});
+
+describe("wait with a caller's signal", () => {
+  it("leaves no abort listener behind once it returns", async () => {
+    const controller = new AbortController();
+    for (let i = 0; i < 15; i++) {
+      const [idle] = await wait(["t1"], 1, { signal: controller.signal });
+      // Settled at once: t1 is idle, or its last turn (an exit note) has ended.
+      expect(idle).toMatchObject({ terminal: "t1", settled: true });
+    }
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
   });
 });
