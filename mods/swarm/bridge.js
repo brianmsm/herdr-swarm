@@ -5,21 +5,34 @@
 import { connect } from "net";
 import { Buffer } from "buffer";
 
+/** A notification as `Connection.read` hands it on; `method` says which shape `params` has. */
+/** @typedef {{ method: string, params: Record<string, unknown> }} Note */
+/** A request waiting for its response. */
+/** @typedef {{ resolve: (result: unknown) => void, reject: (error: Error) => void }} Pending */
+
 // One TCP connection: newline-delimited JSON-RPC. Requests resolve from the
 // read loop (`read()`), so the caller must keep reading while it waits.
 export class Connection {
   constructor() {
+    /** @type {import("net").Socket | null} */
     this.sock = null;
     this.nextId = 1;
+    /** @type {Map<number, Pending>} */
     this.pending = new Map();
     this.rest = new Uint8Array(0);
     this.closed = false;
   }
 
+  /** @param {number} port */
   async open(port) {
     this.sock = await connect("127.0.0.1", port);
   }
 
+  /**
+   * @param {string} method
+   * @param {Record<string, unknown>} [params]
+   * @returns {Promise<unknown>} the result; a JSON-RPC error rejects with its message
+   */
   request(method, params = {}) {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
@@ -32,8 +45,10 @@ export class Connection {
     });
   }
 
-  // One read: resolves the responses it holds and returns its notifications
-  // as [{ method, params }]. Null once the peer closed the socket.
+  /**
+   * One read: resolves the responses it holds and returns its notifications.
+   * @returns {Promise<Note[] | null>} null once the peer closed the socket
+   */
   async read() {
     const bytes = await this.sock.read(65536);
     if (bytes === null) return null;
@@ -43,6 +58,7 @@ export class Connection {
       all.set(this.rest);
       all.set(bytes, this.rest.length);
     }
+    /** @type {Note[]} */
     const notes = [];
     let start = 0;
     for (let i = 0; i < all.length; i++) {
@@ -50,6 +66,7 @@ export class Connection {
       const line = Buffer.from(all.subarray(start, i)).toString("utf8").trim();
       start = i + 1;
       if (!line) continue;
+      /** @type {any} */ // JSON.parse: the line's shape is checked field by field below.
       let msg;
       try {
         msg = JSON.parse(line);
@@ -80,8 +97,14 @@ export class Connection {
   }
 }
 
-// Connects, says hello with the token, sends one request and hangs up.
-// Resolves with the request's result; a JSON-RPC error rejects with its message.
+/**
+ * Connects, says hello with the token, sends one request and hangs up.
+ * @param {number} port
+ * @param {string} token
+ * @param {string} method
+ * @param {Record<string, unknown>} [params]
+ * @returns {Promise<unknown>} the request's result; a JSON-RPC error rejects with its message
+ */
 export async function call(port, token, method, params = {}) {
   const conn = new Connection();
   await conn.open(port);
