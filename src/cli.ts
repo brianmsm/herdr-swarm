@@ -1,6 +1,7 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 
+import { runA2a } from "./a2a.ts";
 import { formatAgents, listAgents } from "./agents.ts";
 import { runBridge, type Permissions } from "./bridge.ts";
 import { parseCtlArgs, runCtl } from "./ctl.ts";
@@ -19,6 +20,7 @@ usage:
   herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME]
   herdr-swarm ls [--json] [--all]
   herdr-swarm mcp
+  herdr-swarm a2a start|stop|status|serve|remotes|card|send|task|cancel ... (a2a --help)
 `;
 
 function permissions(value: string | undefined): Permissions {
@@ -82,6 +84,8 @@ async function main(argv: string[]): Promise<number> {
     case "mcp":
       if (rest.length > 0) throw new Error("mcp takes no arguments");
       return runMcp();
+    case "a2a":
+      return runA2a(rest);
     case "ls": {
       const { values } = parseArgs({
         args: rest,
