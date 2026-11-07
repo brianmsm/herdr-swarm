@@ -631,3 +631,51 @@ describe("the idle reaper", () => {
     }
   }, 20_000);
 });
+
+describe("a child that starts its turn late", () => {
+  it("is waited for rather than failed when the first wait finds it idle", async () => {
+    // A plain TUI (no bridge): idle at startup, working only 1.5 s after its first
+    // line, later than hc's own wait for the first message. The daemon's first
+    // wait takes the hc path and settles "idle" with turn 0.
+    const script = path.join(sb.dir, "tardy.js");
+    writeFileSync(
+      script,
+      [
+        'process.stdout.write("\\x1b]7501;state=idle:app=tardy\\x1b\\\\");',
+        "let fired = false;",
+        'require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {',
+        "  if (!line.trim() || fired) return;",
+        "  fired = true;",
+        "  setTimeout(() => {",
+        '    process.stdout.write("\\x1b]7501;state=working:app=tardy\\x1b\\\\");',
+        '    process.stdout.write("tardy got it\\n");',
+        '    process.stdout.write("\\x1b]7501;state=done:app=tardy\\x1b\\\\");',
+        "  }, 1500);",
+        "});",
+      ].join("\n"),
+    );
+    writeFileSync(
+      path.join(fake.home, ".config", "herdr-core", "templates", "tardy.md"),
+      `---\nname: tardy\ndescription: Works late\ncommand: "${process.execPath}" "${script}"\n---\nYou are tardy.\n`,
+    );
+    const own = await startA2aServer({
+      port: 0,
+      name: "patient swarm",
+      agent: "fake",
+      taskTimeoutSeconds: 30,
+      tokenFile: path.join(sb.dir, "a2a.token"),
+    });
+    try {
+      const tardy = await new ClientFactory().createFromUrl(
+        own.url,
+        "/tardy/.well-known/agent-card.json",
+      );
+      const task = (await tardy.sendMessage(request("look"), auth)) as Task;
+      expect(text(task.status?.message)).toBe("");
+      expect(task.status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
+      expect(text(task.artifacts[0])).toContain("tardy got it");
+    } finally {
+      await own.close();
+    }
+  }, 20_000);
+});

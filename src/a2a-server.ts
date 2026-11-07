@@ -44,7 +44,7 @@ import { a2aTokenFile } from "./paths.ts";
 import { resolveAgent } from "./registry.ts";
 import { cancel, kill, lastAgentText, prompt, spawnChild, wait, whoami } from "./swarm.ts";
 import { stateName } from "./a2a-client.ts";
-import { errorMessage } from "./util.ts";
+import { errorMessage, sleep } from "./util.ts";
 import { VERSION } from "./version.ts";
 
 export const A2A_DEFAULTS = {
@@ -65,6 +65,8 @@ const INVALID_PARAMS = -32602;
 const REAP_TICK_MAX_MS = 30_000;
 const REAP_TICK_MIN_MS = 50;
 const ROLE_REFRESH_MIN_MS = 5000;
+/** A child found idle (turn not started yet) is waited for again after this long. */
+const IDLE_RECHECK_MS = 250;
 const OSC_APP = "a2a";
 const TOKEN_DESCRIPTION = "The daemon token (a2a.token)";
 
@@ -758,7 +760,11 @@ class Daemon implements AgentExecutor {
           return { kind: "completed", text };
         }
         case "idle":
-          return { kind: "failed", message: "the child never started the turn" };
+          // Not yet started: a template child may answer through hc before its
+          // bridge has labelled itself, and a TUI may take a moment to read the
+          // first message. The task timeout is the limit.
+          await sleep(IDLE_RECHECK_MS);
+          break;
         case "permission":
           return {
             kind: "failed",
