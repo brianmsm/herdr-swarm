@@ -30,3 +30,14 @@ for mod in "$repo"/mods/*/; do
   rsync -a --delete --exclude gpui-kit.d.ts --exclude jsconfig.json "$mod" "$dest/"
   echo "installed $dest"
 done
+
+# Role templates for `hc run <name> "<task>"`. Only missing ones are copied:
+# an existing file is the user's own version.
+mkdir -p "$HOME/.config/herdr-core/templates"
+for tpl in "$repo"/templates/*.md; do
+  [ -f "$tpl" ] || continue
+  dest="$HOME/.config/herdr-core/templates/$(basename "$tpl")"
+  [ -e "$dest" ] && continue
+  cp "$tpl" "$dest"
+  echo "installed $dest"
+done

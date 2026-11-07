@@ -9,9 +9,16 @@ terminals and serves a control socket per agent. One bundle:
 - `docs/design.md`: goals, architecture, phases, decisions. The contract.
 - `docs/bridge-protocol.md`: the socket protocol (`hello`, `prompt`,
   `state`, notifications, OSC 7501 mapping). The contract.
-- `src/cli.ts`: entry point; dispatches `run`, `agents`, `ctl`, `spawn`.
+- `src/cli.ts`: entry point; dispatches `run`, `agents`, `ctl`, `spawn`,
+  `ls`, `mcp`.
 - `src/bridge.ts`: `run`: spawns the adapter, ACP client, turn queue,
-  permissions, PTY stdin/stdout, signals, exit paths.
+  permissions, PTY stdin/stdout, signals, exit paths, MCP server injection.
+- `src/stdin.ts`: `PromptReader`: PTY bytes to prompts; a bracketed paste
+  is one prompt.
+- `src/swarm.ts`: the swarm library: `listSwarm`, `spawnChild`, `prompt`,
+  `wait`, `read`, `cancel`, `kill`, `answerPermission`, `formatTranscript`.
+  Bridges over their socket, other terminals through hc.
+- `src/mcp.ts`: `mcp`: the stdio MCP server (eight tools) over `swarm.ts`.
 - `src/rpc-server.ts`: the TCP line-JSON-RPC server, token auth, broadcast.
 - `src/state.ts`: merged session snapshot (`State`, `Entry`) and merge rules.
 - `src/handlers.ts`: ACP client handlers `fs/*` and `terminal/*`.
@@ -22,8 +29,15 @@ terminals and serves a control socket per agent. One bundle:
 - `src/agents.ts`: `agents` listing. `src/hc.ts`: `hc` helpers.
 - `src/paths.ts`: config file and token paths. `src/version.ts`.
 - `test/fake-agent.ts`: scripted ACP agent for tests (env `FAKE_*`).
+- `test/fake-hc.ts`: in-process fake herdr-core plus the `hc` shim it
+  serves (`startFakeHc`); tests never touch the real `hc` or `~/.herdr`.
 - `test/helpers.ts`: sandbox, bridge launcher, test socket client.
-- `test/*.test.ts`: bridge end-to-end, registry, ctl/spawn args, state/osc.
+- `test/*.test.ts`: bridge end-to-end, stdin reader, swarm library and
+  `ls` (fake hc), MCP server (MCP client over stdio), registry, ctl/spawn
+  args, state/osc.
+- `templates/`: role templates (`reviewer`, `implementer`, `researcher`)
+  copied to `~/.config/herdr-core/templates/` by `script/install` when
+  missing.
 - `mods/acp/`: the Herdr agent pane (`main.js` UI, `bridge.js` socket client
   and model). `mods/acp-new/`: the spawn dialog. `tools/mock-bridge.mjs`:
   a protocol mock for mod development. `script/install` copies the mods
@@ -36,7 +50,8 @@ terminals and serves a control socket per agent. One bundle:
 - `script/build`: esbuild bundle with version injected.
 - `script/test`: `vitest run`.
 - `script/lint`: `tsc --noEmit`, `eslint src test`, `prettier --check`.
-- `script/install`: build, link `~/.local/bin/herdr-swarm` and the mod.
+- `script/install`: build, install `~/.local/bin/herdr-swarm`, the mods
+  and the missing templates.
 - `prek run --all-files`: pre-commit hooks (`.pre-commit-config.yaml`).
 
 ## Constraints

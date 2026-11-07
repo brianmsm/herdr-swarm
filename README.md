@@ -21,8 +21,9 @@ script/install
 
 This builds `dist/herdr-swarm.js`, installs a wrapper at
 `~/.local/bin/herdr-swarm` that runs it with the node binary found at
-install time, and copies every mod in `mods/` into
-`~/.config/herdr-app/mods/`. The wrapper pins node because hc starts
+install time, copies every mod in `mods/` into
+`~/.config/herdr-app/mods/`, and copies the role templates in `templates/`
+that are not yet in `~/.config/herdr-core/templates/`. The wrapper pins node because hc starts
 programs with the login-session environment, which has no version-manager
 shims on `PATH`; re-run `script/install` after switching node versions or
 editing a mod (Herdr does not hot-reload a symlinked mod folder).
@@ -129,6 +130,23 @@ print hc's JSON (the new terminal address).
 | `--on MACHINE`           | Run on another hc machine                      |
 | `--name NAME`            | hc terminal name                               |
 
+### `herdr-swarm ls [--json] [--all]`
+
+The swarm as seen from this terminal: bridges, template runs and anything
+started under them or under you, parents before children and indented by
+depth. Columns: terminal, agent, name, status, permissions, cwd. `--all`
+includes finished terminals; `--json` prints the member records.
+
+```
+t12    claude-acp  -         working  bypass  /Users/me/app
+  t14  claude-acp  reviewer  done     parent  /Users/me/app
+```
+
+### `herdr-swarm mcp`
+
+The swarm tools server on stdio (see below). The bridge starts it for
+every session; run it by hand only to debug it.
+
 ## Permissions
 
 There is no human in the loop. `--permissions` picks what happens when the
@@ -142,6 +160,62 @@ agent asks for permission:
   notify socket clients with `permission.request`. Something must answer
   with `answer_permission` (the parent agent, the mod, or `ctl`). Use it
   when the agent works somewhere destructive.
+
+## Swarm tools
+
+Every session the bridge starts gets a stdio MCP server, `herdr-swarm mcp`,
+through `session/new.mcpServers`, so the agent can run other agents as
+sub-agents. Claude Code and Codex see the tools as
+`mcp__herdr-swarm__<tool>`; in their bypass modes they run without a
+permission prompt. The server's instructions tell the agent its own
+terminal, the workflow, the installed agents and the templates.
+
+| Tool                | Input                                                                                           | Result                                                                                   |
+| ------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `show?`, `notify?`, `outlive?` | `{terminal, agent, name, parent, cwd, permissions}`; returns at once                     |
+| `prompt`            | `terminal`, `text`                                                                              | `{turn}` (bridge) or hc's `{started, status, turn}`                                      |
+| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600)                                    | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`           |
+| `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                   | `{terminal, text}`: the last turns (bridge) or the screen (`hc read`)                    |
+| `cancel`            | `terminal`                                                                                      | `null`                                                                                   |
+| `kill`              | `terminal`, `graceful?` (default true)                                                          | `null`                                                                                   |
+| `list`              | `all?`                                                                                          | `{terminals: [{terminal, agent, name, parent, status, permissions, cwd, state, depth}]}` |
+| `answer_permission` | `terminal`, `requestId`, `optionId`                                                             | `null`                                                                                   |
+
+`spawn` starts `hc run --bg --json --no-notify` from the agent's own
+terminal (`HC_TERMINAL_ID`), so children get it as `parent` and end with it
+unless `outlive` is set; `--no-notify` keeps hc from typing exit notes into
+the parent PTY, which the bridge would run as prompts. With `agent` it
+returns once the child's bridge accepts prompts; with `template` once hc
+has typed the first message. A target labelled `herdr.swarm=acp` is driven
+over its socket; any other terminal through `hc send`, `hc wait`, `hc read`,
+`hc interrupt` and `hc kill`, so a template that starts a plain TUI agent
+works too. `wait` settles with `reason` `turn_end` (nothing running or
+queued after a turn), `idle` (never prompted), `permission` (parent mode;
+answer with `answer_permission`), `error`, `exit`, or `timeout`
+(`settled: false`; call again). With several terminals it returns when the
+first settles and reports the others' last known state. `reply` is the
+last turn's agent text, capped at 8000 characters. `show: true` copies the
+parent's `herdr.space` label so Herdr opens a tab for the child.
+
+Codex passes an MCP child only an allow-list of variables, so the bridge
+sends the server `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, `HC_SCOPE`, `PATH`
+(with node's directory), `HOME`, `HERDR_SWARM_CONFIG` and `XDG_CONFIG_HOME`
+when set, plus `HERDR_SWARM_PARENT_PORT`, the port of the bridge that
+started the session. Switch the tools off per run with `--no-swarm-tools`,
+per agent with `"mcp": false` in the registry, or everywhere with
+`HERDR_SWARM_NO_MCP=1`.
+
+## Templates
+
+A role is a herdr-core template, `~/.config/herdr-core/templates/<name>.md`:
+frontmatter `name`, `description`, `command`; the body is the role prompt.
+`hc run <name> "<task>"`, or the `spawn` tool with `template`, starts the
+command and, once it reports status, types the body plus the task as the
+first message in one bracketed paste. `templates/` ships `reviewer`
+(read-only findings as `file:line`), `implementer` (make the change, run
+the tests, report) and `researcher` (answer from code and docs, no edits),
+each running `herdr-swarm run claude-acp`; `script/install` copies the
+ones you do not have yet.
 
 ## Registry
 
