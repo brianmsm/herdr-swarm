@@ -21,10 +21,11 @@ script/install
 
 This builds `dist/herdr-swarm.js`, installs a wrapper at
 `~/.local/bin/herdr-swarm` that runs it with the node binary found at
-install time, and links the `acp` mod into `~/.config/herdr-app/mods/acp`
-when the checkout has one. The wrapper pins node because hc starts
+install time, and copies every mod in `mods/` into
+`~/.config/herdr-app/mods/`. The wrapper pins node because hc starts
 programs with the login-session environment, which has no version-manager
-shims on `PATH`; re-run `script/install` after switching node versions.
+shims on `PATH`; re-run `script/install` after switching node versions or
+editing a mod (Herdr does not hot-reload a symlinked mod folder).
 
 Install the adapter for each agent you want to run:
 
@@ -35,6 +36,30 @@ npm install -g @google/gemini-cli                      # Gemini CLI
 ```
 
 `herdr-swarm agents` shows which adapters are found on `PATH`.
+
+## Herdr mods
+
+- `mods/acp`: the agent pane. Header with status, mode picker, Cancel and
+  Close; the transcript (markdown, collapsed thoughts, plan, tool cards with
+  diffs, permission cards in `parent` mode); slash commands; the prompt
+  input. Props: `{ terminal: "t9" }` attaches to a running bridge;
+  `{ spawn: { agent, task?, permissions?, cwd? } }` starts one in the
+  pane's own tab. From a shell:
+
+  ```sh
+  herdr-app do tab.new --name "fix login" --mod acp \
+    --props '{"spawn":{"agent":"claude-acp","task":"look at the login bug"}}'
+  ```
+
+- `mods/acp-new`: the spawn dialog (agent, task, permissions, folder).
+  Open it with `herdr-app do mod.open --name acp-new`, or bind a key.
+- Suggested keys for `keys.json` (not installed for you):
+  `"mod:acp": { "cmd-.": "acp.cancel", "cmd-shift-w": "acp.close", "cmd-l": "acp.focus" }`.
+- `tools/mock-bridge.mjs` speaks the bridge protocol without an agent, for
+  mod development; the dialog offers it as agent `mock`.
+
+The transcript shows the newest turn first: Herdr has no API to scroll a
+container from code yet.
 
 ## Commands
 

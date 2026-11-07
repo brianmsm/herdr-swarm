@@ -24,7 +24,10 @@ terminals and serves a control socket per agent. One bundle:
 - `test/fake-agent.ts`: scripted ACP agent for tests (env `FAKE_*`).
 - `test/helpers.ts`: sandbox, bridge launcher, test socket client.
 - `test/*.test.ts`: bridge end-to-end, registry, ctl/spawn args, state/osc.
-- `mods/acp/`: the Herdr mod (separate owner). `script/install` links it.
+- `mods/acp/`: the Herdr agent pane (`main.js` UI, `bridge.js` socket client
+  and model). `mods/acp-new/`: the spawn dialog. `tools/mock-bridge.mjs`:
+  a protocol mock for mod development. `script/install` copies the mods
+  into `~/.config/herdr-app/mods/` (Herdr does not hot-reload symlinks).
 - `script/`: `build`, `test`, `lint`, `install`.
 
 ## Commands

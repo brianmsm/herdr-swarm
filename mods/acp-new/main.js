@@ -1,0 +1,258 @@
+// The spawn dialog: pick an agent, a task, a permission mode and a folder;
+// Spawn opens a tab whose only pane is the acp mod, which starts the bridge.
+// Open with openOverlay({ mod: "acp-new", kind: "dialog" }).
+
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
+import { exec, focused, panes, spaces, home, run, props, closeOverlay, theme } from "herdr";
+
+const INSTALL = "In the herdr-swarm repo run `pnpm install && pnpm build`, then put dist/herdr-swarm.js on your PATH as `herdr-swarm` (for example a symlink in ~/.local/bin).";
+const MOCK = { name: "mock", description: "A canned bridge for trying the pane (tools/mock-bridge.mjs)", installed: true, mock: true };
+
+// `herdr-swarm agents --json` as a list of { name, description, installed }.
+function parseAgents(text) {
+  const raw = JSON.parse(text);
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.agents) ? raw.agents : Object.entries(raw ?? {}).map(([name, v]) => ({ name, ...(v ?? {}) }));
+  return list
+    .map((a) => ({
+      name: String(a?.name ?? a?.id ?? ""),
+      installed: a?.installed !== false && a?.available !== false,
+      // What it runs, or how to get it when it is missing.
+      description: String((a?.installed === false && a?.install) || a?.description || a?.title || (Array.isArray(a?.command) ? a.command.join(" ") : (a?.command ?? ""))),
+    }))
+    .filter((a) => a.name);
+}
+
+export default class AcpNew extends View {
+  init(_props, cx) {
+    this.agents = undefined; // undefined: looking; null: herdr-swarm missing
+    this.failure = ""; // herdr-swarm ran and failed
+    this.agent = null;
+    this.permissions = "bypass";
+    this.error = "";
+    const tab = focused()?.tab;
+    const cwd = panes().find((p) => p.tab === tab && p.cwd)?.cwd || spaces().find((s) => s.active)?.folder || home();
+    this.task = TextareaState.new({ placeholder: "What should it do? Optional.", rows: 3 });
+    this.taskFocused = false;
+    this.task.on("focus", (_e, cx) => {
+      this.taskFocused = true;
+      cx.notify();
+    });
+    this.task.on("blur", (_e, cx) => {
+      this.taskFocused = false;
+      cx.notify();
+    });
+    this.folder = InputState.new({ value: cwd, placeholder: "folder" });
+    this.folderFocused = false;
+    this.folder.on("focus", (_e, cx) => {
+      this.folderFocused = true;
+      cx.notify();
+    });
+    this.folder.on("blur", (_e, cx) => {
+      this.folderFocused = false;
+      cx.notify();
+    });
+    this.folder.on("submit", (_e, cx) => this.spawn(cx));
+    this.handle = cx.focus_handle();
+    this.task.focus();
+    cx.timer.after(600, () => this.task.focus());
+    cx.spawn(async (cx) => {
+      let r;
+      try {
+        r = await exec("herdr-swarm", ["agents", "--json"]);
+      } catch (e) {
+        // Only a program that cannot start is missing.
+        this.agents = null;
+        this.missing = String(e?.message ?? e);
+        this.agent = MOCK.name;
+        return cx.notify();
+      }
+      try {
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `herdr-swarm exited ${r.code}`);
+        this.agents = [...parseAgents(r.stdout), MOCK];
+      } catch (e) {
+        this.failure = String(e?.message ?? e);
+        this.agents = [MOCK];
+      }
+      this.agent = this.agents.find((a) => a.installed)?.name ?? null;
+      cx.notify();
+    });
+  }
+
+  close() {
+    closeOverlay(props().overlay);
+  }
+
+  spawn(cx) {
+    const agent = this.agent;
+    if (!agent) {
+      this.error = "Pick an agent.";
+      return cx.notify();
+    }
+    const task = this.task.value().trim();
+    const cwd = (this.folder.value().trim() || home()).replace(/^~(?=\/|$)/, home());
+    const f = focused();
+    const name = `${agent} ${task.slice(0, 24)}`.trim();
+    this.close();
+    run("tab.new", { name, space: f?.space, mod: "acp", props: { spawn: { agent, task: task || undefined, permissions: this.permissions, cwd } } });
+  }
+
+  key(e, cx) {
+    if (e.key === "escape") {
+      this.close();
+      return cx.stop_propagation();
+    }
+    if (e.key === "enter" && (e.modifiers.platform || e.modifiers.control)) {
+      this.spawn(cx);
+      return cx.stop_propagation();
+    }
+  }
+
+  field(t, text) {
+    return div().text_size(11.5).text_color(t.dim).child(text);
+  }
+
+  radio(t, id, label, value, hint) {
+    const on = this.permissions === value;
+    return h_flex()
+      .id(id)
+      .h(26)
+      .px(9)
+      .gap(6)
+      .items_center()
+      .rounded(6)
+      .border_1()
+      .border_color(on ? t.accent : t.input)
+      .bg(on ? t.selected : t.raised)
+      .text_color(on ? t.foreground : t.muted)
+      .cursor_pointer()
+      .hover((h) => h.bg(t.hover))
+      .on_click((_e, cx) => {
+        this.permissions = value;
+        cx.notify();
+      })
+      .child(div().size(8).rounded(4).flex_none().when(on, (el) => el.bg(t.accent)).when(!on, (el) => el.border(1.5).border_color(t.dim)))
+      .child(div().child(label))
+      .child(div().text_size(10.5).text_color(t.dim).child(hint));
+  }
+
+  agentList(t) {
+    if (this.agents === undefined) return div().px(8).py(6).text_color(t.dim).child("Asking herdr-swarm for its agents…");
+    const list = this.agents ?? [MOCK];
+    return v_flex()
+      .id("acp-new-agents")
+      .flex_1()
+      .min_h(0)
+      .overflow_y_scrollbar()
+      .gap(1)
+      .children(
+        list.map((a) => {
+          const on = this.agent === a.name;
+          return h_flex()
+            .id(`acp-new-agent-${a.name}`)
+            .h(26)
+            .flex_none()
+            .px(8)
+            .gap(8)
+            .items_center()
+            .rounded(6)
+            .when(on, (el) => el.bg(t.selected))
+            .when(a.installed, (el) =>
+              el
+                .cursor_pointer()
+                .hover((h) => h.bg(t.hover))
+                .on_click((_e, cx) => {
+                  this.agent = a.name;
+                  this.error = "";
+                  cx.notify();
+                }),
+            )
+            .child(div().w(12).flex_none().text_color(t.accent).child(on ? "●" : ""))
+            .child(div().flex_none().text_color(a.installed ? t.foreground : t.dim).child(a.name))
+            .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(a.description ?? ""))
+            .child(div().flex_none().text_size(10.5).text_color(a.installed ? (a.mock ? t.dim : t.done) : t.blocked).child(a.installed ? (a.mock ? "dev" : "installed") : "not installed"));
+        }),
+      );
+  }
+
+  render() {
+    const t = theme();
+    const box = (focusedNow) => div().rounded(7).border_1().border_color(focusedNow ? t.accent : t.input).bg(t.background);
+    const button = (id, label, primary, action) =>
+      h_flex()
+        .id(id)
+        .h(30)
+        .px(14)
+        .items_center()
+        .rounded(8)
+        .border_1()
+        .border_color(primary ? t.solid : t.input)
+        .bg(primary ? t.solid : t.raised)
+        .text_color(primary ? t.solid_foreground : t.foreground)
+        .text_size(12.5)
+        .cursor_pointer()
+        .hover((h) => h.opacity(0.88))
+        .on_click((_e, cx) => action(cx))
+        .child(label);
+    return v_flex()
+      .id("acp-new")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => this.key(e, cx))
+      .size_full()
+      .min_h(0)
+      .p(16)
+      .gap(8)
+      .bg(t.popover)
+      .text_color(t.foreground)
+      .text_size(13)
+      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child("New agent")).child(div().text_size(11).text_color(t.dim).child("Esc")))
+      .child(this.field(t, "Agent"))
+      .when(this.agents === null, (el) =>
+        el.child(
+          v_flex()
+            .gap(2)
+            .px(8)
+            .py(6)
+            .rounded(7)
+            .bg(t.raised)
+            .text_size(11.5)
+            .child(div().text_color(t.blocked).child("herdr-swarm is not installed, so only the mock is available."))
+            .child(div().text_size(11).text_color(t.dim).child(this.missing ?? ""))
+            .child(div().text_color(t.muted).child(INSTALL)),
+        ),
+      )
+      .when(Boolean(this.failure), (el) => el.child(div().px(8).py(6).rounded(7).bg(t.raised).text_size(11.5).text_color(t.blocked).child(`herdr-swarm agents --json failed: ${this.failure}`)))
+      .child(div().h(this.agents ? Math.min(5, this.agents.length) * 27 + 4 : 30).flex_none().flex().child(this.agentList(t).w_full()))
+      .child(this.field(t, "Task"))
+      .child(box(this.taskFocused).flex_none().px(8).py(4).child(Textarea.new(this.task).w_full().text_size(12.5).text_color(t.foreground)))
+      .child(
+        h_flex()
+          .gap(16)
+          .items_end()
+          .child(
+            v_flex()
+              .gap(6)
+              .child(this.field(t, "Permissions"))
+              .child(h_flex().gap(6).child(this.radio(t, "acp-new-bypass", "Bypass", "bypass", "answers itself")).child(this.radio(t, "acp-new-parent", "Parent", "parent", "asks you"))),
+          )
+          .child(
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .gap(6)
+              .child(this.field(t, "Folder"))
+              .child(box(this.folderFocused).h(28).px(8).flex().items_center().child(Input.new(this.folder).w_full().h_full().text_size(12).text_color(t.foreground))),
+          ),
+      )
+      .when(Boolean(this.error), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(this.error)))
+      .child(div().flex_1())
+      .child(
+        h_flex()
+          .items_center()
+          .gap(8)
+          .child(div().flex_1().text_size(11).text_color(t.dim).child("⌘↵ spawn · esc close"))
+          .child(button("acp-new-cancel", "Cancel", false, () => this.close()))
+          .child(button("acp-new-spawn", "Spawn", true, (cx) => this.spawn(cx))),
+      );
+  }
+}

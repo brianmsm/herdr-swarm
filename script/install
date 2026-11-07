@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Build the binary, link it into ~/.local/bin and link the acp mod into Herdr.
+# Build the binary, install it into ~/.local/bin and copy the mods into Herdr.
 set -eu
 cd "$(dirname "$0")/.."
 repo="$(pwd)"
@@ -17,11 +17,16 @@ EOF
 chmod +x "$HOME/.local/bin/herdr-swarm"
 echo "installed $HOME/.local/bin/herdr-swarm -> $node_bin $repo/dist/herdr-swarm.js"
 
-# Link every mod in mods/ into Herdr; Herdr hot-reloads them from the checkout.
+# Copy every mod in mods/ into Herdr. Copies, not symlinks: Herdr loads a
+# symlinked folder but never hot-reloads it, and it writes gpui-kit.d.ts and
+# jsconfig.json into every loaded folder. Re-run after editing a mod.
 mkdir -p "$HOME/.config/herdr-app/mods"
 for mod in "$repo"/mods/*/; do
   [ -f "$mod/main.js" ] || continue
   name="$(basename "$mod")"
-  ln -sfn "${mod%/}" "$HOME/.config/herdr-app/mods/$name"
-  echo "linked $HOME/.config/herdr-app/mods/$name -> ${mod%/}"
+  dest="$HOME/.config/herdr-app/mods/$name"
+  [ -L "$dest" ] && rm "$dest"
+  mkdir -p "$dest"
+  rsync -a --delete --exclude gpui-kit.d.ts --exclude jsconfig.json "$mod" "$dest/"
+  echo "installed $dest"
 done
