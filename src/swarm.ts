@@ -509,12 +509,15 @@ export async function kill(terminal: string, graceful = true): Promise<void> {
   const info = await hcGet(terminal);
   if (info.state === "finished") return;
   if (isBridge(info) && isRemote(terminal)) {
-    // herdr-swarm there does the graceful part; hc kill is the fallback.
+    // herdr-swarm there does the graceful part; whatever goes wrong with that
+    // (no herdr-swarm, a stalled exec, an hc error), hc kill still ends it.
     const args = graceful ? [] : ["--no-graceful"];
-    const done = await viaExec(() =>
-      remoteOp<null>(terminal, "kill", args, { timeoutSeconds: KILL_GRACE_MS / 1000 + 30 }),
-    );
-    if (done !== NO_SWARM) return;
+    try {
+      await remoteOp<null>(terminal, "kill", args, { timeoutSeconds: KILL_GRACE_MS / 1000 + 30 });
+      return;
+    } catch {
+      /* hc kill below */
+    }
   } else if (isBridge(info)) {
     const method = graceful ? "close" : "kill";
     try {

@@ -304,6 +304,20 @@ describe("a bridge on a machine", () => {
     }
   }, 40_000);
 
+  it("still kills through hc when the exec of herdr-swarm kill fails", async () => {
+    const child = await spawnChild({ agent: "fake", on: "lab" });
+    const before = fake.state.commands.length;
+    // hc itself fails the exec (an ssh error, say): the kill must not stop there.
+    await withBrokenExec(
+      'echo \'{"error":{"kind":"io","message":"ssh: connection reset"}}\' >&2; exit 1',
+      () => kill(child.terminal),
+    );
+    expect(fake.state.commands.slice(before)).toContainEqual(["kill", child.terminal]);
+    for (let i = 0; i < 50 && fake.get(child.terminal)!.state !== "finished"; i++) await sleep(100);
+    expect(fake.get(child.terminal)!.state).toBe("finished");
+    expect(lacksSwarm("lab")).toBe(false);
+  }, 20_000);
+
   it("takes a parent on that machine bare and refuses one it cannot link", async () => {
     // A parent on the machine itself: hc resolves it there, so it goes bare.
     const under = await spawnChild({ agent: "fake", on: "lab", parent: terminal });
