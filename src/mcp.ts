@@ -8,8 +8,10 @@ import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod";
 
+import { delegate, delegateCancel, delegateWait, listRemotes, loadRemotes } from "./a2a-client.ts";
 import { listAgents } from "./agents.ts";
 import { hcTemplates } from "./hc.ts";
+import { remotesFile } from "./paths.ts";
 import {
   answerPermission,
   cancel,
@@ -149,11 +151,23 @@ function agentLines(): string[] {
   }
 }
 
-/** What the agent reads about these tools: its terminal, the workflow, agents and templates. */
+/** The configured remotes by name and URL; their cards are fetched by the `remotes` tool. */
+function remoteLines(): string[] {
+  try {
+    return Object.entries(loadRemotes())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, remote]) => `- ${name}: ${remote.url}`);
+  } catch {
+    return [];
+  }
+}
+
+/** What the agent reads about these tools: its terminal, the workflow, agents, templates and remotes. */
 export async function buildInstructions(): Promise<string> {
   const me = whoami();
   const agents = agentLines();
   const templates = await templateLines();
+  const remotes = remoteLines();
   const lines = [
     me
       ? `You run in herdr-core terminal ${me}. Children you spawn get it as their parent and end when your program ends unless outlive is set.`
@@ -169,6 +183,9 @@ export async function buildInstructions(): Promise<string> {
     templates.length
       ? `Templates (spawn with template; the body is the role prompt):\n${templates.join("\n")}`
       : "No templates are installed.",
+    remotes.length
+      ? `A2A remotes (delegate with remote; remotes shows their cards): agents outside this Herdr, each task a text in and a text reply out.\n${remotes.join("\n")}`
+      : `No A2A remotes are configured (${remotesFile()}); delegate also takes a URL.`,
   ];
   return lines.join("\n");
 }
@@ -315,6 +332,82 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       await answerPermission(args.terminal, args.requestId, args.optionId);
       return null;
     }),
+  );
+
+  const remoteArg = z
+    .string()
+    .describe("A remote name from the remotes file (see instructions) or an A2A agent URL.");
+  const delegateTimeout = z
+    .number()
+    .optional()
+    .describe(
+      `Give up after this long with settled: false (default ${defaultWait}); the remote task keeps running: delegate_wait resumes it.`,
+    );
+
+  server.registerTool(
+    "remotes",
+    {
+      title: "List A2A remotes",
+      description:
+        "The configured A2A remotes (agents outside this Herdr) with their card name, description and skills, or the error fetching the card.",
+      inputSchema: z.object({}),
+    },
+    tool(async () => ({ remotes: await listRemotes() })),
+  );
+
+  server.registerTool(
+    "delegate",
+    {
+      title: "Delegate to an A2A remote",
+      description:
+        "Send text to a remote A2A agent as a task and wait for its reply. Returns {remote, taskId, contextId, state, settled, reply}: settled is false at the timeout (the ids stay valid; call delegate_wait). Reuse contextId to continue the same conversation; taskId continues a task that asked for input." +
+        (cap === null
+          ? ""
+          : ` This server's wait is capped at ${cap} s (under your own tool-call timeout).`),
+      inputSchema: z.object({
+        remote: remoteArg,
+        text: z.string(),
+        contextId: z.string().optional().describe("Continue an earlier conversation."),
+        taskId: z.string().optional().describe("Answer a task in INPUT_REQUIRED."),
+        timeoutSeconds: delegateTimeout,
+      }),
+    },
+    tool((args) =>
+      delegate(args.remote, args.text, {
+        ...(args.contextId !== undefined ? { contextId: args.contextId } : {}),
+        ...(args.taskId !== undefined ? { taskId: args.taskId } : {}),
+        timeoutSeconds: clampWait(args.timeoutSeconds ?? defaultWait),
+      }),
+    ),
+  );
+
+  server.registerTool(
+    "delegate_wait",
+    {
+      title: "Wait for a delegated task",
+      description:
+        "Resume waiting on a remote task (after delegate returned settled: false): subscribes to it, falling back to polling. Same result as delegate.",
+      inputSchema: z.object({
+        remote: remoteArg,
+        taskId: z.string(),
+        timeoutSeconds: delegateTimeout,
+      }),
+    },
+    tool((args) =>
+      delegateWait(args.remote, args.taskId, {
+        timeoutSeconds: clampWait(args.timeoutSeconds ?? defaultWait),
+      }),
+    ),
+  );
+
+  server.registerTool(
+    "delegate_cancel",
+    {
+      title: "Cancel a delegated task",
+      description: "Cancel a remote task. Returns {remote, taskId, state}.",
+      inputSchema: z.object({ remote: remoteArg, taskId: z.string() }),
+    },
+    tool((args) => delegateCancel(args.remote, args.taskId)),
   );
 
   return server;

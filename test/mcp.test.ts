@@ -31,6 +31,7 @@ function serverTransport(extraEnv: Record<string, string> = {}): StdioClientTran
       HC_TERMINAL_ID: "t1",
       HC_TERMINAL_SOCKET: fake.socketPath,
       HC_SCOPE: "fake",
+      HERDR_SWARM_REMOTES: path.join(sb.dir, "remotes.json"),
       ...extraEnv,
     },
     stderr: "pipe",
@@ -54,6 +55,11 @@ beforeAll(async () => {
     path.join(templates, "reviewer.md"),
     "---\nname: reviewer\ndescription: Reviews code\ncommand: herdr-swarm run fake\n---\nYou review.\n",
   );
+  // One A2A remote nothing listens on: the instructions name it; its card fails to load.
+  writeFileSync(
+    path.join(sb.dir, "remotes.json"),
+    JSON.stringify({ lab: { url: "http://127.0.0.1:1", token: "t" } }),
+  );
   // t1: the caller, a bridge around the fake agent, so it reports status like a real parent.
   const parent = await fake.run(["herdr-swarm", "run", "fake"], ["--cwd", sb.work]);
   expect(parent.address).toBe("t1");
@@ -72,19 +78,60 @@ afterAll(async () => {
 });
 
 describe("herdr-swarm mcp", () => {
-  it("lists the eight tools and tells the agent its terminal, agents and templates", async () => {
+  it("lists the twelve tools and tells the agent its terminal, agents, templates and remotes", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
-      ["answer_permission", "cancel", "kill", "list", "prompt", "read", "spawn", "wait"].sort(),
+      [
+        "answer_permission",
+        "cancel",
+        "delegate",
+        "delegate_cancel",
+        "delegate_wait",
+        "kill",
+        "list",
+        "prompt",
+        "read",
+        "remotes",
+        "spawn",
+        "wait",
+      ].sort(),
     );
     const spawn = tools.find((t) => t.name === "spawn")!;
     expect(spawn.description).toContain("Returns at once");
     expect(spawn.inputSchema).toMatchObject({ type: "object" });
+    expect(tools.find((t) => t.name === "delegate")!.inputSchema).toMatchObject({
+      type: "object",
+      required: ["remote", "text"],
+    });
     const instructions = client.getInstructions() ?? "";
     expect(instructions).toContain("terminal t1");
     expect(instructions).toContain("- fake");
     expect(instructions).toContain("- reviewer: Reviews code");
+    expect(instructions).toContain("A2A remotes (delegate with remote");
+    expect(instructions).toContain("- lab: http://127.0.0.1:1");
   }, 20_000);
+
+  it("reaches the A2A client through remotes, delegate and delegate_cancel", async () => {
+    const listed = await call("remotes");
+    expect(listed.isError).toBeFalsy();
+    expect(listed.structuredContent).toEqual({
+      remotes: [
+        {
+          name: "lab",
+          url: "http://127.0.0.1:1",
+          header: "Authorization",
+          token: true,
+          error: expect.any(String),
+        },
+      ],
+    });
+    const unknown = await call("delegate", { remote: "nope", text: "hi" });
+    expect(unknown.isError).toBe(true);
+    expect(text(unknown)).toMatch(/unknown remote "nope" \(known: lab\)/);
+    const dead = await call("delegate_cancel", { remote: "lab", taskId: "t" });
+    expect(dead.isError).toBe(true);
+    expect(text(dead)).toMatch(/fetch|ECONNREFUSED|card/i);
+  });
 
   it("spawns, waits, reads, lists, prompts and kills a child", async () => {
     const spawned = await call("spawn", { agent: "fake", task: "ping", cwd: "." });
