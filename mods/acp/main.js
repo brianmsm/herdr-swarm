@@ -1,0 +1,823 @@
+// The agent pane: the transcript, tool cards, plan, permission requests and a
+// prompt box over one `herdr-swarm run` bridge (docs/bridge-protocol.md).
+//
+// Props, one of:
+//   { terminal: "t9" }                      attach to the bridge in that terminal
+//   { spawn: { agent, task?, permissions?: "bypass" | "parent", cwd? } }
+//                                           start a bridge in this tab, then attach
+//
+// The bridge's terminal is adopted by Herdr (labels herdr.space/herdr.tab) and
+// gets its own pane beside this one; its pane closes when the bridge exits.
+
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input, TextView, EditorState, Editor, Popover, Scrollbar } from "gpui-base";
+import { terminals, focused, panes, theme, props, hc, home, readTextFile, shared, setShared, nextCommand, settings } from "herdr";
+import { Connection, Model, textOf, diffLines } from "./bridge.js";
+
+// Where bridges write their tokens: ~/.herdr/swarm/<terminal>.token.
+const TOKENS = (h) => `${h}/.herdr/swarm`;
+// The mock bridge, for `spawn.agent === "mock"` (development only), under home().
+const MOCK = "git/shakefu/herdr-swarm/tools/mock-bridge.mjs";
+const BACKOFF = [1000, 2000, 5000, 10000];
+const GLYPH = { read: "≡", edit: "✎", delete: "✕", move: "→", search: "⌕", execute: "$", think: "∴", fetch: "⇣", switch_mode: "⇄", other: "•" };
+const PLAN_MARK = { completed: "✓", in_progress: "◐", pending: "○" };
+const WORD = { working: "working", blocked: "needs you", done: "done", idle: "idle", error: "error" };
+// "~" and "~/x" as the user's home.
+const expand = (path) => String(path ?? "").replace(/^~(?=\/|$)/, home());
+
+export default class Acp extends View {
+  init(_props, cx) {
+    this.model = new Model();
+    this.conn = null;
+    this.bridge = null;
+    this.phase = "starting"; // starting | spawning | waiting | connecting | reconnecting | connected | ended | error
+    this.error = null; // the pane's own trouble; the bridge's is model.state.error
+    this.address = props()?.terminal ?? null;
+    this.agent = props()?.spawn?.agent ?? null;
+    this.spawnKey = null;
+    this.open = new Set(); // thought items shown in full
+    this.editors = new Map(); // toolCallId -> { text, lines, state }
+    this.modeOpen = false;
+    this.pick = 0; // the highlighted slash command
+    this.text = "";
+    this.typing = false;
+    this.closing = false;
+    this.gen = 0; // bumps on restart and close so an older connect loop stops
+    this.size = { width: 0, height: 0 };
+    this.handle = cx.focus_handle();
+    this.input = InputState.new({ placeholder: "Message the agent…  ( / for commands )" });
+    this.input.on("change", (_e, cx) => {
+      this.text = this.input.value();
+      this.pick = 0;
+      cx.notify();
+    });
+    this.input.on("submit", (_e, cx) => this.submit(cx));
+    this.input.on("focus", (_e, cx) => {
+      this.typing = true;
+      cx.notify();
+    });
+    this.input.on("blur", (_e, cx) => {
+      this.typing = false;
+      cx.notify();
+    });
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "focus") this.input.focus();
+        else if (c === "cancel") this.send("cancel", {}, cx);
+        else if (c === "close") this.closeBridge(cx);
+        else if (c === "restart" && props()?.spawn) this.restart(cx);
+        cx.notify();
+      }
+    });
+    cx.spawn(async (cx) => this.start(cx));
+  }
+
+  async close() {
+    this.closing = true;
+    this.gen++;
+    this.poll?.cancel();
+    this.conn?.close("pane closed");
+    for (const e of this.editors.values()) e.state.release();
+    this.editors.clear();
+  }
+
+  term() {
+    return this.address ? terminals().find((k) => k.address === this.address) : null;
+  }
+
+  // ---- getting to a bridge --------------------------------------------------
+
+  async start(cx) {
+    const p = props() ?? {};
+    try {
+      if (!this.address && p.spawn) this.address = await this.spawn(p.spawn, cx);
+      if (!this.address) throw new Error("Nothing to show: give props { terminal } or { spawn }.");
+    } catch (e) {
+      this.phase = "error";
+      this.error = String(e?.message ?? e);
+      cx.notify();
+      return;
+    }
+    if (this.phase === "ended") return cx.notify();
+    this.phase = "waiting";
+    cx.notify();
+    // The port label appears a moment after the terminal starts.
+    let ticks = 0;
+    this.poll = cx.timer.every(500, (cx) => {
+      const t = this.term();
+      if (!t) {
+        if (++ticks < 40) return;
+        this.poll?.cancel();
+        this.phase = "error";
+        this.error = `Terminal ${this.address} is not there.`;
+        return cx.notify();
+      }
+      if (t.state !== "live") {
+        this.poll?.cancel();
+        this.phase = "ended";
+        return cx.notify();
+      }
+      if (!Number(t.labels?.["herdr.swarm.port"])) return;
+      this.poll?.cancel();
+      this.poll = null;
+      cx.spawn(async (cx) => this.connectLoop(cx));
+    });
+  }
+
+  // This copy's own tab and bridge, kept in its localStorage so a reload or a
+  // restart re-attaches instead of spawning again (shared("acp:<tab>") says
+  // the same for other mods).
+  mine() {
+    try {
+      return JSON.parse(localStorage.getItem("acp") ?? "null");
+    } catch {
+      return null;
+    }
+  }
+
+  remember(record) {
+    localStorage.setItem("acp", JSON.stringify(record));
+    if (record.tab) setShared(`acp:${record.tab}`, { address: record.address ?? null, closed: Boolean(record.closed) });
+  }
+
+  // A fresh copy shows in its own tab, but right after tab.new focused() can
+  // still name the previous tab for a moment: wait for a focused acp pane.
+  async ownTab(cx) {
+    await cx.sleep(150);
+    for (let i = 0; i < 20; i++) {
+      const f = focused();
+      const pane = panes().find((p) => p.mod === "acp" && p.focused && !shared(`acp:${p.tab}`));
+      if (pane && f?.tab === pane.tab) return { space: f.space, tab: pane.tab };
+      await cx.sleep(100);
+    }
+    const f = focused();
+    return { space: f?.space ?? "", tab: f?.tab ?? "" };
+  }
+
+  async spawn(spec, cx) {
+    const mine = this.mine();
+    if (mine?.tab) this.spawnKey = `acp:${mine.tab}`;
+    if (mine?.closed) {
+      this.address = mine.address ?? null;
+      this.phase = "ended";
+      return this.address;
+    }
+    if (mine?.address) {
+      const t = terminals().find((k) => k.address === mine.address);
+      if (t?.state === "live") return mine.address;
+      // Its bridge is gone: say so; Restart is the only way to spawn again.
+      this.address = mine.address;
+      this.phase = "ended";
+      return this.address;
+    }
+    const { space, tab } = mine?.tab ? { space: mine.space, tab: mine.tab } : await this.ownTab(cx);
+    if (!space || !tab) throw new Error("No focused tab to start the agent in.");
+    if (space.includes("/") || tab.includes("/")) throw new Error("remote spaces: phase 3");
+    this.spawnKey = `acp:${tab}`;
+    this.phase = "spawning";
+    cx.notify();
+    const cwd = expand(spec.cwd || panes().find((p) => p.tab === tab && p.cwd)?.cwd || home());
+    const mode = spec.permissions === "parent" ? "parent" : "bypass";
+    // `--flag=value`: a task that starts with "-" must not look like a flag.
+    const task = typeof spec.task === "string" && spec.task.trim() ? [`--task=${spec.task}`] : [];
+    const cmd =
+      spec.agent === "mock"
+        ? ["zsh", "-lic", 'exec node "$@"', "zsh", `${home()}/${MOCK}`, `--permissions=${mode}`, ...task]
+        : ["herdr-swarm", "run", spec.agent, `--permissions=${mode}`, ...task];
+    const r = await hc(["run", "--bg", "--json", "--label", `herdr.space=${space}`, "--label", `herdr.tab=${tab}`, `--cwd=${cwd}`, "--", ...cmd]);
+    if (r.code !== 0) throw new Error((r.stderr || r.stdout || "hc run failed").trim());
+    const address = JSON.parse(r.stdout).address;
+    if (!address) throw new Error(`hc run gave no address: ${r.stdout.trim()}`);
+    this.remember({ space, tab, address });
+    // A fresh agent: the person came here to type.
+    this.input.focus();
+    return address;
+  }
+
+  async connectLoop(cx) {
+    const gen = this.gen;
+    let tries = 0;
+    for (;;) {
+      if (this.closing || gen !== this.gen) return;
+      const t = this.term();
+      if (!t || t.state !== "live" || this.model.ended) {
+        this.phase = "ended";
+        cx.notify();
+        return;
+      }
+      const port = Number(t.labels?.["herdr.swarm.port"]);
+      const token = port ? (await readTextFile(`${TOKENS(home())}/${this.address}.token`))?.trim() : null;
+      if (gen !== this.gen) return;
+      if (port && token) {
+        this.phase = tries ? "reconnecting" : "connecting";
+        cx.notify();
+        const conn = new Connection();
+        try {
+          await conn.open(port);
+          if (gen !== this.gen) throw new Error("restarted");
+          this.conn = conn;
+          const hello = conn.request("hello", { token, client: "herdr-acp" });
+          const reading = this.pump(conn, cx, gen).catch(() => {});
+          const r = await hello;
+          if (gen !== this.gen) throw new Error("restarted");
+          this.bridge = r?.bridge ?? null;
+          if (this.bridge?.agent) this.agent = this.bridge.agent;
+          this.model.reset(r?.state ?? {});
+          this.refreshEditors();
+          this.phase = "connected";
+          this.error = null;
+          tries = 0;
+          cx.notify();
+          await reading;
+        } catch (e) {
+          this.error = `bridge: ${e?.message ?? e}`;
+        }
+        conn.close();
+        if (this.conn === conn) this.conn = null;
+        if (gen !== this.gen) return;
+        if (this.closing || this.model.ended) {
+          this.phase = "ended";
+          cx.notify();
+          return;
+        }
+        this.phase = "reconnecting";
+        cx.notify();
+      } else if (!port) {
+        this.phase = "waiting";
+      } else {
+        this.error = `No token at ${TOKENS("~")}/${this.address}.token yet.`;
+        cx.notify();
+      }
+      await cx.sleep(BACKOFF[Math.min(tries++, BACKOFF.length - 1)]);
+      if (gen !== this.gen) return;
+    }
+  }
+
+  // Reads until the socket closes; one notify per read, however many lines it held.
+  async pump(conn, cx, gen) {
+    try {
+      for (;;) {
+        const notes = await conn.read();
+        if (notes === null || gen !== this.gen) return;
+        let changed = false;
+        for (const n of notes) changed = this.model.apply(n.method, n.params) || changed;
+        if (changed) {
+          this.refreshEditors();
+          cx.notify();
+        }
+      }
+    } finally {
+      conn.close();
+    }
+  }
+
+  // A read-only editor per tool call that carries a diff, remade when it changes.
+  refreshEditors() {
+    const t = theme();
+    const seen = new Set();
+    for (const tc of Object.values(this.model.state.toolCalls)) {
+      const d = (tc?.content ?? []).find((c) => c?.type === "diff");
+      if (!d) continue;
+      seen.add(tc.toolCallId);
+      const text = diffLines(d.oldText ?? "", d.newText ?? "");
+      const cur = this.editors.get(tc.toolCallId);
+      if (cur?.text === text) continue;
+      cur?.state.release();
+      this.editors.set(tc.toolCallId, {
+        text,
+        lines: text.split("\n").length,
+        state: EditorState.new({
+          language: "diff",
+          value: text,
+          readonly: true,
+          line_numbers: false,
+          folding: false,
+          font_family: settings().font_family,
+          font_size: 11.5,
+          syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 },
+        }),
+      });
+    }
+    for (const [id, e] of this.editors) {
+      if (seen.has(id)) continue;
+      e.state.release();
+      this.editors.delete(id);
+    }
+  }
+
+  // ---- talking to it ---------------------------------------------------------
+
+  send(method, params, cx, then) {
+    const conn = this.conn;
+    if (!conn || this.phase !== "connected") {
+      this.error = `Not connected (${this.phase}).`;
+      cx.notify();
+      return;
+    }
+    cx.spawn(async (cx) => {
+      try {
+        const r = await conn.request(method, params ?? {});
+        then?.(r);
+      } catch (e) {
+        this.error = `${method}: ${e?.message ?? e}`;
+      }
+      cx.notify();
+    });
+  }
+
+  submit(cx) {
+    const text = this.input.value().trim();
+    if (!text) return;
+    const list = this.matches(text);
+    if (list.length && !list.some((c) => `/${c.name}` === text.split(/\s+/)[0])) return this.complete(list[this.pick] ?? list[0], cx);
+    if (!this.conn || this.phase !== "connected") {
+      // Keep the text: there is nothing to send it to yet.
+      this.error = `Not connected (${this.phase}).`;
+      return cx.notify();
+    }
+    this.input.set_value("");
+    this.text = "";
+    this.pick = 0;
+    // `queue {queued}` from the bridge keeps the count; nothing to do with the result.
+    this.send("prompt", { text }, cx);
+    this.input.focus();
+    cx.notify();
+  }
+
+  answer(requestId, optionId, cx) {
+    this.model.state.pendingPermissions = this.model.state.pendingPermissions.filter((r) => r.requestId !== requestId);
+    this.send("answer_permission", { requestId, optionId }, cx);
+    cx.notify();
+  }
+
+  closeBridge(cx) {
+    this.closing = true;
+    const mine = this.mine();
+    if (mine?.tab) this.remember({ ...mine, address: this.address, closed: true });
+    if (this.conn && this.phase === "connected") this.send("close", {}, cx);
+    else if (this.address) cx.spawn(async () => hc(["kill", this.address]));
+    this.phase = "ended";
+    cx.notify();
+  }
+
+  restart(cx) {
+    this.gen++;
+    this.poll?.cancel();
+    this.poll = null;
+    localStorage.removeItem("acp");
+    if (this.spawnKey) setShared(this.spawnKey, null);
+    this.closing = false;
+    this.conn?.close();
+    this.conn = null;
+    this.model = new Model();
+    this.refreshEditors();
+    this.address = null;
+    this.error = null;
+    this.phase = "starting";
+    cx.spawn(async (cx) => this.start(cx));
+    cx.notify();
+  }
+
+  // Slash commands matching what is typed so far ("/mo" → /model), up to 8.
+  matches(text) {
+    if (!text.startsWith("/") || /\s/.test(text)) return [];
+    const prefix = text.slice(1).toLowerCase();
+    return (this.model.state.commands ?? []).filter((c) => c?.name && c.name.toLowerCase().startsWith(prefix)).slice(0, 8);
+  }
+
+  complete(c, cx) {
+    const v = c.input ? `/${c.name} ` : `/${c.name}`;
+    this.input.set_value(v);
+    this.text = v;
+    this.pick = 0;
+    this.input.focus();
+    cx.notify();
+  }
+
+  key(e, cx) {
+    const list = this.matches(this.text);
+    if (e.key === "escape") {
+      if (this.modeOpen) this.modeOpen = false;
+      else if (list.length) {
+        this.input.set_value("");
+        this.text = "";
+      } else return;
+      cx.stop_propagation();
+      return cx.notify();
+    }
+    if (!list.length) return;
+    if (e.key === "tab") this.complete(list[this.pick] ?? list[0], cx);
+    else if (e.key === "down") this.pick = (this.pick + 1) % list.length;
+    else if (e.key === "up") this.pick = (this.pick + list.length - 1) % list.length;
+    else return;
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  // ---- drawing ------------------------------------------------------------------
+
+  button(id, label, t, onClick, kind = "") {
+    const primary = kind === "primary";
+    const danger = kind === "danger";
+    return h_flex()
+      .id(id)
+      .h(24)
+      .px(10)
+      .flex_none()
+      .items_center()
+      .rounded(6)
+      .border_1()
+      .border_color(primary ? t.solid : danger ? t.ansi1 : t.input)
+      .bg(primary ? t.solid : t.raised)
+      .text_color(primary ? t.solid_foreground : danger ? t.ansi1 : t.foreground)
+      .text_size(11.5)
+      .cursor_pointer()
+      .hover((h) => h.opacity(0.85))
+      .on_click((_e, cx) => onClick(cx))
+      .child(label);
+  }
+
+  header(t, s, st, ended) {
+    const name = this.agent ?? this.term()?.labels?.["herdr.swarm.agent"] ?? props()?.spawn?.agent ?? "agent";
+    const color = st === "error" ? t.ansi1 : st === "ended" ? t.dim : (t[st] ?? t.dim);
+    const dot = st === "working" ? svg("mods/acp/spinner.svg").size(12).flex_none().text_color(t.working).spin(900) : div().size(8).rounded(4).flex_none().bg(color);
+    const word = ended ? "ended" : this.phase === "connected" ? (WORD[st] ?? st) : `${this.phase}…`;
+    return h_flex()
+      .h(34)
+      .flex_none()
+      .px(10)
+      .gap(8)
+      .items_center()
+      .bg(t.surface)
+      .border_b(1)
+      .border_color(t.border)
+      .child(dot)
+      .child(div().flex_none().max_w(180).font_semibold().truncate().text_color(t.foreground).child(name))
+      .child(div().flex_none().text_size(11.5).text_color(color).child(word))
+      .when(s.queued > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`queued: ${s.queued}`)))
+      .when(Boolean(this.address), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(this.address)))
+      .child(div().flex_1())
+      .when(!ended && s.modes?.available?.length > 0, (el) => el.child(this.modePicker(t, s)))
+      .when(!ended && s.running, (el) => el.child(this.button("acp-cancel", "Cancel", t, (cx) => this.send("cancel", {}, cx))))
+      .when(!ended, (el) => el.child(this.button("acp-close", "Close", t, (cx) => this.closeBridge(cx))))
+      .when(ended && Boolean(props()?.spawn), (el) => el.child(this.button("acp-restart", "Restart", t, (cx) => this.restart(cx), "primary")));
+  }
+
+  modePicker(t, s) {
+    const cur = s.modes.available.find((m) => m?.id === s.modes.current);
+    const trigger = h_flex()
+      .id("acp-mode")
+      .h(22)
+      .px(8)
+      .gap(5)
+      .flex_none()
+      .items_center()
+      .rounded(5)
+      .border_1()
+      .border_color(t.border)
+      .text_size(11.5)
+      .text_color(t.muted)
+      .cursor_pointer()
+      .hover((h) => h.bg(t.hover).text_color(t.foreground))
+      .child(cur?.name ?? s.modes.current ?? "mode")
+      .child(div().text_size(9).child("▾"));
+    return Popover.new("acp-mode-pop")
+      .open(this.modeOpen)
+      .on_open_change((open, cx) => {
+        this.modeOpen = open;
+        cx.notify();
+      })
+      .trigger(trigger)
+      .content(
+        v_flex()
+          .w(230)
+          .p(4)
+          .bg(t.popover)
+          .border_1()
+          .border_color(t.border)
+          .rounded(8)
+          .shadow_md()
+          .text_size(12.5)
+          .children(
+            s.modes.available.map((m) =>
+              v_flex()
+                .id(`acp-mode-${m.id}`)
+                .px(8)
+                .py(5)
+                .rounded(6)
+                .cursor_pointer()
+                .hover((h) => h.bg(t.hover))
+                .on_click((_e, cx) => {
+                  this.modeOpen = false;
+                  s.modes.current = m.id;
+                  this.send("set_mode", { modeId: m.id }, cx);
+                  cx.notify();
+                })
+                .child(
+                  h_flex()
+                    .gap(6)
+                    .items_center()
+                    .child(div().w(12).flex_none().text_color(t.accent).child(m.id === s.modes.current ? "✓" : ""))
+                    .child(div().text_color(t.foreground).child(m.name ?? m.id)),
+                )
+                .when(Boolean(m.description), (el) => el.child(div().pl(18).text_size(11).text_color(t.dim).child(m.description))),
+            ),
+          ),
+      );
+  }
+
+  plan(t, entries, turn) {
+    return v_flex()
+      .id(`acp-plan-${turn}`)
+      .rounded(8)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.surface)
+      .px(10)
+      .py(6)
+      .gap(3)
+      .child(div().text_size(11).font_medium().text_color(t.dim).child("Plan"))
+      .children(
+        entries.map((e, i) => {
+          const color = e?.status === "completed" ? t.done : e?.status === "in_progress" ? t.working : t.dim;
+          return h_flex()
+            .id(`acp-plan-${turn}-${i}`)
+            .gap(7)
+            .items_start()
+            .text_size(12)
+            .child(div().w(12).flex_none().text_color(color).child(PLAN_MARK[e?.status] ?? "○"))
+            .child(div().flex_1().min_w(0).text_color(e?.status === "completed" ? t.muted : t.foreground).child(e?.content ?? ""))
+            .when(e?.priority === "high", (el) => el.child(div().flex_none().text_size(10).text_color(t.blocked).child("high")));
+        }),
+      );
+  }
+
+  toolCard(t, tc, item) {
+    if (!tc) return div();
+    const status = tc.status ?? "pending";
+    const color = status === "completed" ? t.done : status === "failed" ? t.ansi1 : status === "in_progress" ? t.working : t.dim;
+    const content = Array.isArray(tc.content) ? tc.content : [];
+    const diff = content.find((c) => c?.type === "diff");
+    const lines = content
+      .filter((c) => c?.type === "content")
+      .map((c) => textOf(c.content))
+      .filter(Boolean)
+      .join("\n")
+      .replace(/\n+$/, "")
+      .split("\n");
+    const hasText = lines.length > 0 && lines[0] !== "";
+    const terminalId = content.find((c) => c?.type === "terminal")?.terminalId;
+    const editor = diff ? this.editors.get(tc.toolCallId) : null;
+    return v_flex()
+      .id(`${item.key}-card`)
+      .rounded(8)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.surface)
+      .overflow_hidden()
+      .child(
+        h_flex()
+          .h(28)
+          .px(10)
+          .gap(8)
+          .items_center()
+          .child(div().w(14).flex_none().text_center().text_color(t.muted).child(GLYPH[tc.kind] ?? GLYPH.other))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(tc.title ?? tc.name ?? tc.toolCallId))
+          .child(status === "in_progress" ? svg("mods/acp/spinner.svg").size(11).flex_none().text_color(t.working).spin(900) : div().size(7).rounded(4).flex_none().bg(color))
+          .child(div().flex_none().text_size(11).text_color(color).child(status.replace("_", " "))),
+      )
+      .when(Boolean(diff), (el) =>
+        el.child(
+          v_flex()
+            .border_t(1)
+            .border_color(t.border)
+            .child(div().px(10).py(3).text_size(11).text_color(t.dim).truncate().child(diff.path ?? ""))
+            .when(Boolean(editor), (el) => el.child(div().h(Math.min(260, editor.lines * 17 + 12)).child(Editor.new(editor.state).size_full()))),
+        ),
+      )
+      .when(!diff && hasText, (el) =>
+        el.child(
+          v_flex()
+            .border_t(1)
+            .border_color(t.border)
+            .px(10)
+            .py(6)
+            .font_family(settings().font_family ?? "JetBrains Mono")
+            .text_size(11.5)
+            .text_color(t.muted)
+            .children(lines.slice(0, 20).map((l) => div().truncate().child(l || " ")))
+            .when(lines.length > 20, (el) => el.child(div().text_color(t.dim).child(`… ${lines.length - 20} more lines`))),
+        ),
+      )
+      .when(!diff && !hasText && Boolean(terminalId), (el) => el.child(div().px(10).py(5).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(`terminal ${terminalId}`)));
+  }
+
+  permission(t, req) {
+    const tc = req?.toolCall ?? {};
+    return v_flex()
+      .id(`acp-perm-${req.requestId}`)
+      .rounded(8)
+      .border_1()
+      .border_color(t.blocked)
+      .bg(t.surface)
+      .px(10)
+      .py(8)
+      .gap(8)
+      .child(
+        h_flex()
+          .gap(8)
+          .items_center()
+          .child(div().size(8).rounded(4).flex_none().bg(t.blocked))
+          .child(div().font_semibold().text_color(t.foreground).child("Permission"))
+          .child(div().text_size(11).text_color(t.dim).child(tc.kind ? `${GLYPH[tc.kind] ?? ""} ${tc.kind}` : "")),
+      )
+      .child(div().text_color(t.foreground).child(tc.title ?? "The agent wants to run a tool."))
+      .child(
+        h_flex()
+          .gap(6)
+          .flex_wrap()
+          .children(
+            (req.options ?? []).map((o) =>
+              this.button(`acp-perm-${req.requestId}-${o.optionId}`, o.name ?? o.kind ?? o.optionId, t, (cx) => this.answer(req.requestId, o.optionId, cx), String(o.kind ?? "").startsWith("allow") ? "primary" : String(o.kind ?? "").startsWith("reject") ? "danger" : ""),
+            ),
+          ),
+      );
+  }
+
+  item(t, item, s) {
+    if (item.kind === "user") {
+      return h_flex()
+        .justify_end()
+        .child(div().max_w("85%").px(10).py(6).rounded(8).bg(t.raised).text_color(t.foreground).child(item.text));
+    }
+    if (item.kind === "thought") {
+      const open = this.open.has(item.key);
+      return v_flex()
+        .id(`${item.key}-t`)
+        .gap(4)
+        .cursor_pointer()
+        .on_click((_e, cx) => {
+          open ? this.open.delete(item.key) : this.open.add(item.key);
+          cx.notify();
+        })
+        .child(
+          h_flex()
+            .gap(6)
+            .items_center()
+            .text_size(11.5)
+            .text_color(t.dim)
+            .hover((h) => h.text_color(t.muted))
+            .child(div().w(10).flex_none().child(open ? "▾" : "▸"))
+            .child(div().italic().child("thinking…")),
+        )
+        .when(open, (el) => el.child(div().pl(16).text_size(12).text_color(t.muted).italic().child(item.text)));
+    }
+    if (item.kind === "tool") return this.toolCard(t, s.toolCalls[item.id], item);
+    return div().text_color(t.foreground).child(TextView.markdown(item.key, item.text).selectable(true));
+  }
+
+  // The rows to draw. Herdr gives a mod no way to scroll a container from
+  // code (track_scroll only drives v_virtual_list), so the newest turn comes
+  // first and stays in view; inside a turn the order is chronological.
+  rows(s) {
+    const rows = [];
+    const turns = [...this.model.turns].reverse();
+    const newest = turns[0];
+    for (const turn of turns) {
+      const running = s.running && turn.turn === s.turn;
+      const planHere = s.plan?.length && (s.running ? running : turn === newest);
+      let planned = !planHere;
+      for (const item of turn.items) {
+        rows.push({ key: item.key, kind: "item", item });
+        if (!planned && item.kind === "user") {
+          rows.push({ key: `acp-plan-${turn.turn}`, kind: "plan", turn: turn.turn });
+          planned = true;
+        }
+      }
+      if (!planned) rows.push({ key: `acp-plan-${turn.turn}`, kind: "plan", turn: turn.turn });
+      if (running && !s.pendingPermissions?.length) rows.push({ key: "acp-working", kind: "working" });
+    }
+    return rows;
+  }
+
+  row(t, r, s) {
+    const body =
+      r.kind === "item"
+        ? this.item(t, r.item, s)
+        : r.kind === "plan"
+          ? this.plan(t, s.plan ?? [], r.turn)
+          : div().text_size(11.5).text_color(t.dim).frames(["working", "working.", "working..", "working..."], 400).child("working");
+    return div().id(r.key).px(12).pb(10).child(body);
+  }
+
+  transcript(t, s) {
+    const rows = this.rows(s);
+    if (!rows.length) {
+      const hint = this.phase === "connected" ? "Say something below." : this.phase === "error" ? (this.error ?? "error") : this.phase === "ended" ? "This agent has ended." : `${this.phase}…`;
+      return div().flex_1().min_h(0).p(18).text_color(t.dim).child(hint);
+    }
+    return div()
+      .id("acp-scroll")
+      .relative()
+      .flex_1()
+      .min_h(0)
+      .child(v_flex().id("acp-transcript").size_full().overflow_y_scroll().pt(10).children(rows.map((r) => this.row(t, r, s))))
+      .child(Scrollbar.vertical("acp-transcript").absolute().inset_0());
+  }
+
+  // Pending permission requests sit under the transcript, where their buttons can live.
+  permissions(t, s) {
+    const reqs = s.pendingPermissions ?? [];
+    if (!reqs.length) return div();
+    return v_flex().flex_none().px(12).pb(8).gap(8).children(reqs.map((req) => this.permission(t, req)));
+  }
+
+  composer(t, s, ended) {
+    const list = this.matches(this.text);
+    return v_flex()
+      .id("acp-composer")
+      .flex_none()
+      .border_t(1)
+      .border_color(t.border)
+      .bg(t.surface)
+      .on_key_down((e, cx) => this.key(e, cx))
+      .when(list.length > 0, (el) =>
+        el.child(
+          v_flex()
+            .px(8)
+            .pt(6)
+            .gap(1)
+            .children(
+              list.map((c, i) =>
+                h_flex()
+                  .id(`acp-cmd-${c.name}`)
+                  .h(24)
+                  .px(8)
+                  .gap(8)
+                  .items_center()
+                  .rounded(5)
+                  .cursor_pointer()
+                  .when(i === this.pick, (h) => h.bg(t.selected))
+                  .hover((h) => h.bg(t.hover))
+                  .on_click((_e, cx) => this.complete(c, cx))
+                  .child(div().flex_none().text_color(t.foreground).child(`/${c.name}`))
+                  .when(Boolean(c.input?.hint), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`<${c.input.hint}>`)))
+                  .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(c.description ?? "")),
+              ),
+            ),
+        ),
+      )
+      .child(
+        h_flex()
+          .p(8)
+          .gap(8)
+          .items_center()
+          .child(
+            div()
+              .id("acp-input")
+              .flex_1()
+              .min_w(0)
+              .h(30)
+              .px(10)
+              .flex()
+              .items_center()
+              .rounded(7)
+              .border_1()
+              .border_color(this.typing ? t.accent : t.input)
+              .bg(t.background)
+              .cursor_text()
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .child(Input.new(this.input).h_full().w_full().text_size(12.5).text_color(t.foreground)),
+          )
+          .child(this.button("acp-send", ended ? "Ended" : "Send", t, (cx) => this.submit(cx), ended ? "" : "primary")),
+      );
+  }
+
+  render() {
+    const t = theme();
+    const s = this.model.state;
+    const term = this.term();
+    const ended = this.phase === "ended" || this.model.ended || (Boolean(term) && term.state !== "live");
+    const st = ended ? "ended" : this.phase === "connected" ? (s.status?.state ?? "idle") : "idle";
+    const trouble = this.error || s.error || (this.model.exit ? `bridge exited: ${this.model.exit.reason ?? this.model.exit.code}` : null);
+    return v_flex()
+      .id("root")
+      .on_size_change((size, cx) => {
+        this.size = size;
+        cx.notify();
+      })
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => this.key(e, cx))
+      .size_full()
+      .min_h(0)
+      .bg(t.background)
+      .text_color(t.foreground)
+      .text_size(12.5)
+      .child(this.header(t, s, st, ended))
+      .when(Boolean(trouble), (el) => el.child(div().flex_none().px(10).py(4).text_size(11.5).bg(t.ansi1 + "22").text_color(t.ansi1).truncate().child(trouble)))
+      .child(this.transcript(t, s))
+      .child(this.permissions(t, s))
+      .child(this.composer(t, s, ended));
+  }
+}

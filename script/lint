@@ -1,0 +1,7 @@
+#!/usr/bin/env sh
+set -eu
+cd "$(dirname "$0")/.."
+
+node_modules/.bin/tsc --noEmit
+node_modules/.bin/eslint src test
+node_modules/.bin/prettier --check src test

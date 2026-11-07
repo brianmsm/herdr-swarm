@@ -1,0 +1,17 @@
+#!/usr/bin/env sh
+set -eu
+cd "$(dirname "$0")/.."
+
+VERSION="$(node -p "require('./package.json').version")"
+mkdir -p dist
+node_modules/.bin/esbuild src/cli.ts \
+  --bundle \
+  --platform=node \
+  --format=esm \
+  --target=node22 \
+  --outfile=dist/herdr-swarm.js \
+  --banner:js='#!/usr/bin/env node' \
+  --define:__HERDR_SWARM_VERSION__="\"$VERSION\"" \
+  --log-level=warning
+chmod +x dist/herdr-swarm.js
+echo "built dist/herdr-swarm.js ($VERSION)"

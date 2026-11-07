@@ -1,0 +1,118 @@
+import path from "node:path";
+import { parseArgs } from "node:util";
+
+import { formatAgents, listAgents } from "./agents.ts";
+import { runBridge, type Permissions } from "./bridge.ts";
+import { parseCtlArgs, runCtl } from "./ctl.ts";
+import { runSpawn } from "./spawn.ts";
+import { ensureNodeOnPath } from "./paths.ts";
+import { VERSION } from "./version.ts";
+
+const USAGE = `herdr-swarm ${VERSION}
+
+usage:
+  herdr-swarm run <agent> [--cwd DIR] [--permissions bypass|parent] [--task TEXT] [--mode ID] [--name NAME]
+  herdr-swarm agents [--json]
+  herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
+  herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME]
+`;
+
+function permissions(value: string | undefined): Permissions {
+  if (value === undefined || value === "bypass") return "bypass";
+  if (value === "parent") return "parent";
+  throw new Error(`--permissions must be bypass or parent, not ${value}`);
+}
+
+async function main(argv: string[]): Promise<number> {
+  ensureNodeOnPath();
+  const [command, ...rest] = argv;
+  switch (command) {
+    case undefined:
+    case "-h":
+    case "--help":
+    case "help":
+      process.stdout.write(USAGE);
+      return command === undefined ? 1 : 0;
+    case "-V":
+    case "--version":
+      process.stdout.write(`${VERSION}\n`);
+      return 0;
+    case "run": {
+      const { values, positionals } = parseArgs({
+        args: rest,
+        allowPositionals: true,
+        options: {
+          cwd: { type: "string" },
+          permissions: { type: "string" },
+          task: { type: "string" },
+          mode: { type: "string" },
+          name: { type: "string" },
+        },
+      });
+      const agent = positionals[0];
+      if (!agent || positionals.length > 1) throw new Error("run takes exactly one agent name");
+      const opts = {
+        agent,
+        cwd: path.resolve(values.cwd ?? process.cwd()),
+        permissions: permissions(values.permissions),
+        ...(values.task !== undefined ? { task: values.task } : {}),
+        ...(values.mode !== undefined ? { mode: values.mode } : {}),
+        ...(values.name !== undefined ? { name: values.name } : {}),
+      };
+      await runBridge(opts);
+      return 0;
+    }
+    case "agents": {
+      const { values } = parseArgs({ args: rest, options: { json: { type: "boolean" } } });
+      const agents = listAgents();
+      process.stdout.write(
+        values.json ? `${JSON.stringify(agents, null, 2)}\n` : `${formatAgents(agents)}\n`,
+      );
+      return 0;
+    }
+    case "ctl":
+      return runCtl(parseCtlArgs(rest));
+    case "spawn": {
+      const { values, positionals } = parseArgs({
+        args: rest,
+        allowPositionals: true,
+        options: {
+          task: { type: "string" },
+          cwd: { type: "string" },
+          permissions: { type: "string" },
+          space: { type: "string" },
+          tab: { type: "string" },
+          on: { type: "string" },
+          name: { type: "string" },
+        },
+      });
+      const agent = positionals[0];
+      if (!agent || positionals.length > 1) throw new Error("spawn takes exactly one agent name");
+      return runSpawn({
+        agent,
+        ...(values.task !== undefined ? { task: values.task } : {}),
+        ...(values.cwd !== undefined ? { cwd: values.cwd } : {}),
+        ...(values.permissions !== undefined
+          ? { permissions: permissions(values.permissions) }
+          : {}),
+        ...(values.space !== undefined ? { space: values.space } : {}),
+        ...(values.tab !== undefined ? { tab: values.tab } : {}),
+        ...(values.on !== undefined ? { on: values.on } : {}),
+        ...(values.name !== undefined ? { name: values.name } : {}),
+      });
+    }
+    default:
+      process.stderr.write(`unknown command: ${command}\n${USAGE}`);
+      return 1;
+  }
+}
+
+main(process.argv.slice(2)).then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (err: unknown) => {
+    process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exitCode = 1;
+  },
+);
