@@ -494,6 +494,20 @@ describe("formatTranscript", () => {
   });
 });
 
+describe("wait with queued turns", () => {
+  it("settles after the last queued turn, not when the first one ends", async () => {
+    // Two prompts queue two turns; the wait connects during the first. Between
+    // the turns the bridge sends queue 0, then its working report, then
+    // turn.start: the report alone must not read as "nothing running".
+    const terminal = await bridgeWithEnv({ FAKE_DELAY_MS: "700" });
+    expect(await prompt(terminal, "one")).toEqual({ turn: 1 });
+    expect(await prompt(terminal, "two")).toEqual({ turn: 2 });
+    const [done] = await wait([terminal], 10);
+    expect(done).toMatchObject({ settled: true, reason: "turn_end", turn: 2, status: "done" });
+    await kill(terminal, false);
+  });
+});
+
 describe("wait with a caller's signal", () => {
   it("leaves no abort listener behind once it returns", async () => {
     const controller = new AbortController();

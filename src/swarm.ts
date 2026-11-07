@@ -647,6 +647,9 @@ function applyNotification(model: BridgeModel, method: string, params: unknown):
       return false;
     case "status":
       model.status = params as Status;
+      // The bridge reports `working` before it broadcasts `turn.start`, right after
+      // the `queue 0` of the turn it dequeued: a working report means a turn runs.
+      if (model.status.state === "working") model.running = true;
       return true;
     case "exit":
       model.exit = {
