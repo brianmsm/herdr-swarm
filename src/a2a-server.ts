@@ -404,6 +404,8 @@ interface RunningTask {
   startedAt: number;
   cancelled: boolean;
   abort: AbortController;
+  /** The bus of the request that started the task: where its final state goes. */
+  bus: ExecutionEventBus;
   done: Promise<void>;
   finish: () => void;
 }
@@ -542,6 +544,7 @@ class Daemon implements AgentExecutor {
       startedAt: Date.now(),
       cancelled: false,
       abort: new AbortController(),
+      bus,
       done,
       finish,
     };
@@ -568,28 +571,34 @@ class Daemon implements AgentExecutor {
 
   async cancelTask(taskId: string, bus: ExecutionEventBus): Promise<void> {
     const entry = this.tasks.get(taskId);
-    const contextId = entry?.contextId ?? "";
-    if (entry) {
-      entry.cancelled = true;
-      entry.state = "CANCELED";
-    }
     // Published first: once the abort below ends `execute`, the SDK finishes the
     // task's bus, and an update published after that is lost.
+    this.publishCancelled(bus, taskId, entry?.contextId ?? "", "cancelled by the client");
+    if (!entry) return;
+    entry.cancelled = true;
+    entry.state = "CANCELED";
+    entry.abort.abort();
+    if (entry.terminal) await cancel(entry.terminal).catch(() => undefined);
+  }
+
+  private publishCancelled(
+    bus: ExecutionEventBus,
+    taskId: string,
+    contextId: string,
+    text: string,
+  ): void {
     bus.publish(
       AgentEvent.statusUpdate({
         taskId,
         contextId,
         status: {
           state: TaskState.TASK_STATE_CANCELED,
-          message: agentMessage(taskId, contextId, "cancelled by the client"),
+          message: agentMessage(taskId, contextId, text),
           timestamp: stamp(),
         },
         metadata: undefined,
       }),
     );
-    if (!entry) return;
-    entry.abort.abort();
-    if (entry.terminal) await cancel(entry.terminal).catch(() => undefined);
   }
 
   // ---- tasks onto terminals --------------------------------------------------------
@@ -733,7 +742,9 @@ class Daemon implements AgentExecutor {
       } catch (err) {
         return { kind: "failed", message: `could not wait for ${terminal}: ${errorMessage(err)}` };
       }
-      if (entry.cancelled) return { kind: "cancelled" };
+      // Cancelled, or the daemon is closing: an aborted signal makes every further
+      // wait return at once, so this loop must not run on.
+      if (entry.cancelled || entry.abort.signal.aborted) return { kind: "cancelled" };
       switch (result!.reason) {
         case "turn_end": {
           const text = await lastAgentText(terminal).catch(() => result!.reply ?? "");
@@ -814,7 +825,14 @@ class Daemon implements AgentExecutor {
   async close(): Promise<void> {
     this.closing = true;
     clearInterval(this.reaper);
-    for (const entry of this.tasks.values()) entry.abort.abort();
+    for (const entry of this.tasks.values()) {
+      if (!entry.cancelled) {
+        entry.cancelled = true;
+        entry.state = "CANCELED";
+        this.publishCancelled(entry.bus, entry.taskId, entry.contextId, "daemon stopping");
+      }
+      entry.abort.abort();
+    }
     const children = [...this.children.values()];
     this.children.clear();
     await Promise.allSettled(children.map((c) => kill(c.terminal)));

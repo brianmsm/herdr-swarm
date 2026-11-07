@@ -561,3 +561,40 @@ describe("role lookups", () => {
     }
   });
 });
+
+describe("closing the daemon", () => {
+  it("ends a running task as CANCELED without spinning on its child", async () => {
+    const own = await startA2aServer({
+      port: 0,
+      name: "closing swarm",
+      agent: "fake",
+      tokenFile: path.join(sb.dir, "a2a.token"),
+    });
+    const slow = await new ClientFactory().createFromUrl(
+      own.url,
+      "/slow/.well-known/agent-card.json",
+    );
+    const events: string[] = [];
+    const consumed = (async () => {
+      for await (const event of slow.sendMessageStream(request("take your time"), auth)) {
+        const payload = event.payload!;
+        if (payload.$case === "statusUpdate") {
+          const status = payload.value.status!;
+          events.push(`${stateName(status.state)}:${text(status.message)}`);
+        }
+      }
+    })();
+    await until(() => own.status().tasks[0]?.terminal != null);
+    const terminal = own.status().tasks[0]!.terminal!;
+    await until(() => fake.get(terminal)?.status?.state === "working");
+    const before = fake.state.commands.length;
+    await own.close();
+    await consumed;
+    expect(events.at(-1)).toBe("CANCELED:daemon stopping");
+    // One wait ended by the abort, then the kill's own lookups: no loop of `hc get`.
+    const gets = fake.state.commands
+      .slice(before)
+      .filter((c) => c[0] === "get" && c[1] === terminal);
+    expect(gets.length).toBeLessThan(6);
+  }, 20_000);
+});
