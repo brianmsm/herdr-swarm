@@ -65,6 +65,20 @@ describe("PromptReader", () => {
     expect(prompts).toEqual(["next"]);
   });
 
+  it("keeps a multibyte character split across chunks intact", () => {
+    const { prompts, r } = reader();
+    const euro = Buffer.from("\u20ac", "utf8");
+    expect(euro).toHaveLength(3);
+    r.feed(Buffer.concat([Buffer.from("cost: "), euro.subarray(0, 2)]));
+    expect(prompts).toEqual([]);
+    r.feed(Buffer.concat([euro.subarray(2), Buffer.from("\n")]));
+    expect(prompts).toEqual(["cost: \u20ac"]);
+    // The four bytes of an astral character, one per chunk, then end of input.
+    for (const byte of Buffer.from("\u{1f600}", "utf8")) r.feed(Buffer.from([byte]));
+    r.end();
+    expect(prompts).toEqual(["cost: \u20ac", "\u{1f600}"]);
+  });
+
   it("flushes on overflow and at end of input", () => {
     const { prompts, r } = reader(10);
     r.feed("abcdefghijklmnop");

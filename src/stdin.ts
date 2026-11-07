@@ -6,8 +6,10 @@
  * prompt whatever it contains: inner newlines stay, outer whitespace is
  * trimmed, an empty paste is ignored. Text typed before the start marker on
  * the same line becomes the beginning of that prompt. A marker split across
- * chunks stays buffered until the rest arrives.
+ * chunks stays buffered until the rest arrives, and so does a multibyte
+ * character split across chunks.
  */
+import { StringDecoder } from "node:string_decoder";
 
 export const PASTE_START = "\x1b[200~";
 export const PASTE_END = "\x1b[201~";
@@ -22,6 +24,8 @@ export class PromptReader {
   private buffer = "";
   private prefix = "";
   private pasting = false;
+  /** PTY reads split UTF-8 sequences anywhere; the decoder carries the partial bytes. */
+  private readonly decoder = new StringDecoder("utf8");
 
   private readonly onPrompt: (text: string) => void;
   private readonly cap: number;
@@ -32,13 +36,13 @@ export class PromptReader {
   }
 
   feed(chunk: Buffer | string): void {
-    this.buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    this.buffer += typeof chunk === "string" ? chunk : this.decoder.write(chunk);
     this.drain();
   }
 
   /** Input ended: whatever is still buffered becomes a last prompt. */
   end(): void {
-    const text = this.prefix + this.buffer;
+    const text = this.prefix + this.buffer + this.decoder.end();
     this.buffer = "";
     this.prefix = "";
     this.pasting = false;
