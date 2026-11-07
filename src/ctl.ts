@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
-import { hcGet } from "./hc.ts";
+import { hcGet, type HcTerminal } from "./hc.ts";
 import { tokenDir, tokenFile } from "./paths.ts";
 
 export interface CtlArgs {
@@ -51,8 +51,13 @@ export interface Endpoint {
   tokens: string[];
 }
 
-/** Resolve a terminal address or a port to the bridge port and candidate tokens. */
-export async function resolveEndpoint(target: string, token?: string): Promise<Endpoint> {
+/** Resolve a terminal address or a port to the bridge port and candidate tokens.
+ *  `info` is the terminal's `hc get` record when the caller already has it. */
+export async function resolveEndpoint(
+  target: string,
+  token?: string,
+  info?: HcTerminal,
+): Promise<Endpoint> {
   if (/^\d+$/.test(target)) {
     const port = Number(target);
     const tokens = token
@@ -63,7 +68,7 @@ export async function resolveEndpoint(target: string, token?: string): Promise<E
     if (tokens.length === 0) throw new Error(`no token for port ${port}: pass --token`);
     return { port, tokens };
   }
-  const info = await hcGet(target);
+  info ??= await hcGet(target);
   const portLabel = info.labels?.["herdr.swarm.port"];
   if (!portLabel)
     throw new Error(`${target} has no herdr.swarm.port label; is a bridge running there?`);

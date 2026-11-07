@@ -4,32 +4,76 @@ import path from "node:path";
 import { hcPath } from "./hc.ts";
 import type { Permissions } from "./bridge.ts";
 
-export interface SpawnOptions {
-  agent: string;
-  task?: string;
+/** Options shared by every `hc run` the swarm starts. */
+export interface HcRunOptions {
   cwd?: string;
-  permissions?: Permissions;
   space?: string;
   tab?: string;
   on?: string;
   name?: string;
+  /** `--parent T`; hc defaults to the caller's own terminal. */
+  parent?: string;
+  /** `--no-notify`: hc must not type an exit note into the parent PTY. */
+  noNotify?: boolean;
+  /** `--outlive-parent`: keep running when the parent's program ends. */
+  outlive?: boolean;
+}
+
+export interface SpawnOptions extends HcRunOptions {
+  agent: string;
+  task?: string;
+  permissions?: Permissions;
+}
+
+export interface TemplateSpawnOptions extends HcRunOptions {
+  template: string;
+  task?: string;
+}
+
+/** `hc run --bg --json` plus the flags shared by agent and template spawns. */
+function runPrefix(opts: HcRunOptions, cwd: string | undefined): string[] {
+  const args = ["run", "--bg", "--json"];
+  if (opts.on) args.push("--on", opts.on);
+  if (opts.name) args.push("--name", opts.name);
+  if (cwd) args.push("--cwd", cwd);
+  if (opts.parent) args.push("--parent", opts.parent);
+  if (opts.noNotify) args.push("--no-notify");
+  if (opts.outlive) args.push("--outlive-parent");
+  return args;
+}
+
+function resolveCwd(opts: HcRunOptions): string | undefined {
+  return opts.cwd ? (opts.on ? opts.cwd : path.resolve(opts.cwd)) : undefined;
+}
+
+function herdrLabels(opts: HcRunOptions): string[] {
+  const args: string[] = [];
+  if (opts.space) args.push("--label", `herdr.space=${opts.space}`);
+  if (opts.tab) args.push("--label", `herdr.tab=${opts.tab}`);
+  return args;
 }
 
 /** The `hc run` argument list that starts a bridge in a new terminal. */
 export function buildSpawnArgs(opts: SpawnOptions): string[] {
-  const args = ["run", "--bg", "--json"];
-  if (opts.on) args.push("--on", opts.on);
-  if (opts.name) args.push("--name", opts.name);
-  const cwd = opts.cwd ? (opts.on ? opts.cwd : path.resolve(opts.cwd)) : undefined;
-  if (cwd) args.push("--cwd", cwd);
+  const cwd = resolveCwd(opts);
+  const args = runPrefix(opts, cwd);
   args.push("--label", "herdr.swarm=acp", "--label", `herdr.swarm.agent=${opts.agent}`);
-  if (opts.space) args.push("--label", `herdr.space=${opts.space}`);
-  if (opts.tab) args.push("--label", `herdr.tab=${opts.tab}`);
+  args.push(...herdrLabels(opts));
   // `--opt=value` forms: a task that starts with "-" must not look like a flag.
   args.push("--", "herdr-swarm", "run", opts.agent);
   if (cwd) args.push(`--cwd=${cwd}`);
   if (opts.permissions) args.push(`--permissions=${opts.permissions}`);
   if (opts.task) args.push(`--task=${opts.task}`);
+  return args;
+}
+
+/** The `hc run` argument list that starts a template; hc types the body plus the task. */
+export function buildTemplateArgs(opts: TemplateSpawnOptions): string[] {
+  const cwd = resolveCwd(opts);
+  const args = runPrefix(opts, cwd);
+  args.push(...herdrLabels(opts));
+  args.push("--", opts.template);
+  if (opts.task) args.push(opts.task);
   return args;
 }
 

@@ -1,0 +1,745 @@
+/**
+ * The swarm as seen from one terminal: who is here, spawning children,
+ * talking to them. Bridges (terminals labelled `herdr.swarm=acp`) are
+ * driven over their control socket; every other terminal through hc.
+ */
+import path from "node:path";
+
+import type { Permissions } from "./bridge.ts";
+import { connectBridge, resolveEndpoint, type BridgeClient } from "./ctl.ts";
+import { hc, hcGet, hcJson, type HcTerminal } from "./hc.ts";
+import type { Status } from "./osc.ts";
+import { resolveAgent } from "./registry.ts";
+import { buildSpawnArgs, buildTemplateArgs, type HcRunOptions } from "./spawn.ts";
+import { toolCallLine, type PermissionRequest, type State } from "./state.ts";
+
+export const CLIENT_NAME = "herdr-swarm mcp";
+/** `reply` keeps this many characters of the last turn's agent text. */
+export const REPLY_CAP = 8000;
+const GET_CONCURRENCY = 8;
+const SPAWN_TIMEOUT_MS = 30_000;
+const SPAWN_POLL_MS = 100;
+/** A template spawn blocks hc until the first message went out (up to 60 s), then ~6 s. */
+const TEMPLATE_SPAWN_TIMEOUT_MS = 90_000;
+const KILL_GRACE_MS = 5000;
+const KILL_POLL_MS = 250;
+const TRUNCATED = "[truncated]";
+
+/** The terminal this process runs in, from hc. */
+export function whoami(): string | null {
+  return process.env.HC_TERMINAL_ID || null;
+}
+
+/** A bridge terminal: its agent is driven over the control socket. */
+export function isBridge(info: HcTerminal): boolean {
+  return info.labels?.["herdr.swarm"] === "acp";
+}
+
+// ---- list ---------------------------------------------------------------------
+
+export interface SwarmMember {
+  terminal: string;
+  agent: string | null;
+  name: string | null;
+  parent: string | null;
+  status: string | null;
+  statusMsg?: string;
+  permissions: string | null;
+  cwd: string;
+  state: string;
+  template: string | null;
+  bridge: boolean;
+  /** Nesting under the nearest listed ancestor; roots are 0. */
+  depth: number;
+}
+
+/**
+ * The swarm: terminals labelled `herdr.swarm`, terminals started from a
+ * template, and every terminal whose parent chain reaches one of those or
+ * the caller. Tree order, parents first.
+ */
+export async function listSwarm(opts: { all?: boolean } = {}): Promise<SwarmMember[]> {
+  const ls = await hcJson<{ terminals?: { address: string }[] }>([
+    "ls",
+    "--json",
+    ...(opts.all ? ["--all"] : []),
+  ]);
+  const addresses = (ls.terminals ?? []).map((t) => t.address);
+  const infos = await mapLimit(addresses, GET_CONCURRENCY, (address) =>
+    hcGet(address).catch(() => null),
+  );
+  const byAddress = new Map<string, HcTerminal>();
+  addresses.forEach((address, i) => {
+    const info = infos[i];
+    if (info) byAddress.set(address, { ...info, address });
+  });
+
+  const me = whoami();
+  const members = new Set<string>();
+  for (const [address, info] of byAddress) {
+    if (info.labels?.["herdr.swarm"] !== undefined || info.template) members.add(address);
+  }
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [address, info] of byAddress) {
+      if (members.has(address) || !info.parent) continue;
+      if (members.has(info.parent) || info.parent === me) {
+        members.add(address);
+        changed = true;
+      }
+    }
+  }
+
+  const children = new Map<string, string[]>();
+  const roots: string[] = [];
+  for (const address of addresses) {
+    if (!members.has(address)) continue;
+    const parent = byAddress.get(address)!.parent ?? null;
+    if (parent && members.has(parent)) {
+      const list = children.get(parent) ?? [];
+      list.push(address);
+      children.set(parent, list);
+    } else roots.push(address);
+  }
+  const out: SwarmMember[] = [];
+  const visit = (address: string, depth: number): void => {
+    out.push(toMember(byAddress.get(address)!, depth));
+    for (const child of children.get(address) ?? []) visit(child, depth + 1);
+  };
+  for (const root of roots) visit(root, 0);
+  return out;
+}
+
+function toMember(info: HcTerminal, depth: number): SwarmMember {
+  const labels = info.labels ?? {};
+  const program = info.argv?.[0] ? path.basename(info.argv[0]) : null;
+  const member: SwarmMember = {
+    terminal: info.address,
+    agent: labels["herdr.swarm.agent"] ?? info.template ?? info.status?.app ?? program,
+    name: info.name ?? null,
+    parent: info.parent ?? null,
+    status: info.status?.state ?? null,
+    permissions: labels["herdr.swarm.permissions"] ?? null,
+    cwd: info.cwd ?? "",
+    state: info.state ?? "live",
+    template: info.template ?? null,
+    bridge: isBridge(info),
+    depth,
+  };
+  if (info.status?.msg) member.statusMsg = info.status.msg;
+  return member;
+}
+
+/** `herdr-swarm ls` text: one row per member, indented two spaces per depth. */
+export function formatSwarm(members: SwarmMember[]): string {
+  const rows = members.map((m) => [
+    `${"  ".repeat(m.depth)}${m.terminal}`,
+    m.agent ?? "-",
+    m.name ?? "-",
+    m.status ?? "-",
+    m.permissions ?? "-",
+    m.cwd,
+  ]);
+  const widths = rows.reduce<number[]>(
+    (acc, row) => row.map((cell, i) => Math.max(acc[i] ?? 0, cell.length)),
+    [],
+  );
+  return rows
+    .map((row) =>
+      row
+        .map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!)))
+        .join("  ")
+        .trimEnd(),
+    )
+    .join("\n");
+}
+
+// ---- spawn --------------------------------------------------------------------
+
+export interface SpawnChildOptions {
+  agent?: string;
+  template?: string;
+  task?: string;
+  name?: string;
+  cwd?: string;
+  permissions?: Permissions;
+  /** Copy the caller's `herdr.space` label so Herdr opens a tab for the child. */
+  show?: boolean;
+  /** Let hc type an exit note into the parent PTY (default off). */
+  notify?: boolean;
+  outlive?: boolean;
+  parent?: string;
+  on?: string;
+}
+
+export interface SpawnChildResult {
+  terminal: string;
+  agent: string;
+  name: string | null;
+  parent: string | null;
+  cwd: string;
+  permissions: Permissions | null;
+  template?: string;
+  firstMessage?: Record<string, unknown>;
+}
+
+interface HcRunJson {
+  address: string;
+  cwd?: string;
+  parent?: string | null;
+  first_message?: Record<string, unknown>;
+}
+
+/** Start a child agent or template under the caller's terminal. */
+export async function spawnChild(opts: SpawnChildOptions): Promise<SpawnChildResult> {
+  if (Boolean(opts.agent) === Boolean(opts.template)) {
+    throw new Error("spawn takes exactly one of agent or template");
+  }
+  if (opts.permissions && opts.permissions !== "bypass" && opts.permissions !== "parent") {
+    throw new Error(`permissions must be bypass or parent, not ${String(opts.permissions)}`);
+  }
+  const common: HcRunOptions = {
+    noNotify: opts.notify !== true,
+    ...(opts.name ? { name: opts.name } : {}),
+    ...(opts.cwd ? { cwd: opts.cwd } : {}),
+    ...(opts.parent ? { parent: opts.parent } : {}),
+    ...(opts.outlive ? { outlive: true } : {}),
+    ...(opts.on ? { on: opts.on } : {}),
+  };
+  if (opts.show) {
+    const me = whoami();
+    const mine = me ? await hcGet(me).catch(() => null) : null;
+    const space = mine?.labels?.["herdr.space"];
+    if (space) common.space = space;
+  }
+
+  if (opts.agent) {
+    resolveAgent(opts.agent);
+    const args = buildSpawnArgs({
+      agent: opts.agent,
+      ...(opts.task !== undefined ? { task: opts.task } : {}),
+      ...(opts.permissions ? { permissions: opts.permissions } : {}),
+      ...common,
+    });
+    const started = await hcJson<HcRunJson>(args);
+    const info = await waitForBridge(started.address);
+    return {
+      terminal: started.address,
+      agent: opts.agent,
+      name: info.name ?? opts.name ?? null,
+      parent: info.parent ?? started.parent ?? null,
+      cwd: info.cwd ?? started.cwd ?? "",
+      permissions: opts.permissions ?? "bypass",
+    };
+  }
+
+  const args = buildTemplateArgs({
+    template: opts.template!,
+    ...(opts.task !== undefined ? { task: opts.task } : {}),
+    ...common,
+  });
+  const started = await hcJson<HcRunJson>(args, { timeoutMs: TEMPLATE_SPAWN_TIMEOUT_MS });
+  const info = await hcGet(started.address).catch(() => null);
+  const result: SpawnChildResult = {
+    terminal: started.address,
+    agent: opts.template!,
+    template: opts.template!,
+    name: info?.name ?? opts.name ?? null,
+    parent: info?.parent ?? started.parent ?? null,
+    cwd: info?.cwd ?? started.cwd ?? "",
+    permissions: permissionsLabel(info),
+  };
+  const first = started.first_message ?? info?.first_message;
+  if (first) result.firstMessage = first;
+  return result;
+}
+
+function permissionsLabel(info: HcTerminal | null): Permissions | null {
+  const value = info?.labels?.["herdr.swarm.permissions"];
+  return value === "bypass" || value === "parent" ? value : null;
+}
+
+/**
+ * Poll until the bridge in `address` has published its port, then until its
+ * session accepts prompts (the first `status` report), or until it exits.
+ */
+async function waitForBridge(address: string): Promise<HcTerminal> {
+  const deadline = Date.now() + SPAWN_TIMEOUT_MS;
+  let info: HcTerminal;
+  for (;;) {
+    info = await hcGet(address);
+    if (info.labels?.["herdr.swarm.port"]) break;
+    if (info.state === "finished") throw await exitedEarly(address, info);
+    if (Date.now() > deadline) throw new Error(`${address}: no bridge port after 30 s`);
+    await sleep(SPAWN_POLL_MS);
+  }
+  let ready: Status | null;
+  try {
+    ready = await withBridge(info, async (client, hello) => {
+      if (hello.state.sessionId) return hello.state.status;
+      const first = client.waitFor((method) => method === "status" || method === "exit");
+      const left = Math.max(1000, deadline - Date.now());
+      const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), left).unref());
+      const params = await Promise.race([first, timeout]);
+      return params === null ? null : (params as Status);
+    });
+  } catch (err) {
+    const now = await hcGet(address).catch(() => info);
+    if (now.state === "finished") throw await exitedEarly(address, now);
+    throw err;
+  }
+  if (ready === null) throw new Error(`${address}: the agent did not start within 30 s`);
+  if (ready.state === "error") {
+    throw new Error(`${address}: the agent failed to start: ${ready.msg ?? "unknown reason"}`);
+  }
+  return info;
+}
+
+async function exitedEarly(address: string, info: HcTerminal): Promise<Error> {
+  const tail = await readScreen(address, 2000).catch(() => "");
+  return new Error(
+    `${address} exited before the bridge started (${info.reason ?? "unknown reason"})${
+      tail ? `\n${tail}` : ""
+    }`,
+  );
+}
+
+// ---- prompt, cancel, kill, answer --------------------------------------------------
+
+export interface PromptResult {
+  turn?: number;
+  started?: boolean;
+  status?: string | null;
+}
+
+export async function prompt(terminal: string, text: string): Promise<PromptResult> {
+  const info = await hcGet(terminal);
+  if (isBridge(info)) {
+    return (await withBridge(info, (c) => c.request("prompt", { text }))) as PromptResult;
+  }
+  return hcJson<PromptResult>(["send", terminal, text, "--json"]);
+}
+
+export async function cancel(terminal: string): Promise<void> {
+  const info = await hcGet(terminal);
+  if (isBridge(info)) {
+    await withBridge(info, (c) => c.request("cancel"));
+    return;
+  }
+  await hc(["interrupt", terminal]);
+}
+
+/** Graceful: ask the bridge to close, then `hc kill` if the terminal is still live after 5 s. */
+export async function kill(terminal: string, graceful = true): Promise<void> {
+  const info = await hcGet(terminal);
+  if (info.state === "finished") return;
+  if (isBridge(info)) {
+    const method = graceful ? "close" : "kill";
+    try {
+      await withBridge(info, (c) => c.request(method));
+    } catch {
+      /* no socket: hc does it */
+    }
+    const gone = await pollUntil(
+      async () => (await hcGet(terminal)).state === "finished",
+      graceful ? KILL_GRACE_MS : 1000,
+      KILL_POLL_MS,
+    );
+    if (gone) return;
+  }
+  await hc(["kill", terminal]);
+}
+
+export async function answerPermission(
+  terminal: string,
+  requestId: string,
+  optionId: string,
+): Promise<void> {
+  const info = await hcGet(terminal);
+  if (!isBridge(info))
+    throw new Error(`${terminal} is not a bridge; it has no permissions to answer`);
+  await withBridge(info, (c) => c.request("answer_permission", { requestId, optionId }));
+}
+
+// ---- wait -------------------------------------------------------------------------
+
+export type WaitReason = "idle" | "turn_end" | "permission" | "error" | "exit" | "timeout";
+
+export interface WaitResult {
+  terminal: string;
+  settled: boolean;
+  reason: WaitReason;
+  status: string | null;
+  stopReason: string | null;
+  turn: number;
+  reply: string | null;
+  pendingPermissions: PermissionRequest[];
+  exit: { code: number | null; reason: string | null } | null;
+}
+
+/**
+ * Wait until one of the terminals settles: nothing running or queued after a
+ * turn, a permission pending, the agent gone, or the timeout. Every terminal's
+ * last known state comes back; `settled` is true only for those that settled.
+ */
+export async function wait(terminals: string[], timeoutSeconds = 600): Promise<WaitResult[]> {
+  if (terminals.length === 0) throw new Error("wait needs at least one terminal");
+  const stop = new AbortController();
+  const timeoutMs = Math.max(0, timeoutSeconds) * 1000;
+  return Promise.all(
+    terminals.map(async (terminal) => {
+      const result = await waitOne(terminal, timeoutMs, stop.signal);
+      if (result.settled) stop.abort();
+      return result;
+    }),
+  );
+}
+
+async function waitOne(
+  terminal: string,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<WaitResult> {
+  const info = await hcGet(terminal);
+  if (info.state === "finished") return exited(info);
+  if (!isBridge(info)) return waitHc(info, timeoutMs, signal);
+  try {
+    return await waitBridge(info, timeoutMs, signal);
+  } catch (err) {
+    // The bridge may have gone away between `hc get` and the connect.
+    const now = await hcGet(terminal).catch(() => null);
+    if (now && now.state === "finished") return exited(now);
+    throw err;
+  }
+}
+
+function exited(info: HcTerminal): WaitResult {
+  return {
+    terminal: info.address,
+    settled: true,
+    reason: "exit",
+    status: info.status?.state ?? null,
+    stopReason: null,
+    turn: info.turn ?? 0,
+    reply: null,
+    pendingPermissions: [],
+    exit: { code: info.exit_code ?? null, reason: info.reason ?? null },
+  };
+}
+
+interface HcWaitJson {
+  ended?: boolean;
+  reason?: string;
+  status?: string | null;
+  turn?: number;
+  exit_code?: number | null;
+  signal?: string | null;
+}
+
+async function waitHc(
+  info: HcTerminal,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<WaitResult> {
+  const terminal = info.address;
+  const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+  let res: HcWaitJson;
+  try {
+    res = await hcJson<HcWaitJson>(["wait", terminal, "--json", "--timeout", String(seconds)], {
+      timeoutMs: timeoutMs + 10_000,
+      signal,
+    });
+  } catch (err) {
+    if (!signal.aborted) throw err;
+    const now = await hcGet(terminal).catch(() => info);
+    return { ...exited(now), settled: false, reason: "timeout", exit: null };
+  }
+  const turn = res.turn ?? 0;
+  const reason: WaitReason = res.ended
+    ? "exit"
+    : res.reason === "timeout"
+      ? "timeout"
+      : res.status === "blocked"
+        ? "permission"
+        : res.status === "error"
+          ? "error"
+          : turn > 0
+            ? "turn_end"
+            : "idle";
+  const reply =
+    reason === "timeout" ? null : await readScreen(terminal, REPLY_CAP).catch(() => null);
+  return {
+    terminal,
+    settled: reason !== "timeout",
+    reason,
+    status: res.status ?? null,
+    stopReason: null,
+    turn,
+    reply,
+    pendingPermissions: [],
+    exit: res.ended
+      ? { code: res.exit_code ?? null, reason: res.signal ? `signal ${res.signal}` : null }
+      : null,
+  };
+}
+
+/** What the waiter tracks from `hello` and the notifications that follow. */
+interface BridgeModel {
+  running: boolean;
+  queued: number;
+  turn: number;
+  pending: PermissionRequest[];
+  status: Status;
+  stopReason: string | null;
+  exit: { code: number | null; reason: string | null } | null;
+}
+
+interface Hello {
+  state: State;
+}
+
+function modelFrom(state: State): BridgeModel {
+  return {
+    running: state.running,
+    queued: state.queued,
+    turn: state.turn,
+    pending: [...state.pendingPermissions],
+    status: state.status,
+    stopReason: state.lastStopReason,
+    exit: null,
+  };
+}
+
+/**
+ * Fold one notification into the model. Returns true when the event can
+ * settle a wait: `queue` and `turn.start` never do, because the bridge sends
+ * `queue 0` a moment before the `turn.start` of the turn it just dequeued.
+ */
+function applyNotification(model: BridgeModel, method: string, params: unknown): boolean {
+  const p = (params ?? {}) as Record<string, unknown>;
+  switch (method) {
+    case "turn.start":
+      model.running = true;
+      model.turn = Number(p.turn);
+      model.pending = [];
+      return false;
+    case "turn.end":
+      if (p.turn === model.turn) {
+        model.running = false;
+        model.stopReason = typeof p.stopReason === "string" ? p.stopReason : null;
+      } else if (!model.running) {
+        // A queued turn dropped by `cancel` while nothing was running.
+        model.stopReason = typeof p.stopReason === "string" ? p.stopReason : null;
+      }
+      return true;
+    case "queue":
+      model.queued = Number(p.queued);
+      return false;
+    case "permission.request":
+      model.pending.push(params as PermissionRequest);
+      return true;
+    case "permission.answered":
+      model.pending = model.pending.filter((r) => r.requestId !== p.requestId);
+      return false;
+    case "status":
+      model.status = params as Status;
+      return true;
+    case "exit":
+      model.exit = {
+        code: typeof p.code === "number" ? p.code : null,
+        reason: typeof p.reason === "string" ? p.reason : null,
+      };
+      return true;
+    case "__closed__":
+      model.exit ??= { code: null, reason: "bridge connection closed" };
+      return true;
+    default:
+      return false;
+  }
+}
+
+function settledReason(model: BridgeModel): WaitReason | null {
+  if (model.exit) return "exit";
+  if (model.pending.length > 0) return "permission";
+  if (model.status.state === "error") return "error";
+  if (model.running || model.queued > 0) return null;
+  return model.turn === 0 ? "idle" : "turn_end";
+}
+
+async function waitBridge(
+  info: HcTerminal,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<WaitResult> {
+  const endpoint = await resolveEndpoint(info.address, undefined, info);
+  const { client, hello } = await connectBridge(endpoint, CLIENT_NAME);
+  try {
+    const first = (hello as Hello).state;
+    const model = modelFrom(first);
+    let reason = settledReason(model);
+    if (reason === null) {
+      reason = await new Promise<WaitReason | null>((resolve) => {
+        const finish = (r: WaitReason | null): void => {
+          clearTimeout(timer);
+          off();
+          signal.removeEventListener("abort", onAbort);
+          resolve(r);
+        };
+        const onAbort = (): void => finish(null);
+        const timer = setTimeout(() => finish(null), timeoutMs);
+        const off = client.onNotification((method, params) => {
+          if (!applyNotification(model, method, params)) return;
+          const r = settledReason(model);
+          if (r) finish(r);
+        });
+        if (signal.aborted) finish(null);
+        else signal.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+    let state = first;
+    if (!model.exit) {
+      try {
+        state = (await client.request("state")) as State;
+      } catch {
+        /* the bridge went away; the hello snapshot is what we have */
+      }
+    }
+    return {
+      terminal: info.address,
+      settled: reason !== null,
+      reason: reason ?? "timeout",
+      status: model.status.state,
+      stopReason: model.stopReason,
+      turn: model.turn,
+      reply: capTail(agentText(state, model.turn), REPLY_CAP),
+      pendingPermissions: model.pending,
+      exit: model.exit,
+    };
+  } finally {
+    client.end();
+  }
+}
+
+// ---- read ---------------------------------------------------------------------------
+
+export interface ReadResult {
+  terminal: string;
+  text: string;
+}
+
+/** The transcript of the last `turns` turns of a bridge, or the screen of any other terminal. */
+export async function read(
+  terminal: string,
+  opts: { turns?: number; maxChars?: number } = {},
+): Promise<ReadResult> {
+  const info = await hcGet(terminal);
+  const maxChars = opts.maxChars ?? 16_000;
+  if (isBridge(info) && info.state !== "finished") {
+    const state = (await withBridge(info, (c) => c.request("state"))) as State;
+    return { terminal, text: formatTranscript(state, opts.turns ?? 1, maxChars) };
+  }
+  return { terminal, text: await readScreen(terminal, maxChars) };
+}
+
+async function readScreen(terminal: string, maxChars: number): Promise<string> {
+  const res = await hcJson<{ text?: string }>(["read", terminal, "--json", "--lines", "200"]);
+  return capTail((res.text ?? "").trim(), maxChars);
+}
+
+/** The PTY-style text of the last `turns` turns: prompts, agent text, tool lines, stop reason. */
+export function formatTranscript(state: State, turns = 1, maxChars = 16_000): string {
+  const last = state.turn;
+  const first = Math.max(1, last - Math.max(1, turns) + 1);
+  const lines: string[] = [];
+  let current = -1;
+  for (const entry of state.transcript) {
+    if (entry.turn < first || entry.turn > last) continue;
+    if (entry.turn !== current) {
+      if (current !== -1) lines.push("");
+      current = entry.turn;
+    }
+    switch (entry.role) {
+      case "user":
+        lines.push(`> ${entry.text}`);
+        break;
+      case "agent":
+        lines.push(entry.text);
+        break;
+      case "tool": {
+        const call = entry.toolCallId ? state.toolCalls[entry.toolCallId] : undefined;
+        lines.push(call ? toolCallLine(call) : `[tool] ${entry.text}`);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  if (!state.running && state.lastStopReason && current === last) {
+    lines.push("", `-- ${state.lastStopReason} --`);
+  }
+  return capTail(lines.join("\n"), maxChars);
+}
+
+function agentText(state: State, turn: number): string {
+  return state.transcript
+    .filter((e) => e.turn === turn && e.role === "agent")
+    .map((e) => e.text)
+    .join("");
+}
+
+/** Keep the last `maxChars` characters, marked as cut. */
+function capTail(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${TRUNCATED}\n${text.slice(text.length - maxChars)}`;
+}
+
+// ---- helpers ----------------------------------------------------------------------
+
+/** Connect to a bridge for one call: `hello`, run `fn`, end the connection. */
+async function withBridge<T>(
+  info: HcTerminal,
+  fn: (client: BridgeClient, hello: Hello) => Promise<T>,
+): Promise<T> {
+  const endpoint = await resolveEndpoint(info.address, undefined, info);
+  const { client, hello } = await connectBridge(endpoint, CLIENT_NAME);
+  try {
+    return await fn(client, hello as Hello);
+  } finally {
+    client.end();
+  }
+}
+
+async function mapLimit<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const out: R[] = new Array<R>(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length) return;
+      out[i] = await fn(items[i]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+async function pollUntil(
+  done: () => Promise<boolean>,
+  ms: number,
+  stepMs: number,
+): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    if (await done().catch(() => false)) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(stepMs);
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}

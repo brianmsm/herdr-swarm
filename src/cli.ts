@@ -5,6 +5,7 @@ import { formatAgents, listAgents } from "./agents.ts";
 import { runBridge, type Permissions } from "./bridge.ts";
 import { parseCtlArgs, runCtl } from "./ctl.ts";
 import { runSpawn } from "./spawn.ts";
+import { formatSwarm, listSwarm } from "./swarm.ts";
 import { ensureNodeOnPath } from "./paths.ts";
 import { VERSION } from "./version.ts";
 
@@ -15,6 +16,7 @@ usage:
   herdr-swarm agents [--json]
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
   herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME]
+  herdr-swarm ls [--json] [--all]
 `;
 
 function permissions(value: string | undefined): Permissions {
@@ -75,6 +77,16 @@ async function main(argv: string[]): Promise<number> {
     }
     case "ctl":
       return runCtl(parseCtlArgs(rest));
+    case "ls": {
+      const { values } = parseArgs({
+        args: rest,
+        options: { json: { type: "boolean" }, all: { type: "boolean" } },
+      });
+      const members = await listSwarm({ all: values.all === true });
+      const text = values.json ? JSON.stringify(members, null, 2) : formatSwarm(members);
+      if (text) process.stdout.write(`${text}\n`);
+      return 0;
+    }
     case "spawn": {
       const { values, positionals } = parseArgs({
         args: rest,
