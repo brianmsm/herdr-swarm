@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -31,6 +31,13 @@ let savedEnv: NodeJS.ProcessEnv;
 
 beforeAll(async () => {
   sb = makeSandbox();
+  // `slow`: the fake agent with a 10 s session/set_mode, so its bridge reports no
+  // status for that long after publishing its port.
+  const registry = JSON.parse(readFileSync(sb.config, "utf8")) as {
+    agents: Record<string, Record<string, unknown>>;
+  };
+  registry.agents.slow = { ...registry.agents.fake, env: { FAKE_SET_MODE_DELAY_MS: "10000" } };
+  writeFileSync(sb.config, JSON.stringify(registry));
   fake = await startFakeHc(sb.dir, { env: sb.env });
   // A template whose program is the bridge with the fake agent.
   const templates = path.join(fake.home, ".config", "herdr-core", "templates");
@@ -369,6 +376,31 @@ describe("swarm library", () => {
     await expect(spawnChild({})).rejects.toThrow(/exactly one/);
     await expect(spawnChild({ agent: "nope" })).rejects.toThrow(/unknown agent/);
   });
+
+  it("reports a child that exits before its first status rather than calling it started", async () => {
+    const pending = spawnChild({ agent: "slow", cwd: sb.work });
+    pending.catch(() => undefined);
+    let slow = null as ReturnType<FakeHc["get"]> | null;
+    for (let i = 0; i < 100 && !slow; i++) {
+      slow = [...fake.state.terminals.values()].find(
+        (t) => t.labels["herdr.swarm.agent"] === "slow" && Boolean(t.labels["herdr.swarm.port"]),
+      );
+      if (!slow) await sleep(100);
+    }
+    const address = slow!.address;
+    // spawnChild connects as soon as the port label is up (it polls every 100 ms); after
+    // a moment it is waiting for the first status, which is still 10 s away. A socket
+    // kill now makes the bridge broadcast `exit` with no `status` before it.
+    await sleep(1000);
+    expect(slow!.status).toBeNull();
+    await kill(address, false);
+    await expect(pending).rejects.toThrow(
+      new RegExp(
+        `^${address}: the agent exited before it was ready \\(kill requested\\)\nherdr-swarm `,
+      ),
+    );
+    expect(fake.get(address)!.state).toBe("finished");
+  }, 20_000);
 
   it("refuses a template hc does not have instead of running it as a program", async () => {
     // A misspelt name must not reach `hc run`, which would start `reviewr <task>`.

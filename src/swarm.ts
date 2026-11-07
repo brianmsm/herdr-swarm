@@ -288,10 +288,10 @@ async function waitForBridge(address: string): Promise<HcTerminal> {
     if (Date.now() > deadline) throw new Error(`${address}: no bridge port after 30 s`);
     await sleep(SPAWN_POLL_MS);
   }
-  let ready: Status | null;
+  let first: FirstReport;
   try {
-    ready = await withBridge(info, (_client, hello, inbox) => {
-      if (hello.state.sessionId) return Promise.resolve(hello.state.status);
+    first = await withBridge(info, (_client, hello, inbox) => {
+      if (hello.state.sessionId) return Promise.resolve({ status: hello.state.status });
       return firstReport(inbox, Math.max(1000, deadline - Date.now()));
     });
   } catch (err) {
@@ -299,19 +299,29 @@ async function waitForBridge(address: string): Promise<HcTerminal> {
     if (now.state === "finished") throw await exitedEarly(address, now);
     throw err;
   }
-  if (ready === null) throw new Error(`${address}: the agent did not start within 30 s`);
-  if (ready.state === "error") {
-    throw new Error(`${address}: the agent failed to start: ${ready.msg ?? "unknown reason"}`);
+  if (first === null) throw new Error(`${address}: the agent did not start within 30 s`);
+  if ("exit" in first) throw await exitedBeforeReady(address, first.exit);
+  if (first.status.state === "error") {
+    throw new Error(
+      `${address}: the agent failed to start: ${first.status.msg ?? "unknown reason"}`,
+    );
   }
   return info;
 }
 
-/** The bridge's first `status` or `exit` notification, or null once `timeoutMs` passed. */
-function firstReport(inbox: Inbox, timeoutMs: number): Promise<Status | null> {
+/** How the wait for a bridge's first report ended: its status, its exit reason, or nothing in time. */
+type FirstReport = { status: Status } | { exit: string | null } | null;
+
+/**
+ * The bridge's first `status` or `exit` notification, or null once `timeoutMs`
+ * passed. An `exit` carries no state, so it must not pass for a status: a
+ * child ended while its session was still being set up has not started.
+ */
+function firstReport(inbox: Inbox, timeoutMs: number): Promise<FirstReport> {
   return new Promise((resolve, reject) => {
     let done = false;
     const timer = setTimeout(() => finish(null), timeoutMs).unref();
-    const finish = (result: Status | null | Error): void => {
+    const finish = (result: FirstReport | Error): void => {
       if (done) return;
       done = true;
       clearTimeout(timer);
@@ -320,7 +330,9 @@ function firstReport(inbox: Inbox, timeoutMs: number): Promise<Status | null> {
       else resolve(result);
     };
     const on: NotificationListener = (method, params) => {
-      if (method === "status" || method === "exit") finish(params as Status);
+      const p = (params ?? {}) as Record<string, unknown>;
+      if (method === "status") finish({ status: params as Status });
+      else if (method === "exit") finish({ exit: typeof p.reason === "string" ? p.reason : null });
       else if (method === "__closed__") finish(new Error("connection closed"));
     };
     for (const e of inbox.drain()) if (!done) on(e.method, e.params);
@@ -328,13 +340,20 @@ function firstReport(inbox: Inbox, timeoutMs: number): Promise<Status | null> {
   });
 }
 
-async function exitedEarly(address: string, info: HcTerminal): Promise<Error> {
+function exitedEarly(address: string, info: HcTerminal): Promise<Error> {
+  const why = info.reason ?? "unknown reason";
+  return withScreenTail(address, `${address} exited before the bridge started (${why})`);
+}
+
+function exitedBeforeReady(address: string, reason: string | null): Promise<Error> {
+  const why = reason ?? "unknown reason";
+  return withScreenTail(address, `${address}: the agent exited before it was ready (${why})`);
+}
+
+/** `message`, plus the terminal's last screen lines when hc can still read them. */
+async function withScreenTail(address: string, message: string): Promise<Error> {
   const tail = await readScreen(address, 2000).catch(() => "");
-  return new Error(
-    `${address} exited before the bridge started (${info.reason ?? "unknown reason"})${
-      tail ? `\n${tail}` : ""
-    }`,
-  );
+  return new Error(tail ? `${message}\n${tail}` : message);
 }
 
 // ---- prompt, cancel, kill, answer --------------------------------------------------
