@@ -87,8 +87,10 @@ export default class Swarm extends View {
   }
 
   // `hc` with --json: its parsed output, or the error it printed (`{error: {message, hint?}}`).
+  // Flags go before `--`: hc rejects flags after it and text that starts with "-" before it.
   async hcCall(args) {
-    const r = await hc([...args, "--json"]);
+    const dd = args.indexOf("--");
+    const r = await hc(dd < 0 ? [...args, "--json"] : [...args.slice(0, dd), "--json", ...args.slice(dd)]);
     let out = null;
     for (const text of [r.stdout, r.stderr]) {
       try {
@@ -141,7 +143,7 @@ export default class Swarm extends View {
     if (!text || !t) return;
     this.act(cx, `Prompt ${t.address}`, async () => {
       if (isBridge(t)) await this.bridgeCall(t, "prompt", { text });
-      else await this.hcCall(["send", t.address, text]);
+      else await this.hcCall(["send", t.address, "--", text]);
       this.input.set_value("");
       this.prompting = null;
     });

@@ -507,7 +507,8 @@ class Core {
     }
     const result = {
       terminal: t.address,
-      ended: t.state === "finished",
+      // Real hc: `ended` is true for a status change and for an exit; only a timeout is false.
+      ended: reason !== "timeout",
       reason,
       status: t.status?.state ?? null,
       turn: t.turn,

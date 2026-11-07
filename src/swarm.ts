@@ -317,7 +317,8 @@ export async function prompt(terminal: string, text: string): Promise<PromptResu
   if (isBridge(info)) {
     return (await withBridge(info, (c) => c.request("prompt", { text }))) as PromptResult;
   }
-  return hcJson<PromptResult>(["send", terminal, text, "--json"]);
+  // Flags before `--`: hc rejects text that starts with "-" and flags after `--`.
+  return hcJson<PromptResult>(["send", terminal, "--json", "--", text]);
 }
 
 export async function cancel(terminal: string): Promise<void> {
@@ -455,9 +456,11 @@ async function waitHc(
     return { ...exited(now), settled: false, reason: "timeout", exit: null };
   }
   const turn = res.turn ?? 0;
-  const reason: WaitReason = res.ended
+  // hc: `ended` is true for both a status change and an exit; `reason` tells them apart.
+  const exitedNow = res.reason === "exit" || res.exit_code != null || Boolean(res.signal);
+  const reason: WaitReason = exitedNow
     ? "exit"
-    : res.reason === "timeout"
+    : !res.ended || res.reason === "timeout"
       ? "timeout"
       : res.status === "blocked"
         ? "permission"
@@ -477,7 +480,7 @@ async function waitHc(
     turn,
     reply,
     pendingPermissions: [],
-    exit: res.ended
+    exit: exitedNow
       ? { code: res.exit_code ?? null, reason: res.signal ? `signal ${res.signal}` : null }
       : null,
   };
@@ -608,7 +611,8 @@ async function waitBridge(
       terminal: info.address,
       settled: reason !== null,
       reason: reason ?? "timeout",
-      status: model.status.state,
+      // The `status` report follows `turn.end`; the fresh snapshot has it.
+      status: state.status.state,
       stopReason: model.stopReason,
       turn: model.turn,
       reply: capTail(agentText(state, model.turn), REPLY_CAP),
