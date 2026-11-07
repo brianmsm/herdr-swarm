@@ -5,7 +5,9 @@ Each agent runs under an ACP (Agent Client Protocol) adapter in its own
 herdr-core terminal. A small bridge process, `herdr-swarm run`, is the ACP
 client: it spawns the adapter over stdio, reads prompts from its PTY, prints
 the transcript, reports OSC 7501 status and serves a local control socket
-for the Herdr `acp` mod and `herdr-swarm ctl`.
+for the Herdr `acp` mod and `herdr-swarm ctl`. `herdr-swarm mcp` gives
+every agent tools to run other agents as sub-agents, and `herdr-swarm a2a`
+bridges the swarm to A2A agents outside Herdr, both ways.
 
 Design: [docs/design.md](docs/design.md). Socket protocol:
 [docs/bridge-protocol.md](docs/bridge-protocol.md).
@@ -156,6 +158,96 @@ t12    claude-acp  -         working  bypass  /Users/me/app
 The swarm tools server on stdio (see below). The bridge starts it for
 every session; run it by hand only to debug it.
 
+### `herdr-swarm a2a <command>`
+
+A2A (Agent2Agent, spec 1.0, JSON-RPC binding) connects the swarm to agents
+outside Herdr: another herdr-swarm on another machine, or any A2A agent.
+The daemon side serves the swarm to them; the client side calls them.
+
+```sh
+herdr-swarm a2a start [serve options] [--json]   # the daemon, as an hc terminal
+herdr-swarm a2a stop
+herdr-swarm a2a status [--json]
+herdr-swarm a2a serve [options]                  # what start runs
+herdr-swarm a2a remotes [--json]
+herdr-swarm a2a card <remote|url> [--token T]
+herdr-swarm a2a send <remote|url> <text> [--context C] [--task T] [--no-wait] [--timeout S] [--token T] [--json]
+herdr-swarm a2a task <remote|url> <id> [--token T] [--json]
+herdr-swarm a2a cancel <remote|url> <id> [--token T] [--json]
+```
+
+#### The daemon
+
+`a2a start` runs `hc run --bg --json --keep --no-notify --outlive-parent
+--name a2a --label herdr.swarm=a2a -- node <bundle> a2a serve <options>`,
+waits for the daemon to listen and prints its terminal, URL and token
+path. It refuses to start a second one (the `herdr.swarm=a2a` label).
+`stop` is `hc kill`; `status` asks the daemon (`GET /status`) and prints
+the URL, the token path, the open tasks and the children it holds.
+`serve` sets the labels `herdr.a2a.port`, `herdr.a2a.url` and
+`herdr.a2a.token` on its terminal, reports OSC 7501 (`working` with
+`<n> tasks`, else `idle`) and discards its PTY input.
+
+| Option               | Meaning                                                                 |
+| -------------------- | ----------------------------------------------------------------------- |
+| `--host H`           | Bind address (default `127.0.0.1`; `0.0.0.0` opts in to the network)    |
+| `--port P`           | Port (default `7510`; `0` picks a free one)                              |
+| `--public-url URL`   | The URL written into the cards when a proxy sits in front               |
+| `--name NAME`        | The swarm card's name (default `<hostname> swarm`)                      |
+| `--agent AGENT`      | What the swarm card spawns (default: the first installed registry agent) |
+| `--idle-timeout S`   | Kill a child with no task for this long (default 1800)                  |
+| `--task-timeout S`   | Fail a task still running after this long (default 3600)                |
+| `--token-file FILE`  | The token file (default `~/.herdr/swarm/a2a.token`)                     |
+
+Auth: a bearer token in `~/.herdr/swarm/a2a.token`, created on the first
+`serve` (mode 0600). Every request except the cards must carry
+`Authorization: Bearer <token>` or `X-API-Key: <token>`; anything else is
+a 401. There is no TLS: put a reverse proxy or a private network in front
+and set `--public-url`.
+
+Cards: `GET /.well-known/agent-card.json` is the swarm card (JSON-RPC at
+`POST /`); its skills are one per installed template (tag `role`) plus
+`agent`, the default agent. `GET /<role>/.well-known/agent-card.json` is
+one card per template (JSON-RPC at `POST /<role>`); a message to it spawns
+that template. Cards carry `Cache-Control: max-age=300` and an `ETag`, and
+declare both auth schemes.
+
+Tasks: a `contextId` is a conversation and maps to one child terminal; a
+task is one turn of it. The first message in a context spawns the child
+(`spawn` with the template or the agent, the text as the task, the daemon
+as parent, `bypass` permissions, name `<role>-<contextId prefix>`); the
+next messages `prompt` it. The task goes `SUBMITTED`, `WORKING`, then one
+text artifact (the agent text of the turn) and `COMPLETED`; a child that
+exits or reports an error, asks for a permission, or outlasts
+`--task-timeout` makes it `FAILED` with the reason as the status message.
+`CancelTask` cancels the child's turn (`CANCELED`). `SendStreamingMessage`
+sends the same events as they happen; `GetTask` and `ListTasks` read the
+in-memory store, which dies with the daemon, as do its children. A child
+idle for `--idle-timeout` is killed; the next message in its context gets
+a fresh one without the old history. Only text parts are accepted
+(anything else is `InvalidParams`); only text comes back. Requests must
+send `A2A-Version: 1.0` (the spec reads a missing header as 0.3, which
+the daemon does not serve).
+
+#### The client
+
+Remotes live in `~/.config/herdr-swarm/remotes.json` (or the file named
+by `HERDR_SWARM_REMOTES`; `XDG_CONFIG_HOME` is honoured):
+
+```json
+{
+  "lab": { "url": "http://lab.internal:7510", "tokenFile": "/Users/me/.herdr/lab.token" },
+  "reviewer": { "url": "https://swarm.example/a2a/reviewer", "token": "...", "header": "X-API-Key" }
+}
+```
+
+`header` defaults to `Authorization` (Bearer). A target is a remote name
+or a URL (with `--token` on the CLI); a URL may point at a role card. `send`
+streams the task and prints the reply, then a `-- STATE: task, context --`
+trailer; `--no-wait` returns once the remote accepted the message, `task`
+reads a task, `cancel` cancels it, `card` prints a card, `remotes` lists
+the configured remotes with their cards.
+
 ## Permissions
 
 There is no human in the loop. `--permissions` picks what happens when the
@@ -189,6 +281,10 @@ terminal, the workflow, the installed agents and the templates.
 | `kill`              | `terminal`, `graceful?` (default true)                                                          | `null`                                                                                   |
 | `list`              | `all?`                                                                                          | `{terminals: [{terminal, agent, name, parent, status, permissions, cwd, state, depth}]}` |
 | `answer_permission` | `terminal`, `requestId`, `optionId`                                                             | `null`                                                                                   |
+| `remotes`           | –                                                                                               | `{remotes: [{name, url, header, token, card?: {name, description, version, skills}, error?}]}` |
+| `delegate`          | `remote` (name or URL), `text`, `contextId?`, `taskId?`, `timeoutSeconds?`                      | `{remote, taskId, contextId, state, settled, reply, message?}`                           |
+| `delegate_wait`     | `remote`, `taskId`, `timeoutSeconds?`                                                           | same as `delegate`                                                                       |
+| `delegate_cancel`   | `remote`, `taskId`                                                                              | `{remote, taskId, state}`                                                                |
 
 `spawn` starts `hc run --bg --json --no-notify` from the agent's own
 terminal (`HC_TERMINAL_ID`), so children get it as `parent` and end with it
@@ -220,6 +316,17 @@ by default, and the built-in `codex-acp` entry sets it. Switch the tools
 off per run with `--no-swarm-tools`,
 per agent with `"mcp": false` in the registry, or everywhere with
 `HERDR_SWARM_NO_MCP=1`.
+
+The `delegate*` tools reach A2A agents outside Herdr (see `herdr-swarm
+a2a`). `delegate` sends the text as a task (`SendStreamingMessage`) and
+returns when the task reaches a terminal state or needs input, or at the
+timeout with `settled: false`: the ids stay valid, the remote task keeps
+running, and `delegate_wait` resumes it (`SubscribeToTask`, falling back
+to `GetTask` polling). The same wait cap applies as to `wait`. `reply` is
+the text of the task's artifacts, capped like `wait`'s reply; `message` is
+the last status message (a `FAILED` reason). Reuse `contextId` to keep
+talking to the same remote child. The instructions list the configured
+remotes by name next to the templates.
 
 ## Templates
 
