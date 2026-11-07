@@ -1,4 +1,5 @@
 import { accessSync, constants, readFileSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { configFile } from "./paths.ts";
@@ -110,22 +111,53 @@ export function resolveAgent(name: string, registry = loadRegistry()): AgentEntr
   return entry;
 }
 
+function isExec(p: string): boolean {
+  try {
+    accessSync(p, constants.X_OK);
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** The absolute path of an executable, searched on PATH like a shell would. */
 export function findOnPath(command: string, env = process.env): string | null {
-  const isExec = (p: string): boolean => {
-    try {
-      accessSync(p, constants.X_OK);
-      return statSync(p).isFile();
-    } catch {
-      return false;
-    }
-  };
   if (command.includes("/")) {
     const abs = path.resolve(command);
     return isExec(abs) ? abs : null;
   }
   for (const dir of (env.PATH ?? "").split(path.delimiter)) {
     if (!dir) continue;
+    const candidate = path.join(dir, command);
+    if (isExec(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Where a bare command is looked for after PATH, in order: Homebrew,
+ * /usr/local, the user's $HOME/.local/bin, and the running node's own directory.
+ * hc starts programs with the login-session environment, whose PATH may
+ * lack all of these (on a machine, no version-manager shims at all).
+ */
+export function fallbackDirs(env: NodeJS.ProcessEnv = process.env): string[] {
+  return [
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    path.join(env.HOME || os.homedir(), ".local", "bin"),
+    path.dirname(process.execPath),
+  ];
+}
+
+/** `findOnPath`, then the fallback directories; a command with a `/` is only resolved as given. */
+export function findCommand(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+  dirs: string[] = fallbackDirs(env),
+): string | null {
+  const found = findOnPath(command, env);
+  if (found || command.includes("/")) return found;
+  for (const dir of dirs) {
     const candidate = path.join(dir, command);
     if (isExec(candidate)) return candidate;
   }

@@ -22,7 +22,7 @@ import { TerminalManager, readTextFile, writeTextFile } from "./handlers.ts";
 import { hcLabel, hcPath } from "./hc.ts";
 import { oscClear, oscReport, ptySafe, type Status } from "./osc.ts";
 import { tokenDir, tokenFile } from "./paths.ts";
-import { findOnPath, resolveAgent, type AgentEntry } from "./registry.ts";
+import { findCommand, resolveAgent, type AgentEntry } from "./registry.ts";
 import { RingBuffer } from "./ring.ts";
 import { ERR, RpcError, RpcServer } from "./rpc-server.ts";
 import { StateStore, type PermissionRequest } from "./state.ts";
@@ -199,7 +199,9 @@ export class Bridge {
   // ---- agent process and ACP session -------------------------------------
 
   private async startAgent(): Promise<void> {
-    const command = findOnPath(this.entry.command) ?? this.entry.command;
+    // PATH, then the usual install directories: under hc (and on a machine) the
+    // login-session PATH may not reach the adapter.
+    const command = findCommand(this.entry.command) ?? this.entry.command;
     const child = spawn(command, this.entry.args ?? [], {
       cwd: this.opts.cwd,
       env: { ...process.env, ...(this.entry.env ?? {}) },
