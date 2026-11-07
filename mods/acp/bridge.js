@@ -4,21 +4,123 @@
 import { connect } from "net";
 import { Buffer } from "buffer";
 
+// ---- the protocol's shapes (docs/bridge-protocol.md, src/state.ts) ------------
+// The ACP ones are the fields the pane reads, after @agentclientprotocol/sdk v1.
+
+/** @typedef {"read" | "edit" | "delete" | "move" | "search" | "execute" | "think" | "fetch" | "switch_mode" | "other"} ToolKind */
+/** @typedef {"pending" | "in_progress" | "completed" | "failed"} ToolCallStatus */
+/** @typedef {"end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled" | "error"} StopReason */
+/**
+ * ACP's `ContentBlock`; an embedded resource's `resource` is its text or blob form.
+ * @typedef {{ type: "text", text: string }
+ *   | { type: "image", data: string, mimeType: string, uri?: string | null }
+ *   | { type: "audio", data: string, mimeType: string }
+ *   | { type: "resource_link", uri: string, name: string, title?: string | null, mimeType?: string | null }
+ *   | { type: "resource", resource: { uri: string, text?: string, blob?: string, mimeType?: string | null } }} ContentBlock
+ */
+/** @typedef {{ type: "content", content: ContentBlock }} ContentItem */
+/** @typedef {{ type: "diff", path: string, oldText?: string | null, newText: string }} DiffItem */
+/** @typedef {{ type: "terminal", terminalId: string }} TerminalItem */
+/** ACP's `ToolCallContent`. */
+/** @typedef {ContentItem | DiffItem | TerminalItem} ToolCallContent */
+/**
+ * ACP's `ToolCall` plus `turn` (the bridge's: the turn it was first seen in).
+ * `title` is optional here: a call known only from updates has none.
+ * @typedef {object} ToolCall
+ * @property {string} toolCallId
+ * @property {string | null} [title]
+ * @property {string | null} [name]
+ * @property {ToolKind | null} [kind]
+ * @property {ToolCallStatus | null} [status]
+ * @property {ToolCallContent[] | null} [content]
+ * @property {{ path: string, line?: number | null }[] | null} [locations]
+ * @property {unknown} [rawInput]
+ * @property {unknown} [rawOutput]
+ * @property {number} [turn]
+ */
+/** ACP's `ToolCallUpdate`: any of the fields, for a call named by its id. */
+/** @typedef {Partial<ToolCall> & { toolCallId: string }} ToolCallUpdate */
+/** @typedef {{ content: string, priority: "high" | "medium" | "low", status: "pending" | "in_progress" | "completed" }} PlanEntry */
+/** ACP's `SessionMode`. */
+/** @typedef {{ id: string, name: string, description?: string | null }} Mode */
+/** @typedef {{ name: string, description: string, input?: { hint: string } | null }} AvailableCommand */
+/** @typedef {{ optionId: string, name: string, kind: "allow_once" | "allow_always" | "reject_once" | "reject_always" }} PermissionOption */
+/**
+ * ACP's `session/update` params, the variants the pane reads apart; the rest
+ * (`config_option_update`, `usage_update`, ...) fall through `Model.update`.
+ * @typedef {{ sessionUpdate: "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk", content: ContentBlock }
+ *   | ({ sessionUpdate: "tool_call" } & ToolCall)
+ *   | ({ sessionUpdate: "tool_call_update" } & ToolCallUpdate)
+ *   | { sessionUpdate: "plan", entries: PlanEntry[] }
+ *   | { sessionUpdate: "available_commands_update", availableCommands: AvailableCommand[] }
+ *   | { sessionUpdate: "current_mode_update", currentModeId: string }
+ *   | { sessionUpdate: "config_option_update" | "session_info_update" | "usage_update" | "notice" | "compaction_update" | "compaction_summary_chunk" }} SessionUpdate
+ */
+
+/** The OSC 7501 report the bridge mirrors (`status` notifications, `State.status`). */
+/** @typedef {{ state: "idle" | "working" | "blocked" | "done" | "error", kind?: string, msg?: string }} Status */
+/** @typedef {"user" | "agent" | "thought" | "tool"} Role */
+/** One transcript entry; a `tool` one (text = title) marks where a tool call first appeared. */
+/** @typedef {{ turn: number, role: Role, text: string, toolCallId?: string }} Entry */
+/** A `permission.request` notification, kept in `State.pendingPermissions` until answered. */
+/** @typedef {{ requestId: string, toolCall: ToolCallUpdate, options: PermissionOption[] }} PermissionRequest */
+/**
+ * The bridge's merged snapshot, so a late client sees everything.
+ * @typedef {object} State
+ * @property {Status} status
+ * @property {string | null} sessionId
+ * @property {number} turn the last turn number started
+ * @property {boolean} running a turn is in progress
+ * @property {number} queued turns waiting
+ * @property {Entry[]} transcript
+ * @property {Record<string, ToolCall>} toolCalls the latest merged fields per call
+ * @property {PlanEntry[] | null} plan
+ * @property {{ available: Mode[], current: string | null }} modes
+ * @property {AvailableCommand[]} commands
+ * @property {PermissionRequest[]} pendingPermissions
+ * @property {string | null} lastStopReason
+ * @property {string | null} error
+ */
+/** What `hello` says about the bridge. */
+/** @typedef {{ version: string, protocol: "1", terminal: string | null, agent: string, cwd: string, permissions: "bypass" | "parent", pid: number, port: number }} Bridge */
+/** The result of `hello`. */
+/** @typedef {{ bridge: Bridge, state: State }} Hello */
+
+// Notification params, by method (`status` carries a `Status`).
+/** @typedef {{ turn: number, text: string }} TurnStart */
+/** @typedef {{ turn: number, stopReason: StopReason }} TurnEnd */
+/** @typedef {{ queued: number }} Queue */
+/** @typedef {{ sessionId?: string, update: SessionUpdate }} Update */
+/** @typedef {{ requestId: string, optionId?: string, cancelled?: boolean }} PermissionAnswered */
+/** @typedef {{ code: number, reason: string }} Exit */
+/** A notification as `Connection.read` hands it on; `method` says which shape `params` has. */
+/** @typedef {{ method: string, params: Record<string, unknown> }} Note */
+/** A request waiting for its response. */
+/** @typedef {{ resolve: (result: unknown) => void, reject: (error: Error) => void }} Pending */
+
 // One TCP connection: newline-delimited JSON-RPC. Requests resolve from the
 // read loop (`read()`), so the caller must keep reading while it waits.
 export class Connection {
   constructor() {
+    /** @type {import("net").Socket | null} */
     this.sock = null;
     this.nextId = 1;
+    /** @type {Map<number, Pending>} */
     this.pending = new Map();
     this.rest = new Uint8Array(0);
     this.closed = false;
   }
 
+  /** @param {number} port */
   async open(port) {
     this.sock = await connect("127.0.0.1", port);
   }
 
+  /**
+   * @param {string} method
+   * @param {Record<string, unknown>} [params]
+   * @returns {Promise<unknown>} the result; a JSON-RPC error rejects with its message
+   */
   request(method, params = {}) {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
@@ -31,8 +133,10 @@ export class Connection {
     });
   }
 
-  // One read: resolves the responses it holds and returns its notifications
-  // as [{ method, params }]. Null once the peer closed the socket.
+  /**
+   * One read: resolves the responses it holds and returns its notifications.
+   * @returns {Promise<Note[] | null>} null once the peer closed the socket
+   */
   async read() {
     const bytes = await this.sock.read(65536);
     if (bytes === null) return null;
@@ -42,6 +146,7 @@ export class Connection {
       all.set(this.rest);
       all.set(bytes, this.rest.length);
     }
+    /** @type {Note[]} */
     const notes = [];
     let start = 0;
     for (let i = 0; i < all.length; i++) {
@@ -49,6 +154,7 @@ export class Connection {
       const line = Buffer.from(all.subarray(start, i)).toString("utf8").trim();
       start = i + 1;
       if (!line) continue;
+      /** @type {any} */ // JSON.parse: the line's shape is checked field by field below.
       let msg;
       try {
         msg = JSON.parse(line);
@@ -79,6 +185,7 @@ export class Connection {
   }
 }
 
+/** @returns {State} */
 export function emptyState() {
   return {
     status: { state: "idle" },
@@ -97,7 +204,11 @@ export function emptyState() {
   };
 }
 
-// The text a content block shows as.
+/**
+ * The text a content block shows as.
+ * @param {ContentBlock | null | undefined} c
+ * @returns {string}
+ */
 export function textOf(c) {
   if (!c) return "";
   if (c.type === "text") return c.text ?? "";
@@ -111,22 +222,37 @@ export function textOf(c) {
 // The transcript is bounded like the bridge's: the oldest turns go past this.
 const CAP = 2 * 1024 * 1024;
 
-// The bridge's State plus the order things happened in: turns, each a list
-// of items (user, agent and thought text, tool cards) as they arrived.
-// A snapshot replays `role: "tool"` entries in place; tool calls it never
-// mentions go to their `turn` (else the last turn) after that turn's text.
+/** A run of text in a turn; `fromStart` when `turn.start` gave it (the prompt). */
+/** @typedef {{ kind: "user" | "agent" | "thought", text: string, fromStart?: boolean, key?: string }} TextItem */
+/** A tool card in its place among the text; the call itself is `State.toolCalls[id]`. */
+/** @typedef {{ kind: "tool", id: string, key?: string, text?: undefined }} ToolItem */
+/** @typedef {TextItem | ToolItem} Item */
+/** @typedef {{ turn: number, items: Item[], bytes: number }} Turn */
+
+/**
+ * The bridge's State plus the order things happened in: turns, each a list
+ * of items (user, agent and thought text, tool cards) as they arrived.
+ * A snapshot replays `role: "tool"` entries in place; tool calls it never
+ * mentions go to their `turn` (else the last turn) after that turn's text.
+ */
 export class Model {
   constructor() {
     this.reset(emptyState());
   }
 
+  /** @param {Partial<State>} [state] the snapshot `hello` or `state` gave */
   reset(state) {
+    /** @type {State} */
     this.state = { ...emptyState(), ...state, modes: { available: [], current: null, ...(state?.modes ?? {}) } };
+    /** @type {Turn[]} */
     this.turns = [];
+    /** @type {Map<number, Turn>} */
     this.byTurn = new Map();
+    /** @type {Set<string>} */
     this.placed = new Set();
     this.bytes = 0;
     this.ended = false;
+    /** @type {Exit | null} */
     this.exit = null;
     for (const e of this.state.transcript ?? []) {
       if (!e) continue;
@@ -142,6 +268,10 @@ export class Model {
     for (const tc of Object.values(this.state.toolCalls ?? {})) if (tc?.toolCallId) this.placeTool(tc.turn ?? last, tc.toolCallId);
   }
 
+  /**
+   * @param {number} n
+   * @returns {Turn}
+   */
   turnOf(n) {
     let t = this.byTurn.get(n);
     if (!t) {
@@ -153,6 +283,11 @@ export class Model {
     return t;
   }
 
+  /**
+   * @param {number} n
+   * @param {Item} item
+   * @returns {Item}
+   */
   push(n, item) {
     const t = this.turnOf(n);
     item.key = `acp-${n}-${t.items.length}`;
@@ -161,9 +296,13 @@ export class Model {
     return item;
   }
 
+  /**
+   * @param {Turn} t
+   * @param {string | undefined} text
+   */
   count(t, text) {
     if (!text) return;
-    const n = Buffer.byteLength(text, "utf8");
+    const n = Buffer.from(text, "utf8").length;
     t.bytes += n;
     this.bytes += n;
     // Drop whole turns from the front, never the one being written.
@@ -179,6 +318,11 @@ export class Model {
     }
   }
 
+  /**
+   * @param {number} n
+   * @param {TextItem["kind"]} kind
+   * @param {string} text
+   */
   append(n, kind, text) {
     const t = this.turnOf(n);
     // The bridge already gave the user's text with turn.start; an agent echoing it is skipped.
@@ -190,45 +334,62 @@ export class Model {
     } else this.push(n, { kind, text });
   }
 
+  /**
+   * @param {number} n
+   * @param {string} id
+   */
   placeTool(n, id) {
     if (this.placed.has(id)) return;
     this.placed.add(id);
     this.push(n, { kind: "tool", id });
   }
 
-  // A notification from the bridge. True when something shown may have changed.
+  /**
+   * A notification from the bridge. True when something shown may have changed.
+   * @param {string} method
+   * @param {Record<string, unknown>} [p] its params: `TurnStart`, `TurnEnd`, `Status`, `Queue`,
+   *   `Update`, `PermissionRequest`, `PermissionAnswered` or `Exit`, by `method`
+   * @returns {boolean}
+   */
   apply(method, p = {}) {
     const s = this.state;
     switch (method) {
       case "turn.start": {
-        s.turn = p.turn ?? s.turn + 1;
+        const n = /** @type {TurnStart} */ (p);
+        s.turn = n.turn ?? s.turn + 1;
         s.running = true;
         s.lastStopReason = null;
         const t = this.turnOf(s.turn);
-        if (!t.items.some((i) => i.kind === "user")) this.push(s.turn, { kind: "user", text: p.text ?? "", fromStart: true });
+        if (!t.items.some((i) => i.kind === "user")) this.push(s.turn, { kind: "user", text: n.text ?? "", fromStart: true });
         return true;
       }
       case "turn.end":
         s.running = false;
-        s.lastStopReason = p.stopReason ?? null;
+        s.lastStopReason = /** @type {TurnEnd} */ (p).stopReason ?? null;
         return true;
-      case "status":
-        s.status = { state: p.state ?? "idle", kind: p.kind, msg: p.msg };
+      case "status": {
+        const n = /** @type {Status} */ (p);
+        s.status = { state: n.state ?? "idle", kind: n.kind, msg: n.msg };
         return true;
+      }
       case "queue":
         if (typeof p.queued === "number") s.queued = p.queued;
         return true;
-      case "update":
-        return this.update(p.update ?? p);
-      case "permission.request":
-        s.pendingPermissions = [...s.pendingPermissions.filter((r) => r.requestId !== p.requestId), p];
+      case "update": {
+        const n = /** @type {Update} */ (p);
+        return this.update(n.update ?? /** @type {SessionUpdate} */ (p));
+      }
+      case "permission.request": {
+        const n = /** @type {PermissionRequest} */ (p);
+        s.pendingPermissions = [...s.pendingPermissions.filter((r) => r.requestId !== n.requestId), n];
         return true;
+      }
       case "permission.answered":
         s.pendingPermissions = s.pendingPermissions.filter((r) => r.requestId !== p.requestId);
         return true;
       case "exit":
         this.ended = true;
-        this.exit = p;
+        this.exit = /** @type {Exit} */ (p);
         s.running = false;
         s.pendingPermissions = [];
         return true;
@@ -237,7 +398,11 @@ export class Model {
     }
   }
 
-  // An ACP session/update.
+  /**
+   * An ACP session/update.
+   * @param {SessionUpdate | undefined} u
+   * @returns {boolean}
+   */
   update(u) {
     const s = this.state;
     const n = s.turn || 0;
@@ -261,8 +426,10 @@ export class Model {
       case "tool_call_update": {
         const { sessionUpdate, toolCallId, ...rest } = u;
         if (!toolCallId) return false;
+        /** @type {ToolCall} */
         const cur = s.toolCalls[toolCallId] ?? { toolCallId };
-        for (const [k, v] of Object.entries(rest)) if (v !== null && v !== undefined) cur[k] = v;
+        // Field by field, as the bridge merges (src/state.ts).
+        for (const [k, v] of Object.entries(rest)) if (v !== null && v !== undefined) /** @type {Record<string, unknown>} */ (cur)[k] = v;
         s.toolCalls[toolCallId] = cur;
         this.placeTool(cur.turn ?? n, toolCallId);
         return true;
@@ -282,8 +449,13 @@ export class Model {
   }
 }
 
-// A line diff in unified style (" ", "-", "+" prefixes), for a read-only
-// editor. Falls back to all-removed-then-all-added on big inputs.
+/**
+ * A line diff in unified style (" ", "-", "+" prefixes), for a read-only
+ * editor. Falls back to all-removed-then-all-added on big inputs.
+ * @param {string | null | undefined} oldText
+ * @param {string | null | undefined} newText
+ * @returns {string}
+ */
 export function diffLines(oldText, newText) {
   const a = String(oldText ?? "").split("\n");
   const b = String(newText ?? "").split("\n");
