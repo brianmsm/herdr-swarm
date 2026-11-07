@@ -1,0 +1,65 @@
+#!/usr/bin/env sh
+# Install herdr-swarm on an hc machine (`hc machine ls`): the bundle, a
+# wrapper that pins that machine's node, and the role templates it does not
+# have yet. Idempotent. Needs hc here with the machine added, and node there
+# on the login PATH. Ends by running `herdr-swarm agents --json` there.
+set -eu
+cd "$(dirname "$0")/.."
+repo="$(pwd)"
+
+machine="${1:-}"
+if [ -z "$machine" ] || [ "$machine" = "-h" ] || [ "$machine" = "--help" ]; then
+  echo "usage: script/install-remote <machine>" >&2
+  exit 2
+fi
+
+script/build
+
+# `hc exec --json` answers with the program's output as base64 and its exit
+# code; a non-zero exit is a result, not an hc error. Print the output
+# decoded and exit with the program's code (124 when it ran out of time).
+exec_there() {
+  hc exec --on "$machine" --json --timeout 120 -- "$@" | node -e '
+    let data = "";
+    process.stdin.on("data", (d) => (data += d)).on("end", () => {
+      const r = JSON.parse(data);
+      process.stdout.write(Buffer.from(r.stdout ?? "", "base64").toString("utf8"));
+      process.stderr.write(Buffer.from(r.stderr ?? "", "base64").toString("utf8"));
+      process.exitCode = r.timed_out ? 124 : (r.code ?? 1);
+    });'
+}
+
+# Where node is there: a login shell, so version-manager shims resolve.
+node_bin="$(exec_there sh -lc 'node -p process.execPath' | tail -n 1 | tr -d '\r')"
+if [ -z "$node_bin" ]; then
+  echo "install-remote: node not found on $machine in a login shell" >&2
+  exit 1
+fi
+echo "node on $machine: $node_bin"
+
+# Paths are relative to that machine's home (hc's cwd there).
+lib=".local/lib/herdr-swarm/herdr-swarm.js"
+bin=".local/bin/herdr-swarm"
+hc file write --on "$machine" "$lib" < "$repo/dist/herdr-swarm.js" > /dev/null
+printf '#!/bin/sh\nexec "%s" "$HOME/%s" "$@"\n' "$node_bin" "$lib" |
+  hc file write --on "$machine" "$bin" > /dev/null
+exec_there chmod 755 "$bin"
+echo "installed $machine:~/$bin -> $node_bin ~/$lib"
+
+# Role templates, only the ones missing there: an existing file is the user's own.
+templates=".config/herdr-core/templates"
+have="$(exec_there sh -c "ls $templates 2>/dev/null || true")"
+for tpl in "$repo"/templates/*.md; do
+  [ -f "$tpl" ] || continue
+  name="$(basename "$tpl")"
+  case "
+$have
+" in *"
+$name
+"*) continue ;; esac
+  hc file write --on "$machine" "$templates/$name" < "$tpl" > /dev/null
+  echo "installed $machine:~/$templates/$name"
+done
+
+# The proof: the login PATH there reaches it.
+exec_there herdr-swarm agents --json
