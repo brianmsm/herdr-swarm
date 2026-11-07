@@ -123,12 +123,9 @@ export function hcRaw(args: string[], opts: HcOptions = {}): Promise<HcRawResult
 
 /** hc's cap on `exec --timeout`. */
 export const EXEC_MAX_SECONDS = 600;
-const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
-
-/** `ExecResult` output is base64; anything that is not comes back as it is. */
+/** `ExecResult` stdout and stderr are base64 (verified on hc 0.1.18, `--json` too). */
 export function decodeExecOutput(value: unknown): string {
   if (typeof value !== "string") return "";
-  if (value.length % 4 !== 0 || !BASE64_RE.test(value)) return value;
   return Buffer.from(value, "base64").toString("utf8");
 }
 
