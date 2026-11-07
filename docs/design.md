@@ -87,6 +87,87 @@ Use `parent` when the agent works in a potentially destructive area.
 3. **Bridge out**: `herdr-swarm a2a` server and client; remote machines
    (bridges run there under `hc run --on`; the daemon proxies their ports).
 
+## Phase 2: interlink
+
+### Swarm tools (`herdr-swarm mcp`)
+
+A stdio MCP server, started by the agent itself. The bridge injects it into
+every session through `session/new.mcpServers` as
+`{name: "herdr-swarm", command: <node>, args: [<bundle>, "mcp"], env}`.
+Both adapters pass stdio servers through; Codex gives the child only an
+allow-list of variables, so `env` carries everything the server needs:
+`HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, `HC_SCOPE`, `PATH` (with node's
+directory), `HOME`, `HERDR_SWARM_CONFIG` and `XDG_CONFIG_HOME` when set.
+The server identifies its own terminal from `HC_TERMINAL_ID`; children it
+starts with `hc run` get that terminal as `parent` automatically. Tools
+appear to Claude and Codex as `mcp__herdr-swarm__<tool>`.
+
+| Tool                | Input                                                                                | Result                                                                                        |
+| ------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `show?`, `notify?`, `outlive?` | `{terminal, agent, name, parent, cwd, permissions}`                                 |
+| `prompt`            | `terminal`, `text`                                                                   | `{turn}` (bridge) or hc's `{started, status, turn}`                                            |
+| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600)                         | per terminal: `{settled, status, stopReason, reply, pendingPermissions, exit}`                 |
+| `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                        | transcript text of the last turns (bridge) or the screen (`hc read`)                           |
+| `cancel`            | `terminal`                                                                           | `null`                                                                                        |
+| `kill`              | `terminal`, `graceful?` (default true)                                               | `null`                                                                                        |
+| `list`              | `all?`                                                                               | the swarm: `{terminal, agent, name, parent, status, permissions, cwd, state}` per terminal     |
+| `answer_permission` | `terminal`, `requestId`, `optionId`                                                  | `null`                                                                                        |
+
+A target is a bridge when its terminal carries `herdr.swarm=acp`: the tool
+talks to its socket. Any other terminal is driven through hc (`hc send`,
+`hc wait`, `hc read`, `hc interrupt`, `hc kill`), so a template that
+starts a plain TUI agent works too.
+
+`wait` settles when the target has no turn running and none queued after
+at least one turn, when a permission request is pending (parent mode),
+when the agent exits, or at the timeout (`settled: false`; call again).
+With several terminals it returns when the first settles. `reply` is the
+agent text of the last turn, capped; `read` gives more.
+
+`spawn` with `agent` runs `hc run --bg --json --no-notify ... --
+herdr-swarm run <agent> ...` and returns once the bridge has published
+its port label. With `template` it runs `hc run --bg --json --no-notify
+<template> <task>`; hc sends the template body plus the task as the first
+message once the program reports status. `--no-notify` is the default
+because hc otherwise types exit notes into the parent PTY, which the
+bridge would run as prompts; `notify: true` turns that on. Children end
+with their parent unless `outlive: true`.
+
+Children are hidden sub-agents by default: `parent` is set, no Herdr
+labels, so the Herdr sidebar lists them under the parent's tab without a
+pane. `show: true` adds the parent's `herdr.space` label and Herdr opens a
+tab for the child's PTY. The `swarm` mod and `tab.new {mod: "acp",
+props: {terminal}}` open the rich pane for any child.
+
+The server's `instructions` tell the agent its own terminal, the
+workflow (spawn, wait, read, answer_permission), the installed agents and
+the templates.
+
+### Roles as hc templates
+
+A role is a herdr-core template, `~/.config/herdr-core/templates/<name>.md`:
+frontmatter `name`, `description`, `command`; the body is the role prompt.
+`hc run <name> "<task>"` starts the command and types the body plus the
+task as the first message. The repo ships examples in `templates/` with
+`command: herdr-swarm run claude-acp`; `script/install` copies the ones
+that are not yet present. Because hc pastes the first message as one
+block, the bridge enables bracketed paste and treats a paste as one
+prompt.
+
+### Swarm board (`mods/swarm`)
+
+A sidebar mod built on Herdr's live `terminals()`: the swarm as rows,
+indented by `parent`, with status, agent, name and the last status
+message. Row actions: open (an `acp` tab attached to the terminal),
+prompt, cancel, kill. The header opens the spawn dialog.
+
+### Not in phase 2
+
+hc-backed ACP `terminal/*` handlers. Neither `claude-agent-acp` nor
+`codex-acp` calls `terminal/*` or `fs/*`; both run commands themselves and
+report them only inside tool calls. The process-backed handlers stay for
+agents that do use them.
+
 ## Decisions
 
 - TypeScript, Node >= 22, pnpm, ESM, one bundled `dist/herdr-swarm.js`.
@@ -94,3 +175,7 @@ Use `parent` when the agent works in a potentially destructive area.
   installed to `~/.config/herdr-app/mods/acp`.
 - MIT license.
 - Agent registry: built-in table plus `~/.config/herdr-swarm/agents.json`.
+- Phase 2 MCP server: `@modelcontextprotocol/server` 2.x (the stable v2
+  line; v1 `@modelcontextprotocol/sdk` is maintenance only), zod 4.
+- `spawn` names children by hc `--name` when given; the registry name or
+  template name is the `app`.
