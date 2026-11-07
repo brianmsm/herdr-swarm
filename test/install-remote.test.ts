@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -10,10 +10,64 @@ import { makeSandbox, type Sandbox } from "./helpers.ts";
 const execFileAsync = promisify(execFile);
 const ROOT = path.resolve(import.meta.dirname, "..");
 const SCRIPT = path.join(ROOT, "script", "install-remote");
+const BIG = { maxBuffer: 16 * 1024 * 1024 };
 
 let sb: Sandbox;
 let fake: FakeHc;
 let env: NodeJS.ProcessEnv;
+
+/** One scripted answer of `hc exec`: the first `match` on the program line wins. */
+interface Answer {
+  match: RegExp;
+  code: number;
+  stdout?: string;
+}
+
+/**
+ * An `hc` whose `exec` answers the node probes by table (the real login
+ * shells of this host must not decide the test) and hands every other call,
+ * and any exec it has no answer for, to the fake. Returns the PATH to use.
+ */
+function scriptedHc(answers: Answer[]): string {
+  const dir = mkdtempSync(path.join(sb.dir, "scripted-hc-"));
+  const table = path.join(dir, "answers.json");
+  writeFileSync(
+    table,
+    JSON.stringify(
+      answers.map((a) => ({ match: a.match.source, code: a.code, stdout: a.stdout ?? "" })),
+    ),
+  );
+  const stub = path.join(dir, "stub.mjs");
+  writeFileSync(
+    stub,
+    [
+      'import { readFileSync } from "node:fs";',
+      'import { spawnSync } from "node:child_process";',
+      "const args = process.argv.slice(2);",
+      `const real = ${JSON.stringify(path.join(fake.binDir, "hc"))};`,
+      `const answers = JSON.parse(readFileSync(${JSON.stringify(table)}, "utf8"));`,
+      "const dash = args.indexOf('--');",
+      "if (args[0] === 'exec' && dash >= 0) {",
+      "  const line = args.slice(dash + 1).join(' ');",
+      "  const hit = answers.find((a) => new RegExp(a.match).test(line));",
+      "  if (hit) {",
+      "    const out = Buffer.from(hit.stdout, 'utf8').toString('base64');",
+      "    process.stdout.write(JSON.stringify({ code: hit.code, ms: 1, signal: null, stderr: '', stdout: out, timed_out: false, truncated: false }) + '\\n');",
+      "    process.exit(0);",
+      "  }",
+      "}",
+      "const res = spawnSync(real, args, { stdio: 'inherit' });",
+      "process.exit(res.status ?? 1);",
+    ].join("\n"),
+  );
+  writeFileSync(path.join(dir, "hc"), `#!/bin/sh\nexec "${process.execPath}" "${stub}" "$@"\n`, {
+    mode: 0o755,
+  });
+  return `${dir}${path.delimiter}${env.PATH ?? ""}`;
+}
+
+/** The shells all without node, as on a stock Mac with nothing configured. */
+const NO_SHELL_NODE: Answer[] = [{ match: /^(sh -lc|zsh -lic|bash -lic) node -p/, code: 127 }];
 
 beforeAll(async () => {
   sb = makeSandbox();
@@ -41,12 +95,9 @@ describe("script/install-remote", () => {
       "---\nname: reviewer\ncommand: mine\n---\nmine\n",
     );
 
-    const { stdout } = await execFileAsync(SCRIPT, ["lab"], {
-      env,
-      cwd: ROOT,
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    expect(stdout).toContain(`node on lab: ${process.execPath}`);
+    const { stdout } = await execFileAsync(SCRIPT, ["lab"], { env, cwd: ROOT, ...BIG });
+    // This host's login sh finds node; the route is named.
+    expect(stdout).toMatch(/^node on lab: \S+ \((sh -lc|zsh -lic|bash -lic)\)$/m);
     expect(stdout).toContain("installed lab:~/.local/bin/herdr-swarm");
     expect(stdout).toContain("installed lab:~/.config/herdr-core/templates/implementer.md");
     expect(stdout).toContain("installed lab:~/.config/herdr-core/templates/researcher.md");
@@ -59,8 +110,9 @@ describe("script/install-remote", () => {
     expect(statSync(bundle).size).toBeGreaterThan(100_000);
     const wrapper = path.join(lab.home, ".local", "bin", "herdr-swarm");
     expect(statSync(wrapper).mode & 0o777).toBe(0o755);
+    const nodeBin = /^node on lab: (\S+) /m.exec(stdout)![1]!;
     expect(readFileSync(wrapper, "utf8")).toBe(
-      `#!/bin/sh\nexec "${process.execPath}" "$HOME/.local/lib/herdr-swarm/herdr-swarm.js" "$@"\n`,
+      `#!/bin/sh\nexec "${nodeBin}" "$HOME/.local/lib/herdr-swarm/herdr-swarm.js" "$@"\n`,
     );
     expect(readFileSync(path.join(templates, "reviewer.md"), "utf8")).toContain("command: mine");
     expect(existsSync(path.join(templates, "implementer.md"))).toBe(true);
@@ -83,13 +135,76 @@ describe("script/install-remote", () => {
     expect(execArgv.at(-1)).toEqual(["herdr-swarm", "agents", "--json"]);
 
     // Running it again changes nothing and still ends with the listing.
-    const again = await execFileAsync(SCRIPT, ["lab"], {
-      env,
-      cwd: ROOT,
-      maxBuffer: 16 * 1024 * 1024,
-    });
+    const again = await execFileAsync(SCRIPT, ["lab"], { env, cwd: ROOT, ...BIG });
     expect(again.stdout).not.toContain("templates/");
     expect(again.stdout).toContain('"name"');
     await expect(execFileAsync(SCRIPT, [], { env, cwd: ROOT })).rejects.toMatchObject({ code: 2 });
   }, 60_000);
+
+  it("finds node through zsh when a login sh has none", async () => {
+    // A login sh (bash in POSIX mode) reads no ~/.zshrc: node only shows up in zsh.
+    const PATH = scriptedHc([
+      { match: /^sh -lc node -p/, code: 127 },
+      { match: /^zsh -lic node -p/, code: 0, stdout: "/opt/node/bin/node\n" },
+      { match: /^test -x \/opt\/node\/bin\/node$/, code: 0 },
+    ]);
+    const { stdout } = await execFileAsync(SCRIPT, ["lab"], {
+      env: { ...env, PATH },
+      cwd: ROOT,
+      ...BIG,
+    });
+    expect(stdout).toContain("node on lab: /opt/node/bin/node (zsh -lic)");
+    expect(
+      readFileSync(path.join(fake.machine("lab").home, ".local", "bin", "herdr-swarm"), "utf8"),
+    ).toBe(
+      '#!/bin/sh\nexec "/opt/node/bin/node" "$HOME/.local/lib/herdr-swarm/herdr-swarm.js" "$@"\n',
+    );
+  }, 60_000);
+
+  it("falls back to the usual places, then nodenv, and says when there is none", async () => {
+    const fixed = scriptedHc([
+      ...NO_SHELL_NODE,
+      { match: /^test -x \/opt\/homebrew\/bin\/node$/, code: 1 },
+      { match: /^test -x \/usr\/local\/bin\/node$/, code: 0 },
+    ]);
+    const viaFixed = await execFileAsync(SCRIPT, ["lab"], {
+      env: { ...env, PATH: fixed },
+      cwd: ROOT,
+      ...BIG,
+    });
+    expect(viaFixed.stdout).toContain("node on lab: /usr/local/bin/node (fixed path)");
+
+    const nodenv = scriptedHc([
+      ...NO_SHELL_NODE,
+      { match: /^test -x \/(opt\/homebrew|usr\/local)\/bin\/node$/, code: 1 },
+      {
+        match: /nodenv" which node$/,
+        code: 0,
+        stdout: "/home/u/.nodenv/versions/24.7.0/bin/node\n",
+      },
+      { match: /^test -x \/home\/u\/\.nodenv\/versions\/24\.7\.0\/bin\/node$/, code: 0 },
+    ]);
+    const viaNodenv = await execFileAsync(SCRIPT, ["lab"], {
+      env: { ...env, PATH: nodenv },
+      cwd: ROOT,
+      ...BIG,
+    });
+    expect(viaNodenv.stdout).toContain(
+      "node on lab: /home/u/.nodenv/versions/24.7.0/bin/node (nodenv)",
+    );
+
+    const none = scriptedHc([
+      ...NO_SHELL_NODE,
+      { match: /^test -x /, code: 1 },
+      { match: /nodenv" which node$/, code: 1 },
+    ]);
+    await expect(
+      execFileAsync(SCRIPT, ["lab"], { env: { ...env, PATH: none }, cwd: ROOT, ...BIG }),
+    ).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining(
+        "node not found on lab (login sh, zsh, bash; /opt/homebrew/bin; /usr/local/bin; nodenv)",
+      ),
+    });
+  }, 90_000);
 });

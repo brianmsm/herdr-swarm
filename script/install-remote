@@ -29,13 +29,45 @@ exec_there() {
     });'
 }
 
-# Where node is there: a login shell, so version-manager shims resolve.
-node_bin="$(exec_there sh -lc 'node -p process.execPath' | tail -n 1 | tr -d '\r')"
+# Where node is there. hc exec runs with no shell, and a login `sh` on macOS
+# (bash in POSIX mode) reads neither ~/.zprofile nor ~/.zshrc: try the login
+# shells in turn, then the usual places, then nodenv; the first executable wins.
+probe='node -p process.execPath'
+node_bin=""
+node_via=""
+for shell in "sh -lc" "zsh -lic" "bash -lic"; do
+  # shellcheck disable=SC2086
+  candidate="$(exec_there $shell "$probe" 2>/dev/null | tail -n 1 | tr -d '\r')" || candidate=""
+  case "$candidate" in /*) ;; *) continue ;; esac
+  if exec_there test -x "$candidate" >/dev/null 2>&1; then
+    node_bin="$candidate"
+    node_via="$shell"
+    break
+  fi
+done
 if [ -z "$node_bin" ]; then
-  echo "install-remote: node not found on $machine in a login shell" >&2
+  for candidate in /opt/homebrew/bin/node /usr/local/bin/node; do
+    if exec_there test -x "$candidate" >/dev/null 2>&1; then
+      node_bin="$candidate"
+      node_via="fixed path"
+      break
+    fi
+  done
+fi
+if [ -z "$node_bin" ]; then
+  candidate="$(exec_there sh -c 'test -x "$HOME/.nodenv/bin/nodenv" && "$HOME/.nodenv/bin/nodenv" which node' 2>/dev/null | tail -n 1 | tr -d '\r')" || candidate=""
+  case "$candidate" in
+    /*) if exec_there test -x "$candidate" >/dev/null 2>&1; then
+          node_bin="$candidate"
+          node_via="nodenv"
+        fi ;;
+  esac
+fi
+if [ -z "$node_bin" ]; then
+  echo "install-remote: node not found on $machine (login sh, zsh, bash; /opt/homebrew/bin; /usr/local/bin; nodenv)" >&2
   exit 1
 fi
-echo "node on $machine: $node_bin"
+echo "node on $machine: $node_bin ($node_via)"
 
 # Paths are relative to that machine's home (hc's cwd there).
 lib=".local/lib/herdr-swarm/herdr-swarm.js"
