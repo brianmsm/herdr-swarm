@@ -655,9 +655,15 @@ class Daemon implements AgentExecutor {
     status(TaskState.TASK_STATE_WORKING);
 
     let child = this.children.get(contextId);
-    if (child && (await this.gone(child.terminal))) {
-      this.children.delete(contextId);
-      child = undefined;
+    if (child) {
+      // Busy before anything awaits: the reaper must not take the child between
+      // the lookup below and the prompt landing.
+      child.busy = true;
+      child.lastActive = Date.now();
+      if (await this.gone(child.terminal)) {
+        this.children.delete(contextId);
+        child = undefined;
+      }
     }
     try {
       if (child) {
@@ -666,10 +672,10 @@ class Daemon implements AgentExecutor {
         child = await this.spawn(contextId, entry.role, text);
       }
     } catch (err) {
+      if (child) child.busy = false;
       status(TaskState.TASK_STATE_FAILED, `could not start the child: ${errorMessage(err)}`);
       return;
     }
-    child.busy = true;
     entry.terminal = child.terminal;
     try {
       if (entry.cancelled) {
@@ -713,7 +719,8 @@ class Daemon implements AgentExecutor {
       terminal: spawned.terminal,
       role,
       agent: spawned.agent,
-      busy: false,
+      // Born busy: its first turn is already queued.
+      busy: true,
       lastActive: Date.now(),
     };
     this.children.set(contextId, child);
@@ -780,7 +787,9 @@ class Daemon implements AgentExecutor {
     if (this.closing) return;
     const now = Date.now();
     for (const [contextId, child] of this.children) {
-      if (child.busy || now - child.lastActive < this.idleTimeoutMs) continue;
+      // A pending chain is a task about to use the child.
+      if (child.busy || this.chains.has(contextId)) continue;
+      if (now - child.lastActive < this.idleTimeoutMs) continue;
       this.children.delete(contextId);
       void kill(child.terminal).catch(() => undefined);
     }

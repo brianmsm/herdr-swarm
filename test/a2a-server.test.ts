@@ -598,3 +598,36 @@ describe("closing the daemon", () => {
     expect(gets.length).toBeLessThan(6);
   }, 20_000);
 });
+
+describe("the idle reaper", () => {
+  it("spares a child whose next message is already on its way", async () => {
+    // Idle timeout just above the prompt latency: the child is eligible for the
+    // reaper while the daemon is still looking it up and prompting it.
+    const own = await startA2aServer({
+      port: 0,
+      name: "reaper swarm",
+      agent: "fake",
+      idleTimeoutSeconds: 0.1,
+      taskTimeoutSeconds: 30,
+      tokenFile: path.join(sb.dir, "a2a.token"),
+    });
+    try {
+      const c = await new ClientFactory().createFromUrl(own.url);
+      const first = (await c.sendMessage(request("ping"), auth)) as Task;
+      expect(first.status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
+      const terminal = own.status().children[0]!.terminal;
+      for (let i = 0; i < 5; i++) {
+        await sleep(60);
+        const next = (await c.sendMessage(
+          request(`again ${i}`, { contextId: first.contextId }),
+          auth,
+        )) as Task;
+        expect(text(next.status?.message)).toBe("");
+        expect(next.status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
+        expect(own.status().children.map((child) => child.terminal)).toEqual([terminal]);
+      }
+    } finally {
+      await own.close();
+    }
+  }, 20_000);
+});
