@@ -64,6 +64,7 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const INVALID_PARAMS = -32602;
 const REAP_TICK_MAX_MS = 30_000;
 const REAP_TICK_MIN_MS = 50;
+const ROLE_REFRESH_MIN_MS = 5000;
 const OSC_APP = "a2a";
 const TOKEN_DESCRIPTION = "The daemon token (a2a.token)";
 
@@ -441,6 +442,8 @@ class Daemon implements AgentExecutor {
   private readonly started = Date.now();
   private readonly reaper: NodeJS.Timeout;
   private closing = false;
+  private refreshing: Promise<void> | null = null;
+  private lastMiss = 0;
 
   readonly name: string;
   readonly agent: string;
@@ -496,11 +499,23 @@ class Daemon implements AgentExecutor {
     }
   }
 
-  /** The role entry for a path, refreshing the templates once for an unknown role. */
+  /**
+   * The role entry for a path. An unknown role refreshes the templates, at most
+   * once per ROLE_REFRESH_MIN_MS and one refresh in flight: a burst of misses
+   * costs one `hc templates`.
+   */
   async roleEntry(role: string | null): Promise<RoleEntry | null> {
     const found = this.roles.get(role);
     if (found || role === null) return found ?? null;
-    await this.refreshRoles().catch(() => undefined);
+    if (!this.refreshing && Date.now() - this.lastMiss >= ROLE_REFRESH_MIN_MS) {
+      this.lastMiss = Date.now();
+      this.refreshing = this.refreshRoles()
+        .catch(() => undefined)
+        .finally(() => {
+          this.refreshing = null;
+        });
+    }
+    if (this.refreshing) await this.refreshing;
     return this.roles.get(role) ?? null;
   }
 
@@ -825,9 +840,10 @@ class Daemon implements AgentExecutor {
     }
     if (req.method === "POST") {
       if (segments.length > 1) return notFound(res);
+      // Auth first: an unknown role costs an hc call, and only callers pay for those.
+      if (!this.authorize(req, res)) return;
       const entry = await this.roleEntry(segments[0] ?? null);
       if (!entry) return notFound(res);
-      if (!this.authorize(req, res)) return;
       return this.serveRpc(req, res, entry);
     }
     notFound(res);

@@ -235,7 +235,16 @@ describe("herdr-swarm a2a serve", () => {
       tasks: [],
       children: [],
     });
-    expect((await fetch(`${server.url}/nope`, { method: "POST" })).status).toBe(404);
+    // An unknown role is a 404 only for callers that carry the token.
+    expect((await fetch(`${server.url}/nope`, { method: "POST" })).status).toBe(401);
+    expect(
+      (
+        await fetch(`${server.url}/nope`, {
+          method: "POST",
+          headers: { "X-API-Key": server.token },
+        })
+      ).status,
+    ).toBe(404);
   });
 
   it("rejects a request without A2A-Version and a message with non-text parts", async () => {
@@ -518,4 +527,37 @@ describe("herdr-swarm a2a serve --legacy", () => {
       await legacy.close();
     }
   }, 20_000);
+});
+
+describe("role lookups", () => {
+  it("authorizes before it looks a role up, and refreshes templates once per burst", async () => {
+    const own = await startA2aServer({
+      port: 0,
+      name: "lookup swarm",
+      agent: "fake",
+      tokenFile: path.join(sb.dir, "a2a.token"),
+    });
+    try {
+      const templateRuns = (): number =>
+        fake.state.commands.filter((c) => c[0] === "templates").length;
+      const before = templateRuns();
+      const denied = await fetch(`${own.url}/nope`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "A2A-Version": "1.0" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "GetTask", params: { id: "x" } }),
+      });
+      expect(denied.status).toBe(401);
+      // Nobody unauthenticated makes the daemon run hc.
+      expect(templateRuns()).toBe(before);
+
+      const card = `${own.url}/zzz/.well-known/agent-card.json`;
+      const [first, second] = await Promise.all([fetch(card), fetch(card)]);
+      expect([first.status, second.status]).toEqual([404, 404]);
+      expect((await fetch(card)).status).toBe(404);
+      // One refresh for the burst: shared while in flight, then throttled.
+      expect(templateRuns()).toBe(before + 1);
+    } finally {
+      await own.close();
+    }
+  });
 });
