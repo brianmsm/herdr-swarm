@@ -68,10 +68,19 @@ function scriptedHc(answers: Answer[]): string {
 
 /** The shells all without node, as on a stock Mac with nothing configured. */
 const NO_SHELL_NODE: Answer[] = [{ match: /^(sh -lc|zsh -lic|bash -lic) node -p/, code: 127 }];
+/** A login sh with node, so the session check is all a run exercises. */
+const SH_NODE: Answer[] = [
+  { match: /^sh -lc node -p/, code: 0, stdout: "/opt/node/bin/node\n" },
+  { match: /^test -x \/opt\/node\/bin\/node$/, code: 0 },
+];
 
 beforeAll(async () => {
   sb = makeSandbox();
-  fake = await startFakeHc(sb.dir, { env: sb.env, machines: { lab: {} } });
+  fake = await startFakeHc(sb.dir, {
+    env: sb.env,
+    // lab: a Mac in the GUI session; bgmac: its core started over ssh; tux: not a Mac.
+    machines: { lab: {}, bgmac: { session: "Background" }, tux: { os: "Linux" } },
+  });
   env = {
     ...sb.env,
     PATH: `${fake.binDir}${path.delimiter}${path.dirname(process.execPath)}${path.delimiter}${sb.env.PATH ?? ""}`,
@@ -95,9 +104,12 @@ describe("script/install-remote", () => {
       "---\nname: reviewer\ncommand: mine\n---\nmine\n",
     );
 
-    const { stdout } = await execFileAsync(SCRIPT, ["lab"], { env, cwd: ROOT, ...BIG });
+    const { stdout, stderr } = await execFileAsync(SCRIPT, ["lab"], { env, cwd: ROOT, ...BIG });
     // This host's login sh finds node; the route is named.
     expect(stdout).toMatch(/^node on lab: \S+ \((sh -lc|zsh -lic|bash -lic)\)$/m);
+    // The core there is in the GUI session: said, and no warning.
+    expect(stdout).toContain("session: Aqua");
+    expect(stderr).not.toContain("install-remote: warning");
     expect(stdout).toContain("installed lab:~/.local/bin/herdr-swarm");
     expect(stdout).toContain("installed lab:~/.config/herdr-core/templates/implementer.md");
     expect(stdout).toContain("installed lab:~/.config/herdr-core/templates/researcher.md");
@@ -133,6 +145,21 @@ describe("script/install-remote", () => {
     const execArgv = calls.filter((c) => c[0] === "exec").map((c) => c.slice(c.indexOf("--") + 1));
     expect(execArgv[0]).toEqual(["sh", "-lc", "node -p process.execPath"]);
     expect(execArgv.at(-1)).toEqual(["herdr-swarm", "agents", "--json"]);
+    // The session check ran in a terminal there (hc exec would show the core's own
+    // session, not the holder's), and that terminal was removed afterwards.
+    expect(fake.state.commands).toContainEqual([
+      "run",
+      "--on",
+      "lab",
+      "--json",
+      "--",
+      "launchctl",
+      "managername",
+    ]);
+    expect(fake.state.commands.some((c) => c[0] === "rm" && /^lab\/t\d+$/.test(c[1] ?? ""))).toBe(
+      true,
+    );
+    expect(lab.terminals.size).toBe(0);
 
     // Running it again changes nothing and still ends with the listing.
     const again = await execFileAsync(SCRIPT, ["lab"], { env, cwd: ROOT, ...BIG });
@@ -140,6 +167,33 @@ describe("script/install-remote", () => {
     expect(again.stdout).toContain('"name"');
     await expect(execFileAsync(SCRIPT, [], { env, cwd: ROOT })).rejects.toMatchObject({ code: 2 });
   }, 60_000);
+
+  it("warns when the core on a Mac is outside the GUI session, and skips the check elsewhere", async () => {
+    const PATH = scriptedHc(SH_NODE);
+    const opts = { env: { ...env, PATH }, cwd: ROOT, ...BIG };
+
+    // A core started over ssh: Background session, locked keychain. Said on stderr;
+    // the install still completes and ends with the listing (exit 0).
+    const background = await execFileAsync(SCRIPT, ["bgmac"], opts);
+    expect(background.stderr).toContain(
+      "install-remote: warning: the hc core on bgmac runs in a Background session, not the GUI (Aqua) session.",
+    );
+    expect(background.stderr).toContain(
+      "Agents that log in through the keychain (claude) fail there",
+    );
+    expect(background.stderr).toContain("old hc hold process");
+    expect(background.stdout).not.toContain("session: Aqua");
+    expect(background.stdout).toContain("installed bgmac:~/.local/bin/herdr-swarm");
+    expect(background.stdout).toContain('"name"');
+    expect(fake.machine("bgmac").terminals.size).toBe(0);
+
+    // Not a Mac: no launchd, nothing to check, one note line.
+    const linux = await execFileAsync(SCRIPT, ["tux"], opts);
+    expect(linux.stdout).toContain("session: not checked (Linux, not Darwin)");
+    expect(linux.stderr).not.toContain("install-remote: warning");
+    expect(linux.stdout).toContain('"name"');
+    expect(fake.state.commands.filter((c) => c[0] === "run" && c.includes("tux"))).toEqual([]);
+  }, 90_000);
 
   it("finds node through zsh when a login sh has none", async () => {
     // A login sh (bash in POSIX mode) reads no ~/.zshrc: node only shows up in zsh.

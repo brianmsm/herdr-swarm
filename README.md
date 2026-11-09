@@ -392,6 +392,16 @@ the process: its bridges are driven through hc (`hc send`, `hc wait`,
 `hc read` on the full address), with the screen for a transcript and no
 way to answer a held permission; `ls` shows `driver: "hc"` for them.
 
+On macOS, the hc core on that machine and its holder (`hc hold`, the
+process that opens its terminals) must run in the GUI launchd session.
+There `launchctl managername` prints `Aqua`. A core started over ssh runs
+in a `Background` session. In that session the login keychain is locked,
+and agents that log in through it (claude) report "Not logged in". The
+script checks the session after the install. It prints `session: Aqua`,
+or a warning. To fix a warning, open a terminal in the GUI session on
+that machine and restart the core from it. End its terminals and the
+old `hc hold` process. Then run the script again.
+
 ## Templates
 
 A role is a herdr-core template, `~/.config/herdr-core/templates/<name>.md`:

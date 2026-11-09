@@ -327,6 +327,13 @@ configured to run against):
   and template runs are allowed by the schema; not yet exercised.
 - hc forwards no ports. A program on a machine that listens on loopback
   there is unreachable from here through hc.
+- On macOS (seen live, hc 0.1.18) the core and its holder (`hc hold`)
+  must run in the GUI launchd session (`launchctl managername` prints
+  `Aqua`). A core started over ssh runs in `Background`, where the login
+  keychain is locked and keychain logins (claude) fail. `hc server
+  restart` keeps the old holder, so the check is a terminal (`hc run
+  --on m -- launchctl managername`), not `hc exec`;
+  `script/install-remote` runs it and warns.
 
 Design: machines inside one swarm are hc's business; A2A is for agents
 outside it. The "daemon proxies their ports" idea is dropped.

@@ -14,7 +14,9 @@
  * machine's namespace as its own. As hc does, a child started across machines
  * gets the calling terminal as its parent (kept there as `local/tX`, shown
  * here as the bare local address); an explicit `--parent` resolves on that
- * machine, `not_found` otherwise.
+ * machine, `not_found` otherwise. Each machine answers `uname -s` and
+ * `launchctl managername` by its options (`os`, `session`): a Mac in the
+ * GUI session unless told otherwise.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import {
@@ -41,6 +43,7 @@ const ENTER_DELAY_MS = 200;
 const STARTED_WAIT_MS = 1000;
 const EXEC_DEFAULT_TIMEOUT_S = 60;
 const EXEC_MAX_TIMEOUT_S = 600;
+const RUN_WAIT_MS = EXEC_MAX_TIMEOUT_S * 1000;
 
 export interface FakeStatus {
   state: string;
@@ -88,6 +91,10 @@ export interface FakeMachineOptions {
    * through hc; `run` still finds it, so a bridge can be started there.
    */
   herdrSwarm?: boolean;
+  /** What `uname -s` prints there (default `Darwin`). */
+  os?: string;
+  /** What `launchctl managername` prints there (default `Aqua`, the GUI session). */
+  session?: string;
 }
 
 export interface FakeMachine {
@@ -179,6 +186,11 @@ function stripOn(args: string[]): string[] {
     out.push(arg);
   }
   return out;
+}
+
+/** `value` as one sh word. */
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 function stripEscapes(text: string): string {
@@ -359,7 +371,7 @@ class Core {
     }
     switch (command) {
       case "run":
-        return this.run(flags, caller, cwd);
+        return this.run(flags, caller, cwd, signal);
       case "exec":
         return this.exec(flags, signal);
       case "get":
@@ -414,9 +426,14 @@ class Core {
 
   // ---- run -----------------------------------------------------------------
 
-  private async run(flags: Flags, caller: string | undefined, callerCwd: string): Promise<string> {
-    if (!flags.bools.has("bg") || !flags.bools.has("json"))
-      throw new FakeError("unsupported", "the fake hc only supports run --bg --json");
+  private async run(
+    flags: Flags,
+    caller: string | undefined,
+    callerCwd: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (!flags.bools.has("json"))
+      throw new FakeError("unsupported", "the fake hc only supports run --json");
     const argv = flags.rest;
     if (argv.length === 0) throw new FakeError("usage", "run needs a program");
     const address = `t${this.nextAddress++}`;
@@ -504,6 +521,11 @@ class Core {
     if (template) {
       const task = argv.slice(1).join(" ");
       t.first_message = await this.firstMessage(t, template, task, caller);
+    }
+    if (!flags.bools.has("bg")) {
+      // As hc without --bg: wait for the exit, then answer with what the program printed.
+      await this.until(t, () => t.state === "finished", RUN_WAIT_MS, signal);
+      return `${JSON.stringify({ ...this.runJson(t), output: t.output })}\n`;
     }
     return `${JSON.stringify(this.runJson(t))}\n`;
   }
@@ -921,12 +943,21 @@ export async function startFakeHc(
   // stand in for the missing one.
   const hcOnlyDir = path.join(binDir, "hc-only");
   mkdirSync(hcOnlyDir, { recursive: true });
-  const envFor = (machineHome: string, name: string, withShim: boolean): NodeJS.ProcessEnv => ({
+  // A machine's own `uname` and `launchctl` (its `sysDir`) come first on both PATHs.
+  const envFor = (
+    machineHome: string,
+    name: string,
+    withShim: boolean,
+    sysDir?: string,
+  ): NodeJS.ProcessEnv => ({
     ...base,
     HOME: machineHome,
-    PATH: withShim
-      ? [binDir, nodeDir, base.PATH ?? ""].filter(Boolean).join(":")
-      : [hcOnlyDir, nodeDir, "/usr/bin", "/bin"].join(":"),
+    PATH: [
+      sysDir ?? "",
+      ...(withShim ? [binDir, nodeDir, base.PATH ?? ""] : [hcOnlyDir, nodeDir, "/usr/bin", "/bin"]),
+    ]
+      .filter(Boolean)
+      .join(":"),
     ...(name ? { FAKE_HC_MACHINE: name } : {}),
   });
   const shim = (file: string, body: string): void => {
@@ -956,13 +987,34 @@ export async function startFakeHc(
     const machineHome = path.join(sandboxDir, "machines", name);
     mkdirSync(machineHome, { recursive: true });
     const withShim = machine.herdrSwarm !== false;
+    // The machine's kernel name and launchd session, as programs there see them.
+    const sysDir = path.join(binDir, "machines", name);
+    mkdirSync(sysDir, { recursive: true });
+    const kernel = shellQuote(machine.os ?? "Darwin");
+    const session = shellQuote(machine.session ?? "Aqua");
+    shim(
+      `machines/${name}/uname`,
+      [
+        `case "\${1:-}" in ""|-s) echo ${kernel}; exit 0 ;; esac`,
+        'for real in /usr/bin/uname /bin/uname; do [ -x "$real" ] && exec "$real" "$@"; done',
+        "exit 127",
+      ].join("\n"),
+    );
+    shim(
+      `machines/${name}/launchctl`,
+      [
+        `[ "\${1:-}" = managername ] && { echo ${session}; exit 0; }`,
+        'echo "fake launchctl: $*" >&2',
+        "exit 1",
+      ].join("\n"),
+    );
     cores.set(
       name,
       new Core(
         name,
         machineHome,
-        envFor(machineHome, name, true),
-        envFor(machineHome, name, withShim),
+        envFor(machineHome, name, true, sysDir),
+        envFor(machineHome, name, withShim, sysDir),
         socketPath,
         cores,
       ),

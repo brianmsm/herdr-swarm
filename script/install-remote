@@ -29,6 +29,17 @@ exec_there() {
     });'
 }
 
+# One key of the JSON on stdin, as text; "" when it is absent or not JSON.
+json_field() {
+  node -e '
+    let data = "";
+    process.stdin.on("data", (d) => (data += d)).on("end", () => {
+      let r = {};
+      try { r = JSON.parse(data); } catch { /* not JSON */ }
+      process.stdout.write(String(r[process.argv[1]] ?? ""));
+    });' "$1"
+}
+
 # Where node is there. hc exec runs with no shell, and a login `sh` on macOS
 # (bash in POSIX mode) reads neither ~/.zprofile nor ~/.zshrc: try the login
 # shells in turn, then the usual places, then nodenv; the first executable wins.
@@ -92,6 +103,33 @@ $name
   hc file write --on "$machine" "$templates/$name" < "$tpl" > /dev/null
   echo "installed $machine:~/$templates/$name"
 done
+
+# On macOS the core and its holder (`hc hold`, which opens its terminals) must
+# run in the GUI launchd session: a core started over ssh runs in a Background
+# session, where the login keychain is locked, so agents that log in through
+# it (claude) fail there. A terminal shows the holder's session; `hc exec`
+# runs in the core and does not. A failed check never stops the install.
+remote_os="$(exec_there uname -s 2>/dev/null | tr -d '\r')" || remote_os=""
+if [ "$remote_os" != "Darwin" ]; then
+  echo "session: not checked (${remote_os:-unknown OS}, not Darwin)"
+else
+  run_json="$(hc run --on "$machine" --json -- launchctl managername 2>/dev/null)" || run_json=""
+  address="$(printf '%s' "$run_json" | json_field address)"
+  session="$(printf '%s' "$run_json" | json_field output | tr -d '\r' | grep -v '^[[:space:]]*$' | tail -n 1)"
+  [ -z "$address" ] || hc rm "$address" > /dev/null 2>&1 || true
+  if [ "$session" = "Aqua" ]; then
+    echo "session: Aqua"
+  elif [ -z "$session" ]; then
+    echo "install-remote: warning: could not read the launchd session on $machine; run there: launchctl managername" >&2
+  else
+    cat >&2 <<EOF
+install-remote: warning: the hc core on $machine runs in a $session session, not the GUI (Aqua) session.
+  Agents that log in through the keychain (claude) fail there: the login keychain is locked.
+  Fix: open a terminal in the GUI session on $machine. Restart the core from it. End its
+  terminals and the old hc hold process. Then run this script again to repeat the check.
+EOF
+  fi
+fi
 
 # The proof: the login PATH there reaches it.
 exec_there herdr-swarm agents --json
