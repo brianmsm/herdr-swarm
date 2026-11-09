@@ -143,7 +143,9 @@ describe("script/install-remote", () => {
       ]),
     );
     const execArgv = calls.filter((c) => c[0] === "exec").map((c) => c.slice(c.indexOf("--") + 1));
-    expect(execArgv[0]).toEqual(["sh", "-lc", "node -p process.execPath"]);
+    // The reachability probe comes first, then the node probes, then the listing.
+    expect(execArgv[0]).toEqual(["uname", "-s"]);
+    expect(execArgv[1]).toEqual(["sh", "-lc", "node -p process.execPath"]);
     expect(execArgv.at(-1)).toEqual(["herdr-swarm", "agents", "--json"]);
     // The session check ran in a terminal there (hc exec would show the core's own
     // session, not the holder's), and that terminal was removed afterwards.
@@ -194,6 +196,24 @@ describe("script/install-remote", () => {
     expect(linux.stdout).toContain('"name"');
     expect(fake.state.commands.filter((c) => c[0] === "run" && c.includes("tux"))).toEqual([]);
   }, 90_000);
+
+  it("stops before any discovery when hc cannot reach the machine", async () => {
+    // hc refuses `--on` a machine it does not have (or cannot reach) with one JSON
+    // error on stderr: said in hc's words and ours, exit 1, nothing probed or written.
+    const before = fake.state.commands.length;
+    await expect(execFileAsync(SCRIPT, ["nope"], { env, cwd: ROOT, ...BIG })).rejects.toMatchObject(
+      {
+        code: 1,
+        stderr: expect.stringMatching(
+          /^hc: unknown machine "nope" \(machines: lab, bgmac, tux\)\ninstall-remote: cannot reach nope; hc machine ls shows when it comes back$/m,
+        ),
+        stdout: expect.not.stringContaining("node not found"),
+      },
+    );
+    expect(fake.state.commands.slice(before)).toEqual([
+      ["exec", "--on", "nope", "--json", "--timeout", "120", "--", "uname", "-s"],
+    ]);
+  }, 60_000);
 
   it("finds node through zsh when a login sh has none", async () => {
     // A login sh (bash in POSIX mode) reads no ~/.zshrc: node only shows up in zsh.

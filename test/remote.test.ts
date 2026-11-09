@@ -131,7 +131,7 @@ describe("addresses and hc helpers", () => {
     const slow = await hcExec("lab", ["sleep", "5"], { timeoutSeconds: 1 });
     expect(slow.timedOut).toBe(true);
     expect(slow.code).toBeNull();
-    await expect(hcExec("nope", ["true"])).rejects.toThrow(/no machine nope/);
+    await expect(hcExec("nope", ["true"])).rejects.toThrow(/unknown machine .*nope/);
     expect(await probeSwarm("lab")).toBe(true);
     expect(await probeSwarm("bare")).toBe(false);
     expect(lacksSwarm("bare")).toBe(true);
@@ -442,8 +442,10 @@ describe("a machine without herdr-swarm", () => {
   }, 30_000);
 
   it("gives one clear error when a machine or terminal is not there", async () => {
-    await expect(prompt("nope/t1", "hi")).rejects.toThrow(/no machine nope/);
+    await expect(prompt("nope/t1", "hi")).rejects.toThrow(/unknown machine .*nope/);
     await expect(wait(["lab/t99"], 1)).rejects.toThrow(/no terminal t99/);
-    await expect(spawnChild({ agent: "fake", on: "nope" })).rejects.toThrow(/no machine nope/);
+    await expect(spawnChild({ agent: "fake", on: "nope" })).rejects.toThrow(
+      /unknown machine .*nope/,
+    );
   });
 });

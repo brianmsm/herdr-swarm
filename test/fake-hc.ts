@@ -133,6 +133,23 @@ class FakeError extends Error {
   }
 }
 
+/** hc's answer to a refused command: one JSON `error` line on stderr, and its exit code. */
+function refused(e: FakeError): CliResult {
+  const error = { kind: e.kind, message: e.message, hint: e.hint };
+  return { stdout: "", stderr: `${JSON.stringify({ error })}\n`, code: e.code };
+}
+
+/** hc's refusal of `--on` a machine it does not have (as hc 0.1.18: exit 4). */
+function unknownMachine(name: string, cores: Map<string, Core>): FakeError {
+  const known = [...cores.keys()].filter((n) => n !== "");
+  return new FakeError(
+    "machine_unknown",
+    `unknown machine "${name}"`,
+    `machines: ${known.join(", ") || "none"}`,
+    4,
+  );
+}
+
 interface Flags {
   values: Record<string, string>;
   labels: string[];
@@ -308,16 +325,13 @@ class Core {
         ? { stdout: out, stderr: "", code: 0 }
         : { stdout: out.stdout, stderr: "", code: out.code };
     } catch (err) {
-      const e = err instanceof FakeError ? err : new FakeError("internal", String(err));
-      const error = { kind: e.kind, message: e.message, hint: e.hint };
-      return { stdout: "", stderr: `${JSON.stringify({ error })}\n`, code: e.code };
+      return refused(err instanceof FakeError ? err : new FakeError("internal", String(err)));
     }
   }
 
   private machine(name: string): Core {
     const core = this.cores.get(name);
-    if (!core || name === "")
-      throw new FakeError("not_found", `no machine ${name}`, "hc machine ls");
+    if (!core || name === "") throw unknownMachine(name, this.cores);
     return core;
   }
 
@@ -1040,11 +1054,7 @@ export async function startFakeHc(
       const core = cores.get(req.machine ?? "");
       const pending = core
         ? core.dispatch(req.args, req.caller, req.cwd, gone.signal, req.stdin)
-        : Promise.resolve({
-            stdout: "",
-            stderr: `${JSON.stringify({ error: { kind: "not_found", message: `no machine ${req.machine}`, hint: "" } })}\n`,
-            code: 1,
-          });
+        : Promise.resolve(refused(unknownMachine(req.machine ?? "", cores)));
       void pending.then((res) => {
         socket.end(`${JSON.stringify(res)}\n`);
       });

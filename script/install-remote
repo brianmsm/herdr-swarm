@@ -16,13 +16,27 @@ fi
 script/build
 
 # `hc exec --json` answers with the program's output as base64 and its exit
-# code; a non-zero exit is a result, not an hc error. Print the output
-# decoded and exit with the program's code (124 when it ran out of time).
+# code; a non-zero exit is a result, not an hc error. hc's own refusals (a
+# machine it does not have or cannot reach, a program not found there) are
+# one JSON `error` line on its stderr. Print the program's output decoded
+# and exit with its code: 124 when it ran out of time, 125 for an hc error,
+# with `hc: <message> (<hint>)` on stderr.
 exec_there() {
-  hc exec --on "$machine" --json --timeout 120 -- "$@" | node -e '
+  hc exec --on "$machine" --json --timeout 120 -- "$@" 2>&1 | node -e '
     let data = "";
     process.stdin.on("data", (d) => (data += d)).on("end", () => {
-      const r = JSON.parse(data);
+      let r;
+      try {
+        r = JSON.parse(data);
+      } catch {
+        r = { error: { message: data.trim() || "no answer" } };
+      }
+      if (r.error) {
+        const hint = r.error.hint ? ` (${r.error.hint})` : "";
+        process.stderr.write(`hc: ${r.error.message}${hint}\n`);
+        process.exitCode = 125;
+        return;
+      }
       process.stdout.write(Buffer.from(r.stdout ?? "", "base64").toString("utf8"));
       process.stderr.write(Buffer.from(r.stderr ?? "", "base64").toString("utf8"));
       process.exitCode = r.timed_out ? 124 : (r.code ?? 1);
@@ -39,6 +53,20 @@ json_field() {
       process.stdout.write(String(r[process.argv[1]] ?? ""));
     });' "$1"
 }
+
+# Reach the machine first: an hc refusal ends the install here, in hc's words
+# (the probes below hide their stderr). The kernel name serves the session
+# check at the end.
+status=0
+remote_os="$(exec_there uname -s)" || status=$?
+if [ "$status" -eq 125 ]; then
+  echo "install-remote: cannot reach $machine; hc machine ls shows when it comes back" >&2
+  exit 1
+elif [ "$status" -ne 0 ]; then
+  echo "install-remote: uname -s failed on $machine (exit $status)" >&2
+  exit 1
+fi
+remote_os="$(printf '%s' "$remote_os" | tr -d '\r')"
 
 # Where node is there. hc exec runs with no shell, and a login `sh` on macOS
 # (bash in POSIX mode) reads neither ~/.zprofile nor ~/.zshrc: try the login
@@ -109,7 +137,6 @@ done
 # session, where the login keychain is locked, so agents that log in through
 # it (claude) fail there. A terminal shows the holder's session; `hc exec`
 # runs in the core and does not. A failed check never stops the install.
-remote_os="$(exec_there uname -s 2>/dev/null | tr -d '\r')" || remote_os=""
 if [ "$remote_os" != "Darwin" ]; then
   echo "session: not checked (${remote_os:-unknown OS}, not Darwin)"
 else
