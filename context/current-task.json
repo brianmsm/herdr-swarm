@@ -7,14 +7,14 @@
   "branch": "feat/shepherd-01XGKqQz",
   "previous_task": {
     "id": "design-docs",
-    "commit": "docs: specify the shepherd phase and its bridge protocol",
+    "commit": "d10390d",
     "summary": "docs/design.md gained 'Phase 4: shepherd' (facts, membership, event source, events, batching, status rule, human channels, Stop and Kill, adoption, tools and templates, TUI members, nested shepherds, console, not built) and the unconfirmed defaults under Decisions. docs/bridge-protocol.md gained the labels herdr.swarm.role and herdr.swarm.shepherd, Bridge.shepherd, `source` on turn.start and user entries, State.shepherd with the Member and Event shapes, the shepherd.* requests and notifications, the exact event prompt format and the shepherd OSC 7501 rows. Protocol stays 1. No code changed."
   },
   "notes": "The two docs are now the contract for the shapes: Member, Event (id, at, batch, dropped, permissions, enrichError), the <swarm-events> text format and its escaping rules, `waiting on N agents` / `waiting on 1 agent`, -32602 for shepherd.* on a plain bridge and for a refused adopt. Later tasks build to them and fix the doc in the same commit if the build forces a change. Open point for shepherd-watch / bridge-shepherd-mode: src/AGENTS.md says `bridge.ts never imports swarm.ts`, while the plan has the bridge start a Watcher (src/shepherd.ts) that uses swarm.ts; the task that wires it must settle this and update the src index. Items outside the plan (push, PR, install, live run, remote check) are in context/shepherd-HANDOFF.md, which is local only and never committed.",
   "verification_commands": [
     "git branch --show-current   # expected: feat/shepherd-01XGKqQz",
     "git status --short          # expected: empty",
-    "git log --oneline -1        # expected: docs: specify the shepherd phase and its bridge protocol",
+    "git log --oneline -2        # expected: a chore(context) checkpoint commit on top of d10390d docs: specify the shepherd phase and its bridge protocol",
     "script/test                 # expected: 15 files, 119 tests pass before the fake-hc-events work"
   ]
 }
