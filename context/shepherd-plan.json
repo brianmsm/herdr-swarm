@@ -92,7 +92,7 @@
     {
       "id": "shepherd-controls",
       "name": "Pause, Stop, Kill, adopt and release",
-      "status": "pending",
+      "status": "complete",
       "priority": 5,
       "blocked_by": "bridge-shepherd-mode",
       "output_file": "src/bridge.ts",
