@@ -13,6 +13,7 @@ import {
   hcEvents,
   hcGet,
   hcLabel,
+  splitAddress,
   type HcEvent,
   type HcEventsSnapshot,
   type HcEventStream,
@@ -129,6 +130,8 @@ interface Stream {
   attempt: number;
   timer: NodeJS.Timeout | null;
   synced: boolean;
+  /** The newest hc sequence this stream delivered, in a snapshot or an event. */
+  seq: number;
 }
 
 /** `Watcher.adopt` said no: the terminal cannot be this shepherd's member. */
@@ -176,7 +179,8 @@ export class Watcher {
   private readyWaiters: (() => void)[] = [];
   private started = false;
   private closed = false;
-  private maxSeq = 0;
+  /** The last `releaseAll` of the shepherd's exit ran: no terminal is adopted any more. */
+  private leaving = false;
   private membersJson = "[]";
   /** Events whose details are being fetched. */
   private fetching = 0;
@@ -195,6 +199,7 @@ export class Watcher {
       attempt: 0,
       timer: null,
       synced: false,
+      seq: 0,
     }));
   }
 
@@ -234,15 +239,23 @@ export class Watcher {
 
   /**
    * Make a running terminal a member by labelling it. Refused for the shepherd
-   * itself, a finished or unknown terminal, and one labelled for another live
-   * shepherd; a stale label is overwritten. A terminal that is a member
-   * already comes back as it is.
+   * itself, a terminal of another machine, a finished or unknown terminal, and
+   * one that has another live shepherd, by its label or as that shepherd's
+   * child; a stale label is overwritten. A terminal that is a member already
+   * comes back as it is.
    */
   async adopt(address: string): Promise<Member> {
-    if (this.closed) throw new Error("the shepherd is closing");
+    this.refuseWhenLeaving();
     if (address === this.me) throw new AdoptRefused(`${address} is the shepherd itself`);
     const existing = this.tracked.get(address);
     if (existing) return { ...existing.member };
+    // The label holds this shepherd's address as its own machine writes it; on
+    // another machine that address names a different terminal.
+    if (splitAddress(address).machine !== null) {
+      throw new AdoptRefused(
+        `${address} is on another machine: a shepherd adopts terminals of its own machine`,
+      );
+    }
     let info: HcTerminal;
     try {
       info = { ...(await hcGet(address)), address };
@@ -257,18 +270,34 @@ export class Watcher {
     if (owner && owner !== this.me && (await isLiveShepherd(owner))) {
       throw new AdoptRefused(`${address} already belongs to the shepherd ${owner}`);
     }
+    // A child of another shepherd is its member without any label.
+    const parent = info.parent;
+    if (parent && parent !== this.me && (await isLiveShepherd(parent))) {
+      throw new AdoptRefused(`${address} already belongs to the shepherd ${parent}`);
+    }
+    this.refuseWhenLeaving();
     if (owner !== this.me) {
       const err = await hcLabel(address, { [SHEPHERD_LABEL]: this.me });
       if (err) throw err;
     }
     // The label's own event arrives too; whichever comes first makes the member.
-    return this.run(() => {
+    const member = await this.run(() => {
       const labelled = { ...info, labels: { ...info.labels, [SHEPHERD_LABEL]: this.me } };
       const t = this.tracked.get(address) ?? this.consider(labelled, 0, false);
       if (!t) throw new Error(`${address} could not be adopted`);
       this.membersChanged();
       return { ...t.member };
     });
+    if (this.leaving) {
+      // The exit's release took its list before this label was set: take it off again.
+      await this.release(address).catch(() => undefined);
+      this.refuseWhenLeaving();
+    }
+    return member;
+  }
+
+  private refuseWhenLeaving(): void {
+    if (this.closed || this.leaving) throw new Error("the shepherd is closing");
   }
 
   /** Remove the label from an adopted member. False, and nothing done, for a child or a non-member. */
@@ -288,8 +317,13 @@ export class Watcher {
     return true;
   }
 
-  /** Release every adopted member; failures are collected. */
-  async releaseAll(): Promise<ReleaseResult> {
+  /**
+   * Release every adopted member; failures are collected. `last` is the
+   * shepherd's exit: an adoption still under way is undone, and none is taken
+   * afterwards.
+   */
+  async releaseAll(last = false): Promise<ReleaseResult> {
+    if (last) this.leaving = true;
     const result: ReleaseResult = { released: [], failed: [] };
     const adopted = [...this.tracked.values()].filter((t) => t.adopted);
     await Promise.all(
@@ -352,7 +386,7 @@ export class Watcher {
           stream.attempt = 0;
           this.handle(() => this.onSnapshot(stream, snapshot));
         },
-        event: (event) => this.handle(() => this.onEvent(event)),
+        event: (event) => this.handle(() => this.onEvent(stream, event)),
         exit: () => this.retry(stream),
       });
     } catch {
@@ -398,12 +432,14 @@ export class Watcher {
    * the event of a change that happened while the stream was down, once.
    */
   private async onSnapshot(stream: Stream, snapshot: HcEventsSnapshot): Promise<void> {
-    if (snapshot.seq < this.maxSeq) {
-      // The core numbers from the start again: what was applied before says nothing now.
+    if (snapshot.seq < stream.seq) {
+      // This stream went backwards, so the core numbers from the start again: what
+      // was applied before says nothing now. Only a stream's own numbers tell: the
+      // other stream may be ahead of this snapshot, and its events must stand.
       for (const t of this.tracked.values()) t.seq = 0;
-      this.maxSeq = snapshot.seq;
+      for (const s of this.streams) s.seq = 0;
     }
-    this.maxSeq = Math.max(this.maxSeq, snapshot.seq);
+    stream.seq = snapshot.seq;
     const live = new Map<string, HcTerminal>();
     const finished = new Map<string, HcTerminal>();
     for (const record of snapshot.terminals) {
@@ -445,10 +481,10 @@ export class Watcher {
     }
   }
 
-  private async onEvent(event: HcEvent): Promise<void> {
+  private async onEvent(stream: Stream, event: HcEvent): Promise<void> {
     const address = event.terminal;
+    stream.seq = Math.max(stream.seq, event.seq);
     if (address === this.me) return;
-    this.maxSeq = Math.max(this.maxSeq, event.seq);
     const t = this.tracked.get(address);
     if (t) {
       // The other stream delivered it already.

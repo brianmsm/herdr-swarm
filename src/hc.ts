@@ -287,9 +287,16 @@ export function hcEvents(filter: string[], on: HcEventsHandlers): HcEventStream 
   let ended = false;
   let buffer = "";
   let stderr = "";
+  // An exit that never reaches `close` (an uncaught error, a `process.exit`
+  // elsewhere) must not leave the process behind: it would wait on the core for ever.
+  const reap = (): void => {
+    child.kill("SIGTERM");
+  };
+  process.once("exit", reap);
   const end = (detail: string): void => {
     if (ended) return;
     ended = true;
+    process.removeListener("exit", reap);
     if (!closed) on.exit(detail);
   };
   const line = (text: string): void => {

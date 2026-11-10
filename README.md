@@ -341,10 +341,10 @@ error. `adopt` labels the running terminal `t9` as a member of `t7` and
 prints its member record (`--json`: `{terminal, name, agent, kind, via,
 status, msg, turn}`); it is refused for the shepherd itself, a finished
 or unknown terminal, and a terminal that belongs to another live
-shepherd. `release` removes the label (`--json`: `null`) and does nothing
+shepherd, as its child or by its label. `release` removes the label (`--json`: `null`) and does nothing
 for a child or a terminal that is not a member. Each fails with
-`<terminal> is not a shepherd` on anything else. A shepherd on a machine
-takes terminals of that machine only (`lab/t9` for `lab/t7`). Pause and
+`<terminal> is not a shepherd` on anything else. A shepherd takes
+terminals of its own machine only (`lab/t9` for `lab/t7`). Pause and
 resume go through `ctl`.
 
 ### `herdr-swarm mcp`

@@ -143,17 +143,21 @@ started a turn before the report was due, there is no `stopped` report.
 
 Sets `herdr.swarm.shepherd=<this shepherd>` on the terminal and makes it
 a member. Result: its `Member`. Buffers a `joined` event. Error `-32602`
-with the reason when the terminal is the shepherd itself, is finished or
-unknown, or carries the label of another live shepherd. Adopting a
-terminal that is already a member answers its `Member` and changes
-nothing. A missing or empty `terminal` is `-32602` too, here and for
-`shepherd.release`.
+with the reason when the terminal is the shepherd itself, is on another
+machine (the label's `t7` would name a terminal of that machine), is
+finished or unknown, or has another live shepherd: it carries that
+shepherd's label, or is its child. Adopting a terminal that is already a
+member answers its `Member` and changes nothing. A missing or empty
+`terminal` is `-32602` too, here and for `shepherd.release`. Any other
+failure (hc refused the label, the shepherd began to close meanwhile) is
+`-32603`, and leaves no label behind.
 
 #### `shepherd.release {terminal}`
 
 Removes the label from an adopted member, which then produces a `left`
-event. Result: `null`. A no-op for a child and for a terminal that is not
-a member.
+event. Result: `null`. A no-op for a terminal that is not a member and
+for a child; a child that carries the label all the same (set by hand)
+loses the label and stays a member, with no event.
 
 ## Notifications (bridge → client)
 

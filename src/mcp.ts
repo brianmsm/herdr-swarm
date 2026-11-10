@@ -407,7 +407,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       {
         title: "Adopt a running agent",
         description:
-          "Make a running terminal your member, so what happens to it reaches you as events like a child's. Returns its member record {terminal, name, agent, kind, via, status, msg, turn}. Refused for your own terminal, a finished terminal and one that already has another live shepherd. It is not killed when you end: it is interrupted and released.",
+          "Make a running terminal your member, so what happens to it reaches you as events like a child's. Returns its member record {terminal, name, agent, kind, via, status, msg, turn}. Refused for your own terminal, a finished terminal, a terminal on another machine and one that already has another live shepherd. It is not killed when you end: it is interrupted and released.",
         inputSchema: z.object({ terminal: terminalArg }),
       },
       tool((args) => adopt(self(), args.terminal)),

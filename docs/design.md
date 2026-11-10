@@ -486,7 +486,15 @@ remote machines.
 
 A member that both streams carry (a child that also has the label) gets
 every event twice; hc numbers its events, and the watcher applies each
-number once per terminal.
+number once per terminal. The two processes are read independently, so a
+snapshot of one can be older than an event the other already delivered;
+such a snapshot does not undo the event. Only a stream whose own numbers
+go backwards means that the core counts from the start again.
+
+`close` ends both processes. An exit that never gets there (an uncaught
+error) ends them too, from the process's `exit` event. After SIGKILL the
+bridge can do nothing about them; whether they then end with the terminal
+was not checked.
 
 When an `hc events` process exits (a core restart or update) the watcher
 restarts it after 1 s, then 2 s, 5 s and then every 10 s, and reconciles
@@ -631,9 +639,14 @@ ignore.
 `adopt` puts the label on a running terminal (`shepherd.adopt`,
 `herdr-swarm adopt <shepherd> <terminal>`, the MCP tool `adopt`, the mod's
 Adopt button). It is refused for the shepherd itself, for a finished
-terminal, and for a terminal already labelled for another live shepherd.
-A stale label is overwritten. Adoption buffers a `joined` event, so the
-agent learns about its new member.
+terminal, for a terminal that has another live shepherd (it carries that
+shepherd's label, or is its child, which needs no label), and for a
+terminal on another machine: the label holds the shepherd's address as
+its own machine writes it, and there `t7` names a different terminal,
+which could be a shepherd itself. A stale label is overwritten. Adoption
+buffers a `joined` event, so the agent learns about its new member. Once
+the shepherd is on its way out it adopts nothing, and an adoption that
+was under way is undone.
 
 `release` removes the label (`shepherd.release`, `herdr-swarm release
 <shepherd> <terminal>`, the MCP tool `release`, the mod's Release button)
@@ -641,7 +654,7 @@ and produces `left`. It does nothing for a child: a child leaves by
 ending.
 
 The commands reach a shepherd on another machine by running there
-(`src/remote.ts`), so such a shepherd is handed terminals of its own
+(`src/remote.ts`), and every shepherd is handed terminals of its own
 machine only. Like every remote path of this phase, that is tested
 against the fake machine and not live.
 

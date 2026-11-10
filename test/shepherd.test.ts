@@ -2,7 +2,10 @@
  * The shepherd's watcher against the fake hc: members that are plain
  * programs (TUI) and real bridges, as children and adopted.
  */
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -14,6 +17,7 @@ import {
   type SwarmEvent,
   type WatcherOptions,
 } from "../src/shepherd.ts";
+import { hcGet, type HcEvent, type HcEventsSnapshot } from "../src/hc.ts";
 import { answerPermission, prompt } from "../src/swarm.ts";
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
 import { makeSandbox, sleep, type Sandbox } from "./helpers.ts";
@@ -454,6 +458,37 @@ describe("shepherd watcher", () => {
     expect(w.watcher.members().map((m) => m.terminal)).toEqual([child]);
   });
 
+  it("refuses another shepherd's child and another machine's terminal, and takes none once it leaves", async () => {
+    const w = await watch();
+    const other = await probe();
+    await fake.cli(["label", other, "herdr.swarm.role=shepherd"]);
+    const theirs = await probe(other);
+    tell(theirs, "working");
+    // A child carries no label, and is that shepherd's member all the same.
+    await expect(w.watcher.adopt(theirs)).rejects.toThrow(
+      new RegExp(`already belongs to the shepherd ${other}`),
+    );
+    expect(fake.get(theirs)!.labels[LABEL]).toBeUndefined();
+    await fake.cli(["label", other, "herdr.swarm.role="]);
+    expect(await w.watcher.adopt(theirs)).toMatchObject({ terminal: theirs, via: "adopted" });
+
+    // There the label's `tX` would name a terminal of that machine.
+    const before = fake.state.commands.length;
+    await expect(w.watcher.adopt("lab/t1")).rejects.toThrow(/is on another machine/);
+    expect(fake.state.commands.slice(before)).toEqual([]);
+
+    // The exit's release: an adoption under way is not left behind, and none follows.
+    const late = await probe();
+    const adopting = w.watcher.adopt(late);
+    const refused = expect(adopting).rejects.toThrow(/the shepherd is closing/);
+    expect(await w.watcher.releaseAll(true)).toEqual({ released: [theirs], failed: [] });
+    await refused;
+    expect(fake.get(late)!.labels[LABEL]).toBeUndefined();
+    expect(fake.get(theirs)!.labels[LABEL]).toBeUndefined();
+    await expect(w.watcher.adopt(late)).rejects.toThrow(/the shepherd is closing/);
+    expect(fake.get(late)!.labels[LABEL]).toBeUndefined();
+  });
+
   it("counts a member on both streams once, as a child", async () => {
     const w = await watch();
     const both = await probe(w.me, ["--label", `${LABEL}=${w.me}`]);
@@ -475,6 +510,73 @@ describe("shepherd watcher", () => {
     expect(await settled(w)).toEqual(
       ["joined", "done", "blocked", "error", "exit"].map((type) => `${type} ${both}`),
     );
+  });
+
+  it("keeps what one stream said when the other's snapshot is older", async () => {
+    const me = await probe();
+    const both = await probe(me, ["--label", `${LABEL}=${me}`]);
+    tell(both, "working");
+    await until(() => fake.get(both)?.status?.state === "working", "the member to work");
+    const record = { ...(await hcGet(both)), address: both };
+    const events: SwarmEvent[] = [];
+    // Not started: the lines are handed over in an order two processes can give them.
+    const watcher = new Watcher(me, { onEvent: (e) => events.push(e) });
+    watchers.push(watcher);
+    const inner = watcher as unknown as {
+      streams: unknown[];
+      onSnapshot(stream: unknown, snapshot: HcEventsSnapshot): Promise<void>;
+      onEvent(stream: unknown, event: HcEvent): Promise<void>;
+    };
+    const [children, label] = inner.streams;
+    const done = (seq: number, msg: string): HcEvent => ({
+      type: "status",
+      terminal: both,
+      seq,
+      data: { status: { app: "probe", state: "done", msg } },
+    });
+
+    await inner.onSnapshot(children, { seq: 100, terminals: [record] });
+    await inner.onEvent(children, done(101, "once"));
+    // The label stream's snapshot was taken before that event and read after it.
+    await inner.onSnapshot(label, { seq: 100, terminals: [record] });
+    await inner.onEvent(label, done(101, "once"));
+    expect(events.map((e) => e.type)).toEqual(["joined", "done"]);
+    expect(watcher.members()).toMatchObject([{ terminal: both, status: "done", msg: "once" }]);
+
+    // A stream whose own numbers go backwards is a core that counts from the start again.
+    await inner.onSnapshot(children, { seq: 3, terminals: [record] });
+    expect(watcher.members()).toMatchObject([{ terminal: both, status: "working" }]);
+    await inner.onSnapshot(label, { seq: 3, terminals: [record] });
+    await inner.onEvent(label, done(4, "twice"));
+    await inner.onEvent(children, done(4, "twice"));
+    expect(events.map((e) => e.type)).toEqual(["joined", "done", "done"]);
+  });
+
+  it("ends its hc events process when the program exits without closing it", async () => {
+    const me = await probe();
+    const script = path.join(sb.dir, "leak.mjs");
+    const hc = pathToFileURL(path.resolve(import.meta.dirname, "../src/hc.ts")).href;
+    writeFileSync(
+      script,
+      `import { hcEvents } from ${JSON.stringify(hc)};
+hcEvents(["--children-of", ${JSON.stringify(me)}], {
+  snapshot() { console.log("snapshot"); setTimeout(() => process.exit(3), 100); },
+  event() {},
+  exit() {},
+});
+`,
+    );
+    const mine = (): number => fake.eventStreams().filter((args) => args.includes(me)).length;
+    const child = spawn(process.execPath, [script], {
+      env: process.env,
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    let out = "";
+    child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
+    const code = await new Promise<number | null>((resolve) => child.on("exit", resolve));
+    expect(out).toContain("snapshot");
+    expect(code).toBe(3);
+    await until(() => mine() === 0, "the stream of the program that exited", 3000);
   });
 
   it("restarts its streams and reconciles from the new snapshots", async () => {
