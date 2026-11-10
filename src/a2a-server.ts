@@ -86,7 +86,7 @@ export interface A2aServeOptions {
   idleTimeoutSeconds?: number;
   taskTimeoutSeconds?: number;
   tokenFile?: string;
-  /** Also serve A2A 0.3 at the same paths (Gemini CLI); a request without `A2A-Version` is 0.3. */
+  /** Also serve A2A 0.3 at the same paths (older SDKs, ADK); a request without `A2A-Version` is 0.3. */
   legacy?: boolean;
   /** Receives what the daemon reports over OSC 7501: `working` with `<n> tasks`, else `idle`. */
   onStatus?: (status: Status) => void;

@@ -19,7 +19,7 @@ describe("registry", () => {
     const merged = mergeRegistry(BUILTIN, {
       "claude-acp": { env: { CLAUDE_AGENT_LOGS: "/tmp/x" }, bypassMode: null },
       mine: { command: "my-agent", args: ["--acp"] },
-      gemini: null,
+      agy: null,
       bad: { args: ["no command"] },
     });
     expect(merged["claude-acp"]).toEqual({
@@ -29,10 +29,10 @@ describe("registry", () => {
     });
     expect("bypassMode" in merged["claude-acp"]!).toBe(false);
     expect(merged.mine).toEqual({ name: "mine", command: "my-agent", args: ["--acp"] });
-    expect(merged.gemini).toBeUndefined();
+    expect(merged.agy).toBeUndefined();
     expect(merged.bad).toBeUndefined();
     expect(merged["codex-acp"]).toEqual(BUILTIN["codex-acp"]);
-    expect(BUILTIN.gemini).toBeDefined();
+    expect(BUILTIN.agy).toBeDefined();
   });
 
   it("built-ins carry the discovered bypass modes", () => {
@@ -41,7 +41,10 @@ describe("registry", () => {
     // Codex gives an MCP tool call 60 s; the swarm server's wait must answer before that.
     expect(BUILTIN["codex-acp"]?.mcpToolTimeout).toBe(60);
     expect(BUILTIN["claude-acp"]?.mcpToolTimeout).toBeUndefined();
-    expect(BUILTIN.gemini?.args).toEqual(["--experimental-acp"]);
+    // Antigravity CLI speaks ACP through `agy acp`; it has no bypass mode and no npm package.
+    expect(BUILTIN.agy?.args).toEqual(["acp"]);
+    expect(BUILTIN.agy?.bypassMode).toBeUndefined();
+    expect(BUILTIN.agy?.package).toBeUndefined();
   });
 
   describe("user file", () => {

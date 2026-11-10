@@ -81,7 +81,7 @@ Use `parent` when the agent works in a potentially destructive area.
 
 1. **ACP in Herdr**: `herdr-swarm run`, `agents`, `ctl`, `spawn`; the
    `acp` mod pane and spawn dialog. Targets: Claude Code
-   (`claude-agent-acp`), Codex (`codex-acp`), Gemini CLI.
+   (`claude-agent-acp`), Codex (`codex-acp`), Antigravity CLI (`agy`).
 2. **Interlink**: `herdr-swarm mcp`; swarm board mod; roles as hc
    templates in `~/.config/herdr-core/templates`.
 3. **Bridge out**: `herdr-swarm a2a` server and client; remote machines
@@ -198,12 +198,13 @@ Express, gRPC and database subpaths stay out of the bundle).
   over `node:http`; the bare handler does not check `A2A-Version`
   (`validateVersion` does). The client is `ClientFactory.createFromUrl`;
   auth headers go in `RequestOptions.serviceParameters`.
-- Claude Code and Codex have no native A2A. Gemini CLI consumes A2A agents
-  ("remote subagents") but speaks 0.3 (`@a2a-js/sdk` 0.3.11). The SDK's
-  `legacyCompat` option belongs to its Express layer; without Express,
-  `LegacyJsonRpcTransportHandler` (`compat/v0_3/server`) answers 0.3
-  requests at the same paths and the 0.3 card is built by hand (the SDK
-  does not export its converter).
+- Claude Code, Codex and Antigravity CLI have no native A2A. A2A 0.3
+  clients still exist: older `a2a-sdk` and `@a2a-js/sdk` 0.3.x
+  deployments, ADK (which detects 0.3 and 1.0), and Gemini CLI's
+  experimental a2a-server. The SDK's `legacyCompat` option belongs to
+  its Express layer; without Express, `LegacyJsonRpcTransportHandler`
+  (`compat/v0_3/server`) answers 0.3 requests at the same paths and the
+  0.3 card is built by hand (the SDK does not export its converter).
 
 ### Daemon (`herdr-swarm a2a serve`)
 

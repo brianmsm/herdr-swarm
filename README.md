@@ -36,10 +36,17 @@ Install the adapter for each agent you want to run:
 ```sh
 npm install -g @agentclientprotocol/claude-agent-acp   # Claude Code
 npm install -g @agentclientprotocol/codex-acp          # Codex
-npm install -g @google/gemini-cli                      # Gemini CLI
+curl -fsSL https://antigravity.google/cli/install.sh | bash   # Antigravity CLI (agy)
 ```
 
 `herdr-swarm agents` shows which adapters are found on `PATH`.
+
+Antigravity CLI (`agy`, 1.5.0 or later) speaks ACP itself: the registry
+runs `agy acp`. Log in once with `agy acp --login`. It prints a URL to
+open on any device and takes the code you paste back. With no browser at
+all, set `GEMINI_API_KEY` and write `{"modelProvider":"gemini"}` to
+`~/.gemini/antigravity-cli/settings.json`. Antigravity's FAQ does not
+support `agy` inside a third-party coding agent under consumer plans.
 
 ## Herdr mods
 
@@ -226,7 +233,7 @@ the URL, the token path, the open tasks and the children it holds.
 | `--idle-timeout S`   | Kill a child with no task for this long (default 1800)                  |
 | `--task-timeout S`   | Fail a task still running after this long (default 3600)                |
 | `--token-file FILE`  | The token file (default `~/.herdr/swarm/a2a.token`)                     |
-| `--legacy`           | Also serve A2A 0.3 at the same paths (Gemini CLI speaks 0.3)             |
+| `--legacy`           | Also serve A2A 0.3 at the same paths (A2A 0.3 clients: older SDKs, ADK)  |
 
 Auth: a bearer token in `~/.herdr/swarm/a2a.token`, created on the first
 `serve` (mode 0600). Every request except the cards must carry
@@ -416,7 +423,7 @@ ones you do not have yet.
 
 ## Registry
 
-Built-in agents: `claude-acp`, `codex-acp`, `gemini`. Override or add
+Built-in agents: `claude-acp`, `codex-acp`, `agy`. Override or add
 entries in `~/.config/herdr-swarm/agents.json` (or the file named by
 `HERDR_SWARM_CONFIG`; `XDG_CONFIG_HOME` is honoured). Fields merge over the
 built-in entry; `null` removes a field.
@@ -441,6 +448,14 @@ Entry fields: `command`, `args`, `env`, `package`, `install`, `bypassMode`,
 `mcpToolTimeout` (seconds the agent lets one MCP tool call run; the swarm
 `wait` then returns `settled: false` before it, as with the built-in
 `codex-acp` entry's 60).
+
+Gemini CLI is not built in: Google's `gemini` serves paid API keys and
+enterprise licences only. With a key, add it as a user entry and give the
+key to the agent in the environment (or in the entry's `env`):
+
+```json
+{ "agents": { "gemini": { "command": "gemini", "args": ["--acp"] } } }
+```
 
 ## Development
 

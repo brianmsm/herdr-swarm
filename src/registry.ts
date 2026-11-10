@@ -48,12 +48,13 @@ export const BUILTIN: Registry = {
     // Codex gives an MCP tool call 60 s by default.
     mcpToolTimeout: 60,
   },
-  gemini: {
-    name: "gemini",
-    command: "gemini",
-    args: ["--experimental-acp"],
-    package: "@google/gemini-cli",
-    install: "npm install -g @google/gemini-cli",
+  // Antigravity CLI: a closed binary, not on npm. It has no bypass mode; in
+  // `bypass` the bridge answers its permission requests itself.
+  agy: {
+    name: "agy",
+    command: "agy",
+    args: ["acp"],
+    install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
   },
 };
 
