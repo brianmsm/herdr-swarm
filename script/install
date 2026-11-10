@@ -17,6 +17,12 @@ EOF
 chmod +x "$HOME/.local/bin/herdr-swarm"
 echo "installed $HOME/.local/bin/herdr-swarm -> $node_bin $repo/dist/herdr-swarm.js"
 
+# Where this repo is, for the acp mod: it runs tools/mock-bridge.mjs from
+# here, and its installed copy cannot tell where it came from.
+mkdir -p -m 700 "$HOME/.herdr/swarm"
+printf '%s\n' "$repo" > "$HOME/.herdr/swarm/repo"
+echo "recorded $repo in $HOME/.herdr/swarm/repo"
+
 # Copy every mod in mods/ into Herdr. Copies, not symlinks: Herdr loads a
 # symlinked folder but never hot-reloads it, and it writes gpui-kit.d.ts and
 # jsconfig.json into every loaded folder. Re-run after editing a mod.

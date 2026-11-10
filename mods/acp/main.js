@@ -49,8 +49,12 @@ import { Connection, Model, textOf, diffLines } from "./bridge.js";
 // Where bridges write their tokens: ~/.herdr/swarm/<terminal>.token.
 /** @param {string} h */
 const TOKENS = (h) => `${h}/.herdr/swarm`;
-// The mock bridge, for `spawn.agent === "mock"` (development only), under home().
-const MOCK = "git/shakefu/herdr-swarm/tools/mock-bridge.mjs";
+// The mock bridge, for `spawn.agent === "mock"` (development only): in the
+// repo, whose path `script/install` records in ~/.herdr/swarm/repo (this
+// folder is a copy, so it cannot tell where the repo is).
+const MOCK = "tools/mock-bridge.mjs";
+/** @param {string} h */
+const REPO = (h) => `${TOKENS(h)}/repo`;
 const BACKOFF = [1000, 2000, 5000, 10000];
 /** @type {Record<ToolKind, string>} */
 const GLYPH = { read: "≡", edit: "✎", delete: "✕", move: "→", search: "⌕", execute: "$", think: "∴", fetch: "⇣", switch_mode: "⇄", other: "•" };
@@ -249,9 +253,11 @@ export default class Acp extends View {
     const mode = spec.permissions === "parent" ? "parent" : "bypass";
     // `--flag=value`: a task that starts with "-" must not look like a flag.
     const task = typeof spec.task === "string" && spec.task.trim() ? [`--task=${spec.task}`] : [];
+    const repo = spec.agent === "mock" ? (await readTextFile(REPO(home())))?.trim() : null;
+    if (spec.agent === "mock" && !repo) throw new Error(`The mock needs the herdr-swarm repo, and ${REPO("~")} does not name it: run script/install in the repo.`);
     const cmd =
       spec.agent === "mock"
-        ? ["zsh", "-lic", 'exec node "$@"', "zsh", `${home()}/${MOCK}`, `--permissions=${mode}`, ...task]
+        ? ["zsh", "-lic", 'exec node "$@"', "zsh", `${repo}/${MOCK}`, `--permissions=${mode}`, ...task]
         : ["herdr-swarm", "run", spec.agent, `--permissions=${mode}`, ...task];
     const r = await hc(["run", "--bg", "--json", "--label", `herdr.space=${space}`, "--label", `herdr.tab=${tab}`, `--cwd=${cwd}`, "--", ...cmd]);
     if (r.code !== 0) throw new Error((r.stderr || r.stdout || "hc run failed").trim());
