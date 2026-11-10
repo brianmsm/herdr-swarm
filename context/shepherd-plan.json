@@ -63,7 +63,7 @@
       "acceptance_criteria": [
         "Tests for src/shepherd.ts pass; `script/test` and `script/lint` pass in full.",
         "The source obeys the repo constraints (no enums, parameter properties or namespaces; `.ts` imports).",
-        "AGENTS.md Layout lists src/shepherd.ts."
+        "The affected AGENTS.md index (src/AGENTS.md once PR #10 is merged, else the root) lists src/shepherd.ts."
       ]
     },
     {
@@ -107,7 +107,7 @@
       "acceptance_criteria": [
         "New tests pass; `script/test` and `script/lint` pass in full.",
         "docs/bridge-protocol.md and README match the code.",
-        "AGENTS.md mentions the new ops in the src/cli.ts and src/ops.ts lines."
+        "The affected AGENTS.md index mentions the new ops in the cli.ts and ops.ts lines."
       ]
     },
     {
@@ -127,7 +127,7 @@
       ],
       "acceptance_criteria": [
         "New tests pass; `script/test` and `script/lint` pass in full.",
-        "README (Swarm tools, templates) and AGENTS.md (tool count wording, templates line) match the code.",
+        "README (Swarm tools, templates) and the affected AGENTS.md indexes match the code.",
         "Nothing was installed into the live `~/.config`, `~/.local/bin` or `~/.herdr`."
       ]
     },
@@ -151,7 +151,7 @@
       "acceptance_criteria": [
         "`herdr-app check` passes on a copy of mods/shepherd and `tsc -p` on that copy exits 0.",
         "`script/lint` and `script/test` pass in full.",
-        "README 'Herdr mods' and AGENTS.md Layout describe mods/shepherd; script/install copies it (it copies every folder in mods/ with a main.js: confirm).",
+        "README 'Herdr mods' and the mods index (mods/AGENTS.md once PR #10 is merged, else the root AGENTS.md) describe mods/shepherd; script/install copies it (it copies every folder in mods/ with a main.js: confirm).",
         "The mod was not copied into the live `~/.config/herdr-app/mods/`."
       ]
     },
@@ -185,7 +185,7 @@
       "steps": [
         "Read the whole branch diff against main (`git diff main...HEAD`) as a reviewer: correctness of the event buffer and status rule, every exit path's label cleanup, races between flush and human prompts, leaked `hc events` processes on exit, token handling.",
         "Fix what the review finds, with tests.",
-        "Check README, AGENTS.md, docs/design.md and docs/bridge-protocol.md against the code line by line for the shepherd parts.",
+        "Check README, every AGENTS.md index, docs/design.md and docs/bridge-protocol.md against the code line by line for the shepherd parts.",
         "Run `script/build`, `script/lint`, `script/test`, `prek run --all-files`. All must pass.",
         "Do not push, open a PR, run script/install or start real agents: those wait for the user (see the handoff file)."
       ],
@@ -229,6 +229,7 @@
     "The MCP `spawn` tool takes a registry agent or a template. The three shipped templates all run bridges, so a TUI child needs a template whose command is the plain agent.",
     "Every event batch is a turn in the shepherd's single ACP session. How the adapters handle a context that fills over a long run was not checked.",
     "Working rules for every task: tests use the fake hc only; read-only real `hc` commands are fine, but never kill, rm, label or send to a terminal you did not start; never run script/install, script/dock-swarm or script/install-remote, and never write under `~/.config/herdr-app`, `~/.config/herdr-core`, `~/.local/bin` or `~/.herdr`; check mods on scratch copies. Commit each task on the feature branch with a conventional-commit message; do not push.",
-    "Repo constraints (AGENTS.md): plain node type stripping, so no enums, parameter properties or namespaces; imports use `.ts`; mods are plain JS with JSDoc under a strict jsconfig; `@a2a-js/sdk` only through `.`, `./server`, `./client`."
+    "Repo constraints (AGENTS.md): plain node type stripping, so no enums, parameter properties or namespaces; imports use `.ts`; mods are plain JS with JSDoc under a strict jsconfig; `@a2a-js/sdk` only through `.`, `./server`, `./client`.",
+    "PR #10 (docs/agents-index) splits AGENTS.md into root, src/, test/ and mods/ indexes. Once it is merged, rebase this branch onto origin/main before working, read the index for the directory you work in, and keep those indexes current in the same commit as the change. If it is not merged, the single root AGENTS.md is the index."
   ]
 }
