@@ -1,11 +1,11 @@
 {
   "plan_name": "Shepherd: an event-driven orchestrator agent for the swarm",
-  "last_updated": "2026-11-09",
+  "last_updated": "2026-11-10",
   "tasks": [
     {
       "id": "design-docs",
       "name": "Write the shepherd design into the two contract docs",
-      "status": "pending",
+      "status": "complete",
       "priority": 1,
       "blocked_by": null,
       "output_file": "docs/design.md",
