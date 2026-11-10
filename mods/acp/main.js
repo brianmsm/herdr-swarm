@@ -14,29 +14,80 @@ import { v_flex, h_flex, InputState, Input, TextView, EditorState, Editor, Popov
 import { terminals, focused, panes, theme, props, hc, home, readTextFile, shared, setShared, nextCommand, settings } from "herdr";
 import { Connection, Model, textOf, diffLines } from "./bridge.js";
 
+/** @typedef {import("gpui-kit").Context} Context */
+/** @typedef {import("gpui-kit").AsyncContext} AsyncContext */
+/** @typedef {import("gpui-kit").KeyEvent} KeyEvent */
+/** @typedef {import("./bridge.js").State} State */
+/** @typedef {import("./bridge.js").Bridge} Bridge */
+/** @typedef {import("./bridge.js").Hello} Hello */
+/** @typedef {import("./bridge.js").Item} Item */
+/** @typedef {import("./bridge.js").ToolItem} ToolItem */
+/** @typedef {import("./bridge.js").ToolKind} ToolKind */
+/** @typedef {import("./bridge.js").ToolCall} ToolCall */
+/** @typedef {import("./bridge.js").ToolCallUpdate} ToolCallUpdate */
+/** @typedef {import("./bridge.js").ContentItem} ContentItem */
+/** @typedef {import("./bridge.js").DiffItem} DiffItem */
+/** @typedef {import("./bridge.js").TerminalItem} TerminalItem */
+/** @typedef {import("./bridge.js").PlanEntry} PlanEntry */
+/** @typedef {import("./bridge.js").AvailableCommand} AvailableCommand */
+/** @typedef {import("./bridge.js").PermissionRequest} PermissionRequest */
+/** Theme colours are hex, which the colour setters want; `theme()` only says `string`. */
+/** @typedef {Record<string, import("gpui-kit").Color>} Theme */
+/** A row of `terminals()` (`hc ls --json`'s record, src/hc.ts `HcTerminal`): what the pane reads. */
+/** @typedef {{ address: string, state?: string, labels?: Record<string, string> }} Terminal */
+/** `props().spawn`: the bridge to start. */
+/** @typedef {{ agent: string, task?: string, permissions?: "bypass" | "parent", cwd?: string }} SpawnSpec */
+/** @typedef {{ terminal?: string, spawn?: SpawnSpec }} Props */
+/** This copy's record in localStorage (`mine()`). */
+/** @typedef {{ space?: string, tab?: string, address?: string | null, closed?: boolean }} Mine */
+/** @typedef {"starting" | "spawning" | "waiting" | "connecting" | "reconnecting" | "connected" | "ended" | "error"} Phase */
+/** A line of the transcript. */
+/** @typedef {{ key: string, kind: "item", item: Item } | { key: string, kind: "plan", turn: number } | { key: string, kind: "working" }} Row */
+/** What a `catch` holds: an Error, or whatever was thrown. */
+/** @typedef {{ message?: string }} Thrown */
+
 // Where bridges write their tokens: ~/.herdr/swarm/<terminal>.token.
+/** @param {string} h */
 const TOKENS = (h) => `${h}/.herdr/swarm`;
 // The mock bridge, for `spawn.agent === "mock"` (development only), under home().
 const MOCK = "git/shakefu/herdr-swarm/tools/mock-bridge.mjs";
 const BACKOFF = [1000, 2000, 5000, 10000];
+/** @type {Record<ToolKind, string>} */
 const GLYPH = { read: "≡", edit: "✎", delete: "✕", move: "→", search: "⌕", execute: "$", think: "∴", fetch: "⇣", switch_mode: "⇄", other: "•" };
+/** @type {Record<PlanEntry["status"], string>} */
 const PLAN_MARK = { completed: "✓", in_progress: "◐", pending: "○" };
+/** @type {Record<string, string>} */
 const WORD = { working: "working", blocked: "needs you", done: "done", idle: "idle", error: "error" };
 // "~" and "~/x" as the user's home.
+/** @param {string | null | undefined} path */
 const expand = (path) => String(path ?? "").replace(/^~(?=\/|$)/, home());
 
 export default class Acp extends View {
+  /**
+   * @param {import("gpui-shell").Props | undefined} _props
+   * @param {AsyncContext} cx
+   */
   init(_props, cx) {
     this.model = new Model();
+    /** @type {Connection | null} */
     this.conn = null;
+    /** @type {Bridge | null} */
     this.bridge = null;
-    this.phase = "starting"; // starting | spawning | waiting | connecting | reconnecting | connected | ended | error
+    /** @type {Phase} */
+    this.phase = "starting";
+    /** @type {string | null} */
     this.error = null; // the pane's own trouble; the bridge's is model.state.error
+    /** @type {string | null} */
     this.address = props()?.terminal ?? null;
+    /** @type {string | null} */
     this.agent = props()?.spawn?.agent ?? null;
+    /** @type {string | null} */
     this.spawnKey = null;
+    /** @type {Set<string>} */
     this.open = new Set(); // thought items shown in full
+    /** @type {Map<string, { text: string, lines: number, state: EditorState }>} */
     this.editors = new Map(); // toolCallId -> { text, lines, state }
+    /** @type {boolean} */
     this.modeOpen = false;
     this.pick = 0; // the highlighted slash command
     this.text = "";
@@ -82,20 +133,23 @@ export default class Acp extends View {
     this.editors.clear();
   }
 
+  /** @returns {Terminal | null} */
   term() {
-    return this.address ? terminals().find((k) => k.address === this.address) : null;
+    return this.address ? /** @type {Terminal[]} */ (terminals()).find((k) => k.address === this.address) : null;
   }
 
   // ---- getting to a bridge --------------------------------------------------
 
+  /** @param {AsyncContext} cx */
   async start(cx) {
+    /** @type {Props} */
     const p = props() ?? {};
     try {
       if (!this.address && p.spawn) this.address = await this.spawn(p.spawn, cx);
       if (!this.address) throw new Error("Nothing to show: give props { terminal } or { spawn }.");
     } catch (e) {
       this.phase = "error";
-      this.error = String(e?.message ?? e);
+      this.error = String(/** @type {Thrown} */ (e)?.message ?? e);
       cx.notify();
       return;
     }
@@ -125,24 +179,33 @@ export default class Acp extends View {
     });
   }
 
-  // This copy's own tab and bridge, kept in its localStorage so a reload or a
-  // restart re-attaches instead of spawning again (shared("acp:<tab>") says
-  // the same for other mods).
+  /**
+   * This copy's own tab and bridge, kept in its localStorage so a reload or a
+   * restart re-attaches instead of spawning again (shared("acp:<tab>") says
+   * the same for other mods).
+   * @returns {Mine | null}
+   */
   mine() {
     try {
+      // JSON.parse: what remember() wrote.
       return JSON.parse(localStorage.getItem("acp") ?? "null");
     } catch {
       return null;
     }
   }
 
+  /** @param {Mine} record */
   remember(record) {
     localStorage.setItem("acp", JSON.stringify(record));
     if (record.tab) setShared(`acp:${record.tab}`, { address: record.address ?? null, closed: Boolean(record.closed) });
   }
 
-  // A fresh copy shows in its own tab, but right after tab.new focused() can
-  // still name the previous tab for a moment: wait for a focused acp pane.
+  /**
+   * A fresh copy shows in its own tab, but right after tab.new focused() can
+   * still name the previous tab for a moment: wait for a focused acp pane.
+   * @param {AsyncContext} cx
+   * @returns {Promise<{ space: string, tab: string }>}
+   */
   async ownTab(cx) {
     await cx.sleep(150);
     for (let i = 0; i < 20; i++) {
@@ -155,6 +218,11 @@ export default class Acp extends View {
     return { space: f?.space ?? "", tab: f?.tab ?? "" };
   }
 
+  /**
+   * @param {SpawnSpec} spec
+   * @param {AsyncContext} cx
+   * @returns {Promise<string | null>} the bridge's terminal
+   */
   async spawn(spec, cx) {
     const mine = this.mine();
     if (mine?.tab) this.spawnKey = `acp:${mine.tab}`;
@@ -164,7 +232,7 @@ export default class Acp extends View {
       return this.address;
     }
     if (mine?.address) {
-      const t = terminals().find((k) => k.address === mine.address);
+      const t = /** @type {Terminal[]} */ (terminals()).find((k) => k.address === mine.address);
       if (t?.state === "live") return mine.address;
       // Its bridge is gone: say so; Restart is the only way to spawn again.
       this.address = mine.address;
@@ -187,7 +255,7 @@ export default class Acp extends View {
         : ["herdr-swarm", "run", spec.agent, `--permissions=${mode}`, ...task];
     const r = await hc(["run", "--bg", "--json", "--label", `herdr.space=${space}`, "--label", `herdr.tab=${tab}`, `--cwd=${cwd}`, "--", ...cmd]);
     if (r.code !== 0) throw new Error((r.stderr || r.stdout || "hc run failed").trim());
-    const address = JSON.parse(r.stdout).address;
+    const address = /** @type {{ address?: string }} */ (JSON.parse(r.stdout)).address;
     if (!address) throw new Error(`hc run gave no address: ${r.stdout.trim()}`);
     this.remember({ space, tab, address });
     // A fresh agent: the person came here to type.
@@ -195,6 +263,7 @@ export default class Acp extends View {
     return address;
   }
 
+  /** @param {AsyncContext} cx */
   async connectLoop(cx) {
     const gen = this.gen;
     let tries = 0;
@@ -217,7 +286,7 @@ export default class Acp extends View {
           await conn.open(port);
           if (gen !== this.gen) throw new Error("restarted");
           this.conn = conn;
-          const hello = conn.request("hello", { token, client: "herdr-acp" });
+          const hello = /** @type {Promise<Hello>} */ (conn.request("hello", { token, client: "herdr-acp" }));
           const reading = this.pump(conn, cx, gen).catch(() => {});
           const r = await hello;
           if (gen !== this.gen) throw new Error("restarted");
@@ -231,7 +300,7 @@ export default class Acp extends View {
           cx.notify();
           await reading;
         } catch (e) {
-          this.error = `bridge: ${e?.message ?? e}`;
+          this.error = `bridge: ${/** @type {Thrown} */ (e)?.message ?? e}`;
         }
         conn.close();
         if (this.conn === conn) this.conn = null;
@@ -254,7 +323,12 @@ export default class Acp extends View {
     }
   }
 
-  // Reads until the socket closes; one notify per read, however many lines it held.
+  /**
+   * Reads until the socket closes; one notify per read, however many lines it held.
+   * @param {Connection} conn
+   * @param {AsyncContext} cx
+   * @param {number} gen
+   */
   async pump(conn, cx, gen) {
     try {
       for (;;) {
@@ -277,7 +351,7 @@ export default class Acp extends View {
     const t = theme();
     const seen = new Set();
     for (const tc of Object.values(this.model.state.toolCalls)) {
-      const d = (tc?.content ?? []).find((c) => c?.type === "diff");
+      const d = (tc?.content ?? []).find(/** @returns {c is DiffItem} */ (c) => c?.type === "diff");
       if (!d) continue;
       seen.add(tc.toolCallId);
       const text = diffLines(d.oldText ?? "", d.newText ?? "");
@@ -293,7 +367,7 @@ export default class Acp extends View {
           readonly: true,
           line_numbers: false,
           folding: false,
-          font_family: settings().font_family,
+          font_family: /** @type {string} */ (settings().font_family), // settings() says unknown; the look's font is a name
           font_size: 11.5,
           syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 },
         }),
@@ -308,6 +382,12 @@ export default class Acp extends View {
 
   // ---- talking to it ---------------------------------------------------------
 
+  /**
+   * @param {string} method
+   * @param {Record<string, unknown>} params
+   * @param {Context} cx
+   * @param {(result: unknown) => void} [then]
+   */
   send(method, params, cx, then) {
     const conn = this.conn;
     if (!conn || this.phase !== "connected") {
@@ -320,12 +400,13 @@ export default class Acp extends View {
         const r = await conn.request(method, params ?? {});
         then?.(r);
       } catch (e) {
-        this.error = `${method}: ${e?.message ?? e}`;
+        this.error = `${method}: ${/** @type {Thrown} */ (e)?.message ?? e}`;
       }
       cx.notify();
     });
   }
 
+  /** @param {Context} cx */
   submit(cx) {
     const text = this.input.value().trim();
     if (!text) return;
@@ -345,12 +426,18 @@ export default class Acp extends View {
     cx.notify();
   }
 
+  /**
+   * @param {string} requestId
+   * @param {string} optionId
+   * @param {Context} cx
+   */
   answer(requestId, optionId, cx) {
     this.model.state.pendingPermissions = this.model.state.pendingPermissions.filter((r) => r.requestId !== requestId);
     this.send("answer_permission", { requestId, optionId }, cx);
     cx.notify();
   }
 
+  /** @param {Context} cx */
   closeBridge(cx) {
     this.closing = true;
     const mine = this.mine();
@@ -361,6 +448,7 @@ export default class Acp extends View {
     cx.notify();
   }
 
+  /** @param {Context} cx */
   restart(cx) {
     this.gen++;
     this.poll?.cancel();
@@ -379,13 +467,21 @@ export default class Acp extends View {
     cx.notify();
   }
 
-  // Slash commands matching what is typed so far ("/mo" → /model), up to 8.
+  /**
+   * Slash commands matching what is typed so far ("/mo" → /model), up to 8.
+   * @param {string} text
+   * @returns {AvailableCommand[]}
+   */
   matches(text) {
     if (!text.startsWith("/") || /\s/.test(text)) return [];
     const prefix = text.slice(1).toLowerCase();
     return (this.model.state.commands ?? []).filter((c) => c?.name && c.name.toLowerCase().startsWith(prefix)).slice(0, 8);
   }
 
+  /**
+   * @param {AvailableCommand} c
+   * @param {Context} cx
+   */
   complete(c, cx) {
     const v = c.input ? `/${c.name} ` : `/${c.name}`;
     this.input.set_value(v);
@@ -395,6 +491,10 @@ export default class Acp extends View {
     cx.notify();
   }
 
+  /**
+   * @param {KeyEvent} e
+   * @param {Context} cx
+   */
   key(e, cx) {
     const list = this.matches(this.text);
     if (e.key === "escape") {
@@ -417,6 +517,13 @@ export default class Acp extends View {
 
   // ---- drawing ------------------------------------------------------------------
 
+  /**
+   * @param {string} id
+   * @param {string} label
+   * @param {Theme} t
+   * @param {(cx: Context) => void} onClick
+   * @param {string} [kind] "primary", "danger" or plain
+   */
   button(id, label, t, onClick, kind = "") {
     const primary = kind === "primary";
     const danger = kind === "danger";
@@ -438,6 +545,12 @@ export default class Acp extends View {
       .child(label);
   }
 
+  /**
+   * @param {Theme} t
+   * @param {State} s
+   * @param {string} st the status word, or "ended"
+   * @param {boolean} ended
+   */
   header(t, s, st, ended) {
     const name = this.agent ?? this.term()?.labels?.["herdr.swarm.agent"] ?? props()?.spawn?.agent ?? "agent";
     const color = st === "error" ? t.ansi1 : st === "ended" ? t.dim : (t[st] ?? t.dim);
@@ -464,6 +577,10 @@ export default class Acp extends View {
       .when(ended && Boolean(props()?.spawn), (el) => el.child(this.button("acp-restart", "Restart", t, (cx) => this.restart(cx), "primary")));
   }
 
+  /**
+   * @param {Theme} t
+   * @param {State} s
+   */
   modePicker(t, s) {
     const cur = s.modes.available.find((m) => m?.id === s.modes.current);
     const trigger = h_flex()
@@ -527,6 +644,11 @@ export default class Acp extends View {
       );
   }
 
+  /**
+   * @param {Theme} t
+   * @param {PlanEntry[]} entries
+   * @param {number} turn
+   */
   plan(t, entries, turn) {
     return v_flex()
       .id(`acp-plan-${turn}`)
@@ -553,21 +675,26 @@ export default class Acp extends View {
       );
   }
 
+  /**
+   * @param {Theme} t
+   * @param {ToolCall | undefined} tc
+   * @param {ToolItem} item
+   */
   toolCard(t, tc, item) {
     if (!tc) return div();
     const status = tc.status ?? "pending";
     const color = status === "completed" ? t.done : status === "failed" ? t.ansi1 : status === "in_progress" ? t.working : t.dim;
     const content = Array.isArray(tc.content) ? tc.content : [];
-    const diff = content.find((c) => c?.type === "diff");
+    const diff = content.find(/** @returns {c is DiffItem} */ (c) => c?.type === "diff");
     const lines = content
-      .filter((c) => c?.type === "content")
+      .filter(/** @returns {c is ContentItem} */ (c) => c?.type === "content")
       .map((c) => textOf(c.content))
       .filter(Boolean)
       .join("\n")
       .replace(/\n+$/, "")
       .split("\n");
     const hasText = lines.length > 0 && lines[0] !== "";
-    const terminalId = content.find((c) => c?.type === "terminal")?.terminalId;
+    const terminalId = content.find(/** @returns {c is TerminalItem} */ (c) => c?.type === "terminal")?.terminalId;
     const editor = diff ? this.editors.get(tc.toolCallId) : null;
     return v_flex()
       .id(`${item.key}-card`)
@@ -603,7 +730,7 @@ export default class Acp extends View {
             .border_color(t.border)
             .px(10)
             .py(6)
-            .font_family(settings().font_family ?? "JetBrains Mono")
+            .font_family(/** @type {string} */ (settings().font_family) ?? "JetBrains Mono")
             .text_size(11.5)
             .text_color(t.muted)
             .children(lines.slice(0, 20).map((l) => div().truncate().child(l || " ")))
@@ -613,8 +740,12 @@ export default class Acp extends View {
       .when(!diff && !hasText && Boolean(terminalId), (el) => el.child(div().px(10).py(5).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(`terminal ${terminalId}`)));
   }
 
+  /**
+   * @param {Theme} t
+   * @param {PermissionRequest} req
+   */
   permission(t, req) {
-    const tc = req?.toolCall ?? {};
+    const tc = /** @type {Partial<ToolCallUpdate>} */ (req?.toolCall ?? {});
     return v_flex()
       .id(`acp-perm-${req.requestId}`)
       .rounded(8)
@@ -645,6 +776,11 @@ export default class Acp extends View {
       );
   }
 
+  /**
+   * @param {Theme} t
+   * @param {Item} item
+   * @param {State} s
+   */
   item(t, item, s) {
     if (item.kind === "user") {
       return h_flex()
@@ -677,10 +813,15 @@ export default class Acp extends View {
     return div().text_color(t.foreground).child(TextView.markdown(item.key, item.text).selectable(true));
   }
 
-  // The rows to draw. Herdr gives a mod no way to scroll a container from
-  // code (track_scroll only drives v_virtual_list), so the newest turn comes
-  // first and stays in view; inside a turn the order is chronological.
+  /**
+   * The rows to draw. Herdr gives a mod no way to scroll a container from
+   * code (track_scroll only drives v_virtual_list), so the newest turn comes
+   * first and stays in view; inside a turn the order is chronological.
+   * @param {State} s
+   * @returns {Row[]}
+   */
   rows(s) {
+    /** @type {Row[]} */
     const rows = [];
     const turns = [...this.model.turns].reverse();
     const newest = turns[0];
@@ -701,6 +842,11 @@ export default class Acp extends View {
     return rows;
   }
 
+  /**
+   * @param {Theme} t
+   * @param {Row} r
+   * @param {State} s
+   */
   row(t, r, s) {
     const body =
       r.kind === "item"
@@ -711,6 +857,10 @@ export default class Acp extends View {
     return div().id(r.key).px(12).pb(10).child(body);
   }
 
+  /**
+   * @param {Theme} t
+   * @param {State} s
+   */
   transcript(t, s) {
     const rows = this.rows(s);
     if (!rows.length) {
@@ -726,13 +876,22 @@ export default class Acp extends View {
       .child(Scrollbar.vertical("acp-transcript").absolute().inset_0());
   }
 
-  // Pending permission requests sit under the transcript, where their buttons can live.
+  /**
+   * Pending permission requests sit under the transcript, where their buttons can live.
+   * @param {Theme} t
+   * @param {State} s
+   */
   permissions(t, s) {
     const reqs = s.pendingPermissions ?? [];
     if (!reqs.length) return div();
     return v_flex().flex_none().px(12).pb(8).gap(8).children(reqs.map((req) => this.permission(t, req)));
   }
 
+  /**
+   * @param {Theme} t
+   * @param {State} s
+   * @param {boolean} ended
+   */
   composer(t, s, ended) {
     const list = this.matches(this.text);
     return v_flex()
@@ -795,7 +954,7 @@ export default class Acp extends View {
   }
 
   render() {
-    const t = theme();
+    const t = /** @type {Theme} */ (theme());
     const s = this.model.state;
     const term = this.term();
     const ended = this.phase === "ended" || this.model.ended || (Boolean(term) && term.state !== "live");
@@ -815,7 +974,7 @@ export default class Acp extends View {
       .text_color(t.foreground)
       .text_size(12.5)
       .child(this.header(t, s, st, ended))
-      .when(Boolean(trouble), (el) => el.child(div().flex_none().px(10).py(4).text_size(11.5).bg(t.ansi1 + "22").text_color(t.ansi1).truncate().child(trouble)))
+      .when(Boolean(trouble), (el) => el.child(div().flex_none().px(10).py(4).text_size(11.5).bg(`${t.ansi1}22`).text_color(t.ansi1).truncate().child(trouble)))
       .child(this.transcript(t, s))
       .child(this.permissions(t, s))
       .child(this.composer(t, s, ended));

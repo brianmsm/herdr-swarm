@@ -175,6 +175,15 @@ export class Bridge {
     try {
       await this.startAgent();
     } catch (err) {
+      // An agent that died during startup closes the connection first; its exit
+      // event carries the better reason and usually follows within a tick, so
+      // give onAgentExit the same chance onConnectionClosed gives it.
+      const child = this.child;
+      // A child that never spawned (ENOENT) gets no exit event: nothing to wait for.
+      if (child && child.pid !== undefined) {
+        await settle(() => child.exitCode !== null || child.signalCode !== null, 500);
+      }
+      if (this.closing) return;
       const reason = `${err instanceof Error ? err.message : String(err)}${this.stderrNote()}`;
       await this.fail(reason);
       return;
@@ -639,7 +648,8 @@ export class Bridge {
   /** Close stdin, then SIGTERM, then SIGKILL, within `budgetMs`. */
   private async endChild(budgetMs: number): Promise<void> {
     const child = this.child;
-    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    if (!child || child.pid === undefined || child.exitCode !== null || child.signalCode !== null)
+      return;
     const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
     const step = Math.max(200, Math.floor(budgetMs / 3));
     try {

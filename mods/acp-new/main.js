@@ -6,12 +6,34 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { exec, focused, panes, spaces, home, run, props, closeOverlay, theme } from "herdr";
 
+/** @typedef {import("gpui-kit").Context} Context */
+/** @typedef {import("gpui-kit").AsyncContext} AsyncContext */
+/** @typedef {import("gpui-kit").KeyEvent} KeyEvent */
+/** Theme colours are hex, which the colour setters want; `theme()` only says `string`. */
+/** @typedef {Record<string, import("gpui-kit").Color>} Theme */
+/** An agent to offer: a row of `herdr-swarm agents --json` boiled down, or the mock. */
+/** @typedef {{ name: string, description: string, installed: boolean, mock?: boolean }} Agent */
+/**
+ * A row of `herdr-swarm agents --json` (src/agents.ts `AgentStatus`), read leniently:
+ * another shape may name the agent `id`, say `available`, or carry a `title`.
+ * @typedef {{ name?: string, id?: string, installed?: boolean, available?: boolean, install?: string, description?: string, title?: string, command?: string | string[] }} AgentRow
+ */
+/** What a `catch` holds: an Error, or whatever was thrown. */
+/** @typedef {{ message?: string }} Thrown */
+
 const INSTALL = "In the herdr-swarm repo run `pnpm install && pnpm build`, then put dist/herdr-swarm.js on your PATH as `herdr-swarm` (for example a symlink in ~/.local/bin).";
+/** @type {Agent} */
 const MOCK = { name: "mock", description: "A canned bridge for trying the pane (tools/mock-bridge.mjs)", installed: true, mock: true };
 
-// `herdr-swarm agents --json` as a list of { name, description, installed }.
+/**
+ * `herdr-swarm agents --json` as a list of { name, description, installed }.
+ * @param {string} text
+ * @returns {Agent[]}
+ */
 function parseAgents(text) {
+  // JSON.parse: a list, `{ agents: [...] }`, or a map by name.
   const raw = JSON.parse(text);
+  /** @type {AgentRow[]} */
   const list = Array.isArray(raw) ? raw : Array.isArray(raw?.agents) ? raw.agents : Object.entries(raw ?? {}).map(([name, v]) => ({ name, ...(v ?? {}) }));
   return list
     .map((a) => ({
@@ -24,10 +46,17 @@ function parseAgents(text) {
 }
 
 export default class AcpNew extends View {
+  /**
+   * @param {import("gpui-shell").Props | undefined} _props
+   * @param {AsyncContext} cx
+   */
   init(_props, cx) {
+    /** @type {Agent[] | null | undefined} */
     this.agents = undefined; // undefined: looking; null: herdr-swarm missing
     this.failure = ""; // herdr-swarm ran and failed
+    /** @type {string | null} */
     this.agent = null;
+    /** @type {"bypass" | "parent"} */
     this.permissions = "bypass";
     this.error = "";
     const tab = focused()?.tab;
@@ -63,7 +92,7 @@ export default class AcpNew extends View {
       } catch (e) {
         // Only a program that cannot start is missing.
         this.agents = null;
-        this.missing = String(e?.message ?? e);
+        this.missing = String(/** @type {Thrown} */ (e)?.message ?? e);
         this.agent = MOCK.name;
         return cx.notify();
       }
@@ -71,7 +100,7 @@ export default class AcpNew extends View {
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `herdr-swarm exited ${r.code}`);
         this.agents = [...parseAgents(r.stdout), MOCK];
       } catch (e) {
-        this.failure = String(e?.message ?? e);
+        this.failure = String(/** @type {Thrown} */ (e)?.message ?? e);
         this.agents = [MOCK];
       }
       this.agent = this.agents.find((a) => a.installed)?.name ?? null;
@@ -83,6 +112,7 @@ export default class AcpNew extends View {
     closeOverlay(props().overlay);
   }
 
+  /** @param {Context} cx */
   spawn(cx) {
     const agent = this.agent;
     if (!agent) {
@@ -97,6 +127,10 @@ export default class AcpNew extends View {
     run("tab.new", { name, space: f?.space, mod: "acp", props: { spawn: { agent, task: task || undefined, permissions: this.permissions, cwd } } });
   }
 
+  /**
+   * @param {KeyEvent} e
+   * @param {Context} cx
+   */
   key(e, cx) {
     if (e.key === "escape") {
       this.close();
@@ -108,10 +142,21 @@ export default class AcpNew extends View {
     }
   }
 
+  /**
+   * @param {Theme} t
+   * @param {string} text
+   */
   field(t, text) {
     return div().text_size(11.5).text_color(t.dim).child(text);
   }
 
+  /**
+   * @param {Theme} t
+   * @param {string} id
+   * @param {string} label
+   * @param {"bypass" | "parent"} value
+   * @param {string} hint
+   */
   radio(t, id, label, value, hint) {
     const on = this.permissions === value;
     return h_flex()
@@ -136,6 +181,7 @@ export default class AcpNew extends View {
       .child(div().text_size(10.5).text_color(t.dim).child(hint));
   }
 
+  /** @param {Theme} t */
   agentList(t) {
     if (this.agents === undefined) return div().px(8).py(6).text_color(t.dim).child("Asking herdr-swarm for its agents…");
     const list = this.agents ?? [MOCK];
@@ -176,8 +222,15 @@ export default class AcpNew extends View {
   }
 
   render() {
-    const t = theme();
+    const t = /** @type {Theme} */ (theme());
+    /** @param {boolean} focusedNow */
     const box = (focusedNow) => div().rounded(7).border_1().border_color(focusedNow ? t.accent : t.input).bg(t.background);
+    /**
+     * @param {string} id
+     * @param {string} label
+     * @param {boolean} primary
+     * @param {(cx: Context) => void} action
+     */
     const button = (id, label, primary, action) =>
       h_flex()
         .id(id)

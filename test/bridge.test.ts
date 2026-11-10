@@ -450,6 +450,21 @@ describe("bridge", () => {
     expect(parseReports(bridge.stdout()).map((r) => r.state)).toEqual(["error", "clear"]);
   });
 
+  it("fails fast when the agent command does not exist", async () => {
+    const registry = JSON.parse(readFileSync(sb.config, "utf8")) as {
+      agents: Record<string, Record<string, unknown>>;
+    };
+    registry.agents.missing = { command: "/nonexistent/acp-adapter", args: [] };
+    writeFileSync(sb.config, JSON.stringify(registry));
+    bridge = await startBridge(sb, [], {}, "missing");
+    // A child that never spawned has no exit event to wait for: no settle, no grace.
+    const started = Date.now();
+    expect(await bridge.exited).toEqual({ code: 1, signal: null });
+    expect(Date.now() - started).toBeLessThan(400);
+    expect(bridge.stdout()).toContain("herdr-swarm: spawn /nonexistent/acp-adapter ENOENT");
+    expect(parseReports(bridge.stdout()).map((r) => r.state)).toEqual(["error", "clear"]);
+  });
+
   it("exits 0 on SIGTERM and 1 on kill", async () => {
     bridge = await startBridge(sb);
     const { c } = await connectBridge(bridge);
