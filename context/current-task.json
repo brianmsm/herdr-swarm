@@ -5,11 +5,11 @@
   "current_task_id": "design-docs",
   "status": "pending",
   "branch": "feat/shepherd-01XGKqQz",
-  "notes": "Nothing built yet. The plan's `design` object and `notes` hold the decisions and the facts verified live; task 1 writes them into docs/design.md and docs/bridge-protocol.md. Items outside the plan (push, PR, install, live run, remote check) are in context/shepherd-HANDOFF.md, which is local only and never committed.",
+  "notes": "Nothing built yet. The plan's `design` object and `notes` hold the decisions and the facts verified live; task 1 writes them into docs/design.md and docs/bridge-protocol.md. Items outside the plan (push, PR, install, live run, remote check) are in context/shepherd-HANDOFF.md, which is local only and never committed. PR #10 is merged and this branch is rebased onto it: read the AGENTS.md index of the directory you work in (root, src/, test/, mods/).",
   "verification_commands": [
     "git branch --show-current   # expected: feat/shepherd-01XGKqQz",
     "git status --short          # expected: empty",
-    "git log --oneline -1        # expected: the plan commit on top of edbe914",
+    "git log --oneline -4        # expected: plan commits on top of d73fc6a (merge of PR #10)",
     "script/test                 # expected: 15 files, 119 tests pass before any work"
   ]
 }

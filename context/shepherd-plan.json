@@ -230,6 +230,6 @@
     "Every event batch is a turn in the shepherd's single ACP session. How the adapters handle a context that fills over a long run was not checked.",
     "Working rules for every task: tests use the fake hc only; read-only real `hc` commands are fine, but never kill, rm, label or send to a terminal you did not start; never run script/install, script/dock-swarm or script/install-remote, and never write under `~/.config/herdr-app`, `~/.config/herdr-core`, `~/.local/bin` or `~/.herdr`; check mods on scratch copies. Commit each task on the feature branch with a conventional-commit message; do not push.",
     "Repo constraints (AGENTS.md): plain node type stripping, so no enums, parameter properties or namespaces; imports use `.ts`; mods are plain JS with JSDoc under a strict jsconfig; `@a2a-js/sdk` only through `.`, `./server`, `./client`.",
-    "PR #10 (docs/agents-index) splits AGENTS.md into root, src/, test/ and mods/ indexes. Once it is merged, rebase this branch onto origin/main before working, read the index for the directory you work in, and keep those indexes current in the same commit as the change. If it is not merged, the single root AGENTS.md is the index."
+    "PR #10 is merged and this branch is rebased onto it: AGENTS.md is split into root, src/, test/ and mods/ indexes. Read the index for the directory you work in and keep those indexes current in the same commit as the change."
   ]
 }
