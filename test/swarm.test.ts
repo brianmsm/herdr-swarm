@@ -1,0 +1,492 @@
+import { execFile } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import type { State } from "../src/state.ts";
+import {
+  answerPermission,
+  cancel,
+  FINISHED_MAX,
+  formatSwarm,
+  formatTranscript,
+  isBridge,
+  kill,
+  listSwarm,
+  prompt,
+  read,
+  spawnChild,
+  wait,
+  whoami,
+} from "../src/swarm.ts";
+import { startFakeHc, type FakeHc } from "./fake-hc.ts";
+import { CLI, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
+
+const execFileAsync = promisify(execFile);
+
+let sb: Sandbox;
+let fake: FakeHc;
+let savedEnv: NodeJS.ProcessEnv;
+
+beforeAll(async () => {
+  sb = makeSandbox();
+  // `slow`: the fake agent with a 10 s session/set_mode, so its bridge reports no
+  // status for that long after publishing its port.
+  const registry = JSON.parse(readFileSync(sb.config, "utf8")) as {
+    agents: Record<string, Record<string, unknown>>;
+  };
+  registry.agents.slow = { ...registry.agents.fake, env: { FAKE_SET_MODE_DELAY_MS: "10000" } };
+  writeFileSync(sb.config, JSON.stringify(registry));
+  fake = await startFakeHc(sb.dir, { env: sb.env });
+  // A template whose program is the bridge with the fake agent.
+  const templates = path.join(fake.home, ".config", "herdr-core", "templates");
+  mkdirSync(templates, { recursive: true });
+  writeFileSync(
+    path.join(templates, "reviewer.md"),
+    "---\nname: reviewer\ndescription: Reviews code\ncommand: herdr-swarm run fake\n---\nYou review code.\nReport findings.\n",
+  );
+  // The test process is the caller: it lives in t1, a bridge started under the fake hc.
+  const parent = await fake.run(["herdr-swarm", "run", "fake"], ["--cwd", sb.work]);
+  expect(parent.address).toBe("t1");
+  savedEnv = { ...process.env };
+  for (const key of Object.keys(process.env)) if (key.startsWith("HC_")) delete process.env[key];
+  process.env.PATH = `${fake.binDir}${path.delimiter}${process.env.PATH ?? ""}`;
+  process.env.HOME = fake.home;
+  process.env.HERDR_SWARM_CONFIG = sb.config;
+  process.env.HC_TERMINAL_ID = "t1";
+  process.env.HC_TERMINAL_SOCKET = fake.socketPath;
+  process.env.HC_SCOPE = "fake";
+  await waitForPort("t1");
+});
+
+afterAll(async () => {
+  process.env = savedEnv;
+  await fake.close();
+  sb.cleanup();
+});
+
+async function waitForPort(address: string): Promise<void> {
+  for (let i = 0; i < 100; i++) {
+    if (fake.get(address)?.labels["herdr.swarm.port"]) return;
+    await sleep(100);
+  }
+  throw new Error(`${address} published no port`);
+}
+
+/** A bridge child of t1 whose fake agent sees `env` (the lib cannot set a child's env). */
+async function bridgeWithEnv(env: Record<string, string>, args: string[] = []): Promise<string> {
+  const assignments = Object.entries(env)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(" ");
+  const line = `${assignments} exec herdr-swarm run fake ${args.join(" ")}`;
+  const started = await fake.run(["sh", "-c", line], ["--no-notify", "--cwd", sb.work], "t1");
+  const address = started.address as string;
+  await waitForPort(address);
+  for (let i = 0; i < 100 && !fake.get(address)?.status; i++) await sleep(100);
+  return address;
+}
+
+async function readUntil(terminal: string, needle: string, ms = 5000): Promise<string> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const { text } = await read(terminal, { turns: 5 });
+    if (text.includes(needle) || Date.now() > deadline) return text;
+    await sleep(100);
+  }
+}
+
+describe("swarm library", () => {
+  it("knows its own terminal and recognises bridges", async () => {
+    expect(whoami()).toBe("t1");
+    expect(isBridge({ address: "x", labels: { "herdr.swarm": "acp" } })).toBe(true);
+    expect(isBridge({ address: "x", labels: {} })).toBe(false);
+    const idle = await wait(["t1"], 5);
+    expect(idle[0]).toMatchObject({ terminal: "t1", settled: true, reason: "idle", turn: 0 });
+  });
+
+  it("spawns a child bridge, prompts it, waits, reads and lists it under the caller", async () => {
+    const child = await spawnChild({ agent: "fake", task: "ping", name: "worker", cwd: sb.work });
+    expect(child).toEqual({
+      terminal: "t2",
+      agent: "fake",
+      name: "worker",
+      parent: "t1",
+      cwd: sb.work,
+      permissions: "bypass",
+    });
+    const t = fake.get("t2")!;
+    expect(t.argv.slice(0, 3)).toEqual(["herdr-swarm", "run", "fake"]);
+    expect(t.notify).toBe(false);
+    expect(t.labels).toMatchObject({ "herdr.swarm": "acp", "herdr.swarm.agent": "fake" });
+
+    const [done] = await wait(["t2"], 10);
+    expect(done).toMatchObject({
+      terminal: "t2",
+      settled: true,
+      reason: "turn_end",
+      status: "done",
+      stopReason: "end_turn",
+      turn: 1,
+      reply: "pong",
+      pendingPermissions: [],
+      exit: null,
+    });
+
+    const transcript = await read("t2");
+    expect(transcript.text).toBe("> ping\npong\n[execute] Fake tool (completed)\n\n-- end_turn --");
+
+    const res = await prompt("t2", "again");
+    expect(res).toEqual({ turn: 2 });
+    const [second] = await wait(["t2"], 10);
+    expect(second).toMatchObject({ settled: true, reason: "turn_end", turn: 2, reply: "pong" });
+    const two = await read("t2", { turns: 2 });
+    expect(two.text).toContain("> ping\n");
+    expect(two.text).toContain("> again\n");
+    const small = await read("t2", { maxChars: 12 });
+    expect(small.text).toMatch(/^\[truncated\]\n.{12}$/s);
+
+    const members = await listSwarm();
+    expect(members.map((m) => [m.terminal, m.parent, m.depth])).toEqual([
+      ["t1", null, 0],
+      ["t2", "t1", 1],
+    ]);
+    expect(members[1]).toMatchObject({
+      agent: "fake",
+      name: "worker",
+      status: "done",
+      permissions: "bypass",
+      cwd: sb.work,
+      state: "live",
+      bridge: true,
+    });
+    expect(formatSwarm(members)).toBe(
+      [
+        `t1    fake  -       idle  bypass  ${sb.work}`,
+        `  t2  fake  worker  done  bypass  ${sb.work}`,
+      ].join("\n"),
+    );
+    const { stdout } = await execFileAsync(process.execPath, [CLI, "ls"], { env: process.env });
+    expect(stdout).toBe(`${formatSwarm(members)}\n`);
+    const json = await execFileAsync(process.execPath, [CLI, "ls", "--json"], { env: process.env });
+    expect(JSON.parse(json.stdout)).toEqual(members);
+  });
+
+  it("races terminals, cancels a running turn, and kills gracefully then by force", async () => {
+    // Far longer than the quick child needs even on a loaded machine: the race must
+    // end because quick settled, not because slow finished its turn.
+    const slow = await bridgeWithEnv({ FAKE_DELAY_MS: "20000" });
+    const quick = await spawnChild({ agent: "fake", cwd: sb.work, task: "go" });
+    await prompt(slow, "take your time");
+    const results = await wait([slow, quick.terminal], 10);
+    const byTerminal = Object.fromEntries(results.map((r) => [r.terminal, r]));
+    expect(byTerminal[quick.terminal]).toMatchObject({ settled: true, reason: "turn_end" });
+    expect(byTerminal[slow]).toMatchObject({
+      settled: false,
+      reason: "timeout",
+      status: "working",
+    });
+
+    await cancel(slow);
+    const [cancelled] = await wait([slow], 10);
+    expect(cancelled).toMatchObject({ settled: true, reason: "turn_end", stopReason: "cancelled" });
+
+    await kill(slow);
+    expect(fake.get(slow)!.state).toBe("finished");
+    expect(fake.get(slow)!.exit_code).toBe(0);
+
+    await kill(quick.terminal, false);
+    expect(fake.get(quick.terminal)!.state).toBe("finished");
+    expect(fake.get(quick.terminal)!.exit_code).toBe(1);
+    const [gone] = await wait([quick.terminal], 5);
+    expect(gone).toMatchObject({ settled: true, reason: "exit", exit: { code: 1 } });
+    // Killing a finished terminal is a no-op.
+    await kill(quick.terminal);
+  });
+
+  it("holds a permission in parent mode and answers it", async () => {
+    const terminal = await bridgeWithEnv({ FAKE_PERMISSION: "1" }, ["--permissions", "parent"]);
+    expect(fake.get(terminal)!.labels["herdr.swarm.permissions"]).toBe("parent");
+    await prompt(terminal, "ping");
+    const blocked = (await wait([terminal], 10))[0]!;
+    expect(blocked).toMatchObject({ settled: true, reason: "permission", status: "blocked" });
+    expect(blocked.pendingPermissions).toHaveLength(1);
+    const request = blocked.pendingPermissions[0]!;
+    await answerPermission(terminal, request.requestId, "allow");
+    const [after] = await wait([terminal], 10);
+    expect(after).toMatchObject({ settled: true, reason: "turn_end", reply: "pong (allow)" });
+    await expect(answerPermission("t1", "nope", "allow")).rejects.toThrow(/unknown_request/);
+    await kill(terminal);
+  });
+
+  it("spawns a template and hc types the role body plus the task as the first prompt", async () => {
+    const child = await spawnChild({ template: "reviewer", task: "look at src", cwd: sb.work });
+    expect(child).toMatchObject({
+      agent: "reviewer",
+      template: "reviewer",
+      parent: "t1",
+      cwd: sb.work,
+      permissions: "bypass",
+      firstMessage: { sent: true },
+    });
+    const t = fake.get(child.terminal)!;
+    expect(t.template).toBe("reviewer");
+    const [done] = await wait([child.terminal], 10);
+    expect(done).toMatchObject({ settled: true, reason: "turn_end", reply: "pong" });
+    const text = (await read(child.terminal)).text;
+    expect(text).toContain(
+      '> <hc from="t1" reach="hc send t1 when done or stuck">You review code.\nReport findings.\n\nlook at src</hc>',
+    );
+    const members = await listSwarm();
+    const row = members.find((m) => m.terminal === child.terminal)!;
+    expect(row).toMatchObject({ template: "reviewer", agent: "fake", parent: "t1", depth: 1 });
+    await kill(child.terminal);
+  });
+
+  it("drives a plain status-reporting terminal through hc", async () => {
+    const tui = [
+      'process.stdout.write("\\x1b]7501;state=idle:app=tui\\x1b\\\\");',
+      'require("readline").createInterface({ input: process.stdin }).on("line", (line) => {',
+      "  if (!line.trim()) return;",
+      '  process.stdout.write("\\x1b]7501;state=working:app=tui\\x1b\\\\");',
+      '  process.stdout.write("got: " + line + "\\n");',
+      '  process.stdout.write("\\x1b]7501;state=done:app=tui\\x1b\\\\");',
+      "});",
+    ].join("\n");
+    const plain = await fake.run([process.execPath, "-e", tui], [], "t1");
+    const terminal = plain.address as string;
+    await sleep(300);
+    const sent = await prompt(terminal, "hello");
+    expect(sent).toMatchObject({ started: true });
+    const done = (await wait([terminal], 5))[0]!;
+    expect(done).toMatchObject({ settled: true, reason: "turn_end", status: "done", turn: 1 });
+    expect(done.reply).toContain('got: <hc from="t1">hello</hc>');
+    expect((await read(terminal)).text).toContain("got: ");
+    const members = await listSwarm();
+    expect(members.find((m) => m.terminal === terminal)).toMatchObject({
+      agent: "tui",
+      parent: "t1",
+      bridge: false,
+    });
+    await cancel(terminal);
+    await kill(terminal);
+    const [gone] = await wait([terminal], 5);
+    expect(gone).toMatchObject({ settled: true, reason: "exit" });
+    // Started without --no-notify: hc types the exit note into t1, which runs it as a prompt.
+    expect(await readUntil("t1", "exited (")).toContain(`> <hc>${terminal} exited (`);
+  });
+
+  it("sees a turn.end that arrives in the same chunk as the hello reply", async () => {
+    // A scripted bridge: hello shows turn 1 running, and the same write carries its
+    // turn.end; `state` afterwards has the finished turn. A client that listens
+    // only after hello returns would miss the turn.end and wait out the timeout.
+    const snapshot = (running: boolean): State => ({
+      status: { state: running ? "working" : "done" },
+      sessionId: "s",
+      turn: 1,
+      running,
+      queued: 0,
+      transcript: running
+        ? [{ turn: 1, role: "user", text: "hi" }]
+        : [
+            { turn: 1, role: "user", text: "hi" },
+            { turn: 1, role: "agent", text: "pong from the wire" },
+          ],
+      toolCalls: {},
+      plan: null,
+      modes: { available: [], current: null },
+      commands: [],
+      pendingPermissions: [],
+      lastStopReason: running ? null : "end_turn",
+      error: null,
+    });
+    const server = net.createServer((socket) => {
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => {
+        for (const line of chunk.split("\n").filter(Boolean)) {
+          const req = JSON.parse(line) as { id: number; method: string };
+          const reply = (result: unknown): string =>
+            `${JSON.stringify({ jsonrpc: "2.0", id: req.id, result })}\n`;
+          if (req.method === "hello") {
+            const params = { turn: 1, stopReason: "end_turn" };
+            const ended = { jsonrpc: "2.0", method: "turn.end", params };
+            socket.write(
+              `${reply({ bridge: {}, state: snapshot(true) })}${JSON.stringify(ended)}\n`,
+            );
+          } else if (req.method === "state") socket.write(reply(snapshot(false)));
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as net.AddressInfo).port;
+    // Registered with hc as a bridge: the port label and a token file are all wait needs.
+    const started = await fake.run(
+      ["sleep", "60"],
+      ["--no-notify", "--label", "herdr.swarm=acp", "--label", `herdr.swarm.port=${port}`],
+      "t1",
+    );
+    const terminal = started.address as string;
+    mkdirSync(path.join(fake.home, ".herdr", "swarm"), { recursive: true });
+    writeFileSync(path.join(fake.home, ".herdr", "swarm", `${terminal}.token`), "scripted\n");
+    try {
+      const [result] = await wait([terminal], 5);
+      expect(result).toMatchObject({
+        terminal,
+        settled: true,
+        reason: "turn_end",
+        status: "done",
+        stopReason: "end_turn",
+        turn: 1,
+        reply: "pong from the wire",
+      });
+    } finally {
+      await fake.cli(["kill", terminal]);
+      server.close();
+    }
+  });
+
+  it("stops the other waiters when one of them fails", async () => {
+    // A terminal that reports working for as long as it lives, driven through hc.
+    const busy = [
+      'process.stdout.write("\\x1b]7501;state=idle:app=busy\\x1b\\\\");',
+      'require("readline").createInterface({ input: process.stdin }).on("line", (line) => {',
+      '  if (line.trim()) process.stdout.write("\\x1b]7501;state=working:app=busy\\x1b\\\\");',
+      "});",
+    ].join("\n");
+    const plain = await fake.run([process.execPath, "-e", busy], ["--no-notify"], "t1");
+    const terminal = plain.address as string;
+    await sleep(300);
+    expect(await prompt(terminal, "go")).toMatchObject({ started: true });
+
+    // The unknown terminal rejects at once; the `hc wait` on the busy one must not run
+    // on to its 600 s timeout. The fake hc drops a wait whose hc client went away, so
+    // an orphan would still be pending there a second later.
+    const started = Date.now();
+    await expect(wait([terminal, "t99"], 600)).rejects.toThrow(/no terminal t99/);
+    expect(Date.now() - started).toBeLessThan(2000);
+    await sleep(1000);
+    expect(fake.get(terminal)!.waiters.size).toBe(0);
+    await kill(terminal, false);
+  });
+
+  it("rejects a spawn with both or neither of agent and template", async () => {
+    await expect(spawnChild({ agent: "fake", template: "reviewer" })).rejects.toThrow(
+      /exactly one/,
+    );
+    await expect(spawnChild({})).rejects.toThrow(/exactly one/);
+    await expect(spawnChild({ agent: "nope" })).rejects.toThrow(/unknown agent/);
+  });
+
+  it("reports a child that exits before its first status rather than calling it started", async () => {
+    // A socket kill broadcasts `exit` at once; a SIGTERM runs the bridge's graceful
+    // close, which must not report the session idle on its way out either. (The fake
+    // hc's own `kill` would SIGKILL after 1 s, before that close is through.)
+    const endings: [string, (address: string) => Promise<unknown>][] = [
+      ["kill requested", (address) => kill(address, false)],
+      ["SIGTERM", async (address) => process.kill(fake.get(address)!.pid!, "SIGTERM")],
+    ];
+    for (const [reason, end] of endings) {
+      const pending = spawnChild({ agent: "slow", cwd: sb.work });
+      pending.catch(() => undefined);
+      let slow = null as ReturnType<FakeHc["get"]> | null;
+      for (let i = 0; i < 100 && !slow; i++) {
+        slow = [...fake.state.terminals.values()].find(
+          (t) =>
+            t.state === "live" &&
+            t.labels["herdr.swarm.agent"] === "slow" &&
+            Boolean(t.labels["herdr.swarm.port"]),
+        );
+        if (!slow) await sleep(100);
+      }
+      const address = slow!.address;
+      // spawnChild connects as soon as the port label is up (it polls every 100 ms);
+      // after a moment it is waiting for the first status, which is still 10 s away.
+      await sleep(1000);
+      expect(slow!.status).toBeNull();
+      await end(address);
+      await expect(pending).rejects.toThrow(
+        new RegExp(
+          `^${address}: the agent exited before it was ready \\(${reason}\\)\nherdr-swarm `,
+        ),
+      );
+      for (let i = 0; i < 50 && fake.get(address)!.state !== "finished"; i++) await sleep(100);
+      expect(fake.get(address)!.state).toBe("finished");
+    }
+  }, 30_000);
+
+  it("refuses a template hc does not have instead of running it as a program", async () => {
+    // A misspelt name must not reach `hc run`, which would start `reviewr <task>`.
+    const before = fake.state.terminals.size;
+    await expect(spawnChild({ template: "reviewr", task: "look" })).rejects.toThrow(
+      'unknown template "reviewr" (known: reviewer)',
+    );
+    expect(fake.state.terminals.size).toBe(before);
+  });
+
+  it("lists every live terminal but fetches only the newest finished ones", async () => {
+    // Fifty short-lived children of t1: more finished terminals than the cap.
+    const spawned: string[] = [];
+    for (let i = 0; i < 50; i++) {
+      spawned.push((await fake.run(["true"], ["--no-notify"], "t1")).address as string);
+    }
+    const all = (): ReturnType<FakeHc["get"]>[] => spawned.map((a) => fake.get(a));
+    for (let i = 0; i < 100 && all().some((t) => t?.state !== "finished"); i++) await sleep(100);
+    expect(all().every((t) => t?.state === "finished")).toBe(true);
+
+    const live = [...fake.state.terminals.values()].filter((t) => t.state === "live");
+    const before = fake.state.commands.length;
+    const members = await listSwarm({ all: true });
+    const gets = fake.state.commands.slice(before).filter((c) => c[0] === "get");
+    expect(gets).toHaveLength(live.length + FINISHED_MAX);
+    for (const t of live) expect(members.map((m) => m.terminal)).toContain(t.address);
+    const finished = members.filter((m) => m.state === "finished").map((m) => m.terminal);
+    expect(finished).toHaveLength(FINISHED_MAX);
+    // hc lists oldest first: the tail of the fifty is kept, the head dropped.
+    expect(finished).toContain(spawned[49]);
+    expect(finished).not.toContain(spawned[0]);
+    expect((await listSwarm()).every((m) => m.state === "live")).toBe(true);
+  }, 20_000);
+});
+
+describe("formatTranscript", () => {
+  const state: State = {
+    status: { state: "done" },
+    sessionId: "s",
+    turn: 2,
+    running: false,
+    queued: 0,
+    transcript: [
+      { turn: 1, role: "user", text: "first" },
+      { turn: 1, role: "thought", text: "hmm" },
+      { turn: 1, role: "agent", text: "one" },
+      { turn: 2, role: "user", text: "second" },
+      { turn: 2, role: "agent", text: "two" },
+      { turn: 2, role: "tool", text: "Run ls", toolCallId: "tc" },
+      { turn: 2, role: "agent", text: " more" },
+    ],
+    toolCalls: {
+      tc: { toolCallId: "tc", title: "Run ls", kind: "execute", status: "failed", turn: 2 },
+    },
+    plan: null,
+    modes: { available: [], current: null },
+    commands: [],
+    pendingPermissions: [],
+    lastStopReason: "end_turn",
+    error: null,
+  };
+
+  it("prints the last turn like the PTY, without thoughts", () => {
+    expect(formatTranscript(state)).toBe(
+      "> second\ntwo\n[execute] Run ls (failed)\n more\n\n-- end_turn --",
+    );
+  });
+
+  it("prints several turns separated by blank lines and caps the tail", () => {
+    expect(formatTranscript(state, 2)).toBe(
+      "> first\none\n\n> second\ntwo\n[execute] Run ls (failed)\n more\n\n-- end_turn --",
+    );
+    expect(formatTranscript(state, 2, 10)).toBe("[truncated]\nnd_turn --");
+    expect(formatTranscript({ ...state, running: true }, 1)).not.toContain("-- end_turn --");
+  });
+});

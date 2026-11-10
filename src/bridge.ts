@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
-import readline from "node:readline";
+import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import {
   client,
@@ -11,6 +11,7 @@ import {
   type ClientConnection,
   type ContentBlock,
   type InitializeResponse,
+  type McpServerStdio,
   type PermissionOption,
   type RequestPermissionOutcome,
   type RequestPermissionRequest,
@@ -25,6 +26,7 @@ import { findOnPath, resolveAgent, type AgentEntry } from "./registry.ts";
 import { RingBuffer } from "./ring.ts";
 import { ERR, RpcError, RpcServer } from "./rpc-server.ts";
 import { StateStore, type PermissionRequest } from "./state.ts";
+import { PASTE_OFF, PASTE_ON, PromptReader } from "./stdin.ts";
 import { VERSION } from "./version.ts";
 
 export type Permissions = "bypass" | "parent";
@@ -36,6 +38,46 @@ export interface RunOptions {
   task?: string;
   mode?: string;
   name?: string;
+  /** Inject the `herdr-swarm` MCP server into the session (default true). */
+  swarmTools?: boolean;
+}
+
+/** The environment the swarm MCP server needs; Codex passes the child nothing else. */
+const MCP_ENV_KEYS = [
+  "HC_TERMINAL_ID",
+  "HC_TERMINAL_SOCKET",
+  "HC_SCOPE",
+  "PATH",
+  "HOME",
+  "HERDR_SWARM_CONFIG",
+  "XDG_CONFIG_HOME",
+];
+
+/**
+ * The `session/new` entry that starts `herdr-swarm mcp` from this same program.
+ * `toolTimeoutSeconds` (the registry's `mcpToolTimeout`) tells the server how
+ * long the agent lets a tool call run, so its `wait` answers before that.
+ */
+export function swarmMcpServer(
+  port: number,
+  env: NodeJS.ProcessEnv = process.env,
+  toolTimeoutSeconds?: number,
+): McpServerStdio {
+  const vars: { name: string; value: string }[] = [];
+  for (const name of MCP_ENV_KEYS) {
+    const value = env[name];
+    if (value !== undefined && value !== "") vars.push({ name, value });
+  }
+  vars.push({ name: "HERDR_SWARM_PARENT_PORT", value: String(port) });
+  if (toolTimeoutSeconds !== undefined && toolTimeoutSeconds > 0) {
+    vars.push({ name: "HERDR_SWARM_TOOL_TIMEOUT", value: String(toolTimeoutSeconds) });
+  }
+  return {
+    name: "herdr-swarm",
+    command: process.execPath,
+    args: [path.resolve(process.argv[1] ?? ""), "mcp"],
+    env: vars,
+  };
 }
 
 export const PROTOCOL_VERSION_BRIDGE = "1";
@@ -116,6 +158,11 @@ export class Bridge {
     this.writeToken();
     this.port = await this.server.listen();
     this.out(`herdr-swarm ${VERSION} · ${this.app} · ${this.opts.cwd} · port ${this.port}\n`);
+    // hc pastes template bodies and `hc send` text as one bracketed block.
+    this.raw(PASTE_ON);
+    // Queue the task before the port label goes out: a parent that waits for the
+    // label and then calls `wait` must never see an idle agent with nothing queued.
+    if (this.opts.task) this.enqueue(this.opts.task, undefined, "task");
     await this.label({
       "herdr.swarm": "acp",
       "herdr.swarm.agent": this.app,
@@ -123,7 +170,6 @@ export class Bridge {
       "herdr.swarm.permissions": this.opts.permissions,
     });
 
-    if (this.opts.task) this.enqueue(this.opts.task, undefined, "task");
     this.readStdin();
 
     try {
@@ -133,6 +179,10 @@ export class Bridge {
       await this.fail(reason);
       return;
     }
+    // A close or kill that arrived during startup is already ending the process
+    // (it rejected the pending request, which startAgent may have swallowed): the
+    // session must not be reported idle or pumped on the way out.
+    if (this.closing) return;
     this.report({ state: "idle" });
     this.pump();
   }
@@ -188,7 +238,9 @@ export class Bridge {
 
     const session = await conn.agent.request(methods.agent.session.new, {
       cwd: this.opts.cwd,
-      mcpServers: [],
+      mcpServers: this.swarmToolsEnabled()
+        ? [swarmMcpServer(this.port, process.env, this.entry.mcpToolTimeout)]
+        : [],
     });
     if (session.modes) {
       this.store.state.modes = {
@@ -450,15 +502,27 @@ export class Bridge {
 
   // ---- PTY ----------------------------------------------------------------
 
+  /** Off with `--no-swarm-tools`, a registry entry `mcp: false`, or `HERDR_SWARM_NO_MCP=1`. */
+  private swarmToolsEnabled(): boolean {
+    if (this.opts.swarmTools === false) return false;
+    if (this.entry.mcp === false) return false;
+    return process.env.HERDR_SWARM_NO_MCP !== "1";
+  }
+
   private readStdin(): void {
-    const rl = readline.createInterface({ input: process.stdin, terminal: false });
-    rl.on("line", (line) => {
-      const text = line.trim();
-      if (text && !this.closing) this.enqueue(text, undefined, "stdin");
+    const reader = new PromptReader((text) => {
+      if (!this.closing) this.enqueue(text, undefined, "stdin");
     });
-    rl.on("error", () => {
+    process.stdin.on("data", (chunk: Buffer) => reader.feed(chunk));
+    process.stdin.on("end", () => reader.end());
+    process.stdin.on("error", () => {
       /* stdin gone; the socket still works */
     });
+  }
+
+  /** Write a terminal control sequence to the PTY unchanged. */
+  private raw(seq: string): void {
+    if (process.stdout.writable) process.stdout.write(seq);
   }
 
   /** Write agent-supplied text to the PTY with control characters removed, so an agent
@@ -605,7 +669,8 @@ export class Bridge {
   private async finish(code: number, reason: string): Promise<void> {
     this.terminals.killAll();
     this.server.broadcast("exit", { code, reason });
-    if (process.stdout.writable) process.stdout.write(oscClear());
+    this.raw(PASTE_OFF);
+    this.raw(oscClear());
     await this.server.close();
     this.removeToken();
     await flushStdout();

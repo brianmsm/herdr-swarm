@@ -4,17 +4,21 @@ import { parseArgs } from "node:util";
 import { formatAgents, listAgents } from "./agents.ts";
 import { runBridge, type Permissions } from "./bridge.ts";
 import { parseCtlArgs, runCtl } from "./ctl.ts";
+import { runMcp } from "./mcp.ts";
 import { runSpawn } from "./spawn.ts";
+import { formatSwarm, listSwarm } from "./swarm.ts";
 import { ensureNodeOnPath } from "./paths.ts";
 import { VERSION } from "./version.ts";
 
 const USAGE = `herdr-swarm ${VERSION}
 
 usage:
-  herdr-swarm run <agent> [--cwd DIR] [--permissions bypass|parent] [--task TEXT] [--mode ID] [--name NAME]
+  herdr-swarm run <agent> [--cwd DIR] [--permissions bypass|parent] [--task TEXT] [--mode ID] [--name NAME] [--no-swarm-tools]
   herdr-swarm agents [--json]
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
   herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME]
+  herdr-swarm ls [--json] [--all]
+  herdr-swarm mcp
 `;
 
 function permissions(value: string | undefined): Permissions {
@@ -41,12 +45,14 @@ async function main(argv: string[]): Promise<number> {
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
+        allowNegative: true,
         options: {
           cwd: { type: "string" },
           permissions: { type: "string" },
           task: { type: "string" },
           mode: { type: "string" },
           name: { type: "string" },
+          "swarm-tools": { type: "boolean" },
         },
       });
       const agent = positionals[0];
@@ -58,6 +64,7 @@ async function main(argv: string[]): Promise<number> {
         ...(values.task !== undefined ? { task: values.task } : {}),
         ...(values.mode !== undefined ? { mode: values.mode } : {}),
         ...(values.name !== undefined ? { name: values.name } : {}),
+        ...(values["swarm-tools"] !== undefined ? { swarmTools: values["swarm-tools"] } : {}),
       };
       await runBridge(opts);
       return 0;
@@ -72,6 +79,19 @@ async function main(argv: string[]): Promise<number> {
     }
     case "ctl":
       return runCtl(parseCtlArgs(rest));
+    case "mcp":
+      if (rest.length > 0) throw new Error("mcp takes no arguments");
+      return runMcp();
+    case "ls": {
+      const { values } = parseArgs({
+        args: rest,
+        options: { json: { type: "boolean" }, all: { type: "boolean" } },
+      });
+      const members = await listSwarm({ all: values.all === true });
+      const text = values.json ? JSON.stringify(members, null, 2) : formatSwarm(members);
+      if (text) process.stdout.write(`${text}\n`);
+      return 0;
+    }
     case "spawn": {
       const { values, positionals } = parseArgs({
         args: rest,

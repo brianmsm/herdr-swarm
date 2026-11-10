@@ -1,0 +1,188 @@
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { startFakeHc, type FakeHc } from "./fake-hc.ts";
+import { CLI, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
+
+interface ToolResult {
+  content: { type: string; text?: string }[];
+  structuredContent?: Record<string, unknown>;
+  isError?: boolean;
+}
+
+let sb: Sandbox;
+let fake: FakeHc;
+let client: Client;
+let stderr = "";
+
+/** A transport running `herdr-swarm mcp` from source as terminal t1, under the fake hc. */
+function serverTransport(extraEnv: Record<string, string> = {}): StdioClientTransport {
+  return new StdioClientTransport({
+    command: process.execPath,
+    args: [CLI, "mcp"],
+    cwd: sb.work,
+    env: {
+      PATH: `${fake.binDir}${path.delimiter}${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ""}`,
+      HOME: fake.home,
+      HERDR_SWARM_CONFIG: sb.config,
+      HC_TERMINAL_ID: "t1",
+      HC_TERMINAL_SOCKET: fake.socketPath,
+      HC_SCOPE: "fake",
+      ...extraEnv,
+    },
+    stderr: "pipe",
+  });
+}
+
+async function call(name: string, args: Record<string, unknown> = {}): Promise<ToolResult> {
+  return (await client.callTool({ name, arguments: args })) as ToolResult;
+}
+
+function text(res: ToolResult): string {
+  return res.content.map((c) => c.text ?? "").join("");
+}
+
+beforeAll(async () => {
+  sb = makeSandbox();
+  fake = await startFakeHc(sb.dir, { env: sb.env });
+  const templates = path.join(fake.home, ".config", "herdr-core", "templates");
+  mkdirSync(templates, { recursive: true });
+  writeFileSync(
+    path.join(templates, "reviewer.md"),
+    "---\nname: reviewer\ndescription: Reviews code\ncommand: herdr-swarm run fake\n---\nYou review.\n",
+  );
+  // t1: the caller, a bridge around the fake agent, so it reports status like a real parent.
+  const parent = await fake.run(["herdr-swarm", "run", "fake"], ["--cwd", sb.work]);
+  expect(parent.address).toBe("t1");
+  for (let i = 0; i < 100 && !fake.get("t1")?.status; i++) await sleep(100);
+
+  const transport = serverTransport();
+  transport.stderr?.on("data", (d: Buffer) => (stderr += d.toString()));
+  client = new Client({ name: "mcp-test", version: "0.0.0" });
+  await client.connect(transport);
+});
+
+afterAll(async () => {
+  await client.close().catch(() => undefined);
+  await fake.close();
+  sb.cleanup();
+});
+
+describe("herdr-swarm mcp", () => {
+  it("lists the eight tools and tells the agent its terminal, agents and templates", async () => {
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(
+      ["answer_permission", "cancel", "kill", "list", "prompt", "read", "spawn", "wait"].sort(),
+    );
+    const spawn = tools.find((t) => t.name === "spawn")!;
+    expect(spawn.description).toContain("Returns at once");
+    expect(spawn.inputSchema).toMatchObject({ type: "object" });
+    const instructions = client.getInstructions() ?? "";
+    expect(instructions).toContain("terminal t1");
+    expect(instructions).toContain("- fake");
+    expect(instructions).toContain("- reviewer: Reviews code");
+  }, 20_000);
+
+  it("spawns, waits, reads, lists, prompts and kills a child", async () => {
+    const spawned = await call("spawn", { agent: "fake", task: "ping", cwd: "." });
+    expect(spawned.isError).toBeFalsy();
+    expect(spawned.structuredContent).toMatchObject({
+      terminal: "t2",
+      agent: "fake",
+      parent: "t1",
+      cwd: realpathSync(sb.work),
+      permissions: "bypass",
+    });
+    expect(JSON.parse(text(spawned))).toEqual(spawned.structuredContent);
+
+    const waited = await call("wait", { terminal: "t2", timeoutSeconds: 10 });
+    expect(waited.structuredContent).toMatchObject({
+      terminal: "t2",
+      settled: true,
+      reason: "turn_end",
+      status: "done",
+      turn: 1,
+    });
+    expect((waited.structuredContent as { reply: string }).reply).toContain("pong");
+
+    const transcript = await call("read", { terminal: "t2" });
+    expect((transcript.structuredContent as { text: string }).text).toContain("> ping\npong");
+
+    const listed = await call("list");
+    const terminals = (listed.structuredContent as { terminals: Record<string, unknown>[] })
+      .terminals;
+    expect(terminals.map((t) => [t.terminal, t.parent, t.depth])).toEqual([
+      ["t1", null, 0],
+      ["t2", "t1", 1],
+    ]);
+
+    const prompted = await call("prompt", { terminal: "t2", text: "again" });
+    expect(prompted.structuredContent).toEqual({ turn: 2 });
+    const both = await call("wait", { terminals: ["t2"], timeoutSeconds: 10 });
+    const results = (both.structuredContent as { results: Record<string, unknown>[] }).results;
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ terminal: "t2", settled: true, turn: 2 });
+
+    const killed = await call("kill", { terminal: "t2" });
+    expect(killed.isError).toBeFalsy();
+    expect(text(killed)).toBe("null");
+    expect(killed.structuredContent).toBeUndefined();
+    expect(fake.get("t2")!.state).toBe("finished");
+  }, 25_000);
+
+  it("returns isError results instead of throwing", async () => {
+    const both = await call("spawn", { agent: "fake", template: "reviewer" });
+    expect(both.isError).toBe(true);
+    expect(text(both)).toMatch(/exactly one of agent or template/);
+    const unknown = await call("read", { terminal: "t99" });
+    expect(unknown.isError).toBe(true);
+    expect(text(unknown)).toMatch(/no terminal t99/);
+    expect(stderr).not.toMatch(/Error:/);
+  });
+
+  it("caps wait under the agent's tool timeout when the bridge passed one", async () => {
+    // A child whose turn outlasts any cap; its env is set through the shell since
+    // the library cannot set a child's environment.
+    const slow = await fake.run(
+      ["sh", "-c", "FAKE_DELAY_MS=20000 exec herdr-swarm run fake"],
+      ["--no-notify", "--cwd", sb.work],
+      "t1",
+    );
+    const terminal = slow.address as string;
+    for (let i = 0; i < 100 && !fake.get(terminal)?.status; i++) await sleep(100);
+
+    // 15 s minus the 10 s margin: every wait ends within 5 s.
+    const capped = new Client({ name: "mcp-test-capped", version: "0.0.0" });
+    await capped.connect(serverTransport({ HERDR_SWARM_TOOL_TIMEOUT: "15" }));
+    try {
+      const { tools } = await capped.listTools();
+      expect(tools.find((t) => t.name === "wait")!.description).toContain("capped at 5 s");
+      const prompted = (await capped.callTool({
+        name: "prompt",
+        arguments: { terminal, text: "take your time" },
+      })) as ToolResult;
+      expect(prompted.structuredContent).toEqual({ turn: 1 });
+      const started = Date.now();
+      const waited = (await capped.callTool({
+        name: "wait",
+        arguments: { terminal, timeoutSeconds: 600 },
+      })) as ToolResult;
+      const elapsed = Date.now() - started;
+      expect(waited.structuredContent).toMatchObject({
+        terminal,
+        settled: false,
+        reason: "timeout",
+        status: "working",
+      });
+      expect(elapsed).toBeGreaterThanOrEqual(4900);
+      expect(elapsed).toBeLessThan(8000);
+      await capped.callTool({ name: "kill", arguments: { terminal, graceful: false } });
+      expect(fake.get(terminal)!.state).toBe("finished");
+    } finally {
+      await capped.close().catch(() => undefined);
+    }
+  }, 30_000);
+});

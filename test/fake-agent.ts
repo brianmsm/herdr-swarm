@@ -5,8 +5,10 @@
  * waits N ms before ending the turn (so `cancel` can be observed);
  * FAKE_ECHO=1 echoes the prompt as a user_message_chunk; FAKE_EXIT_ON=<text>
  * exits the process with code 3 when a prompt contains that text;
- * FAKE_SET_MODE_DELAY_MS=N makes session/set_mode take N ms.
+ * FAKE_SET_MODE_DELAY_MS=N makes session/set_mode take N ms;
+ * FAKE_RECORD_FILE=path writes the session/new params there as JSON.
  */
+import { writeFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import {
   agent,
@@ -47,7 +49,10 @@ const app = agent({ name: "fake-agent" })
     agentCapabilities: { sessionCapabilities: { close: {} } },
     agentInfo: { name: "fake-agent", version: "0.0.1" },
   }))
-  .onRequest(methods.agent.session.new, ({ client }) => {
+  .onRequest(methods.agent.session.new, ({ params, client }) => {
+    if (process.env.FAKE_RECORD_FILE) {
+      writeFileSync(process.env.FAKE_RECORD_FILE, JSON.stringify(params, null, 2));
+    }
     setTimeout(() => {
       void update(client, {
         sessionUpdate: "available_commands_update",
