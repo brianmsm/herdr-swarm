@@ -134,7 +134,7 @@
     {
       "id": "mod-shepherd",
       "name": "The shepherd mod: the human's console",
-      "status": "pending",
+      "status": "complete",
       "priority": 7,
       "blocked_by": "mcp-and-templates",
       "output_file": "mods/shepherd/main.js",
