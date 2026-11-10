@@ -37,7 +37,7 @@ gateway to agents outside Herdr (A2A).
 
 ```
 Herdr window
-  mods: acp (agent pane) · swarm board · spawn dialog
+  mods: acp (agent pane) · swarm board · spawn dialog · shepherd console
         │ TCP 127.0.0.1, newline JSON-RPC (docs/bridge-protocol.md)
 herdr-swarm (one binary)
   run <agent>   one ACP client per agent, started with `hc run`
@@ -45,7 +45,8 @@ herdr-swarm (one binary)
                 local port; reports OSC 7501; reads prompts from its PTY
   mcp           stdio MCP server injected into every session (phase 2)
                 tools: spawn, prompt, wait, read, cancel, kill, list,
-                answer_permission, remotes, delegate* (A2A)
+                answer_permission, remotes, delegate* (A2A);
+                adopt, release for a shepherd (phase 4)
   a2a           HTTP daemon under `hc run --keep` (phase 3)
                 server: Agent Card per role; client: call outside agents
 herdr-core (hc): terminals, parent/child, labels, status, machines
@@ -86,6 +87,8 @@ Use `parent` when the agent works in a potentially destructive area.
    templates in `~/.config/herdr-core/templates`.
 3. **Bridge out**: `herdr-swarm a2a` server and client; remote machines
    (bridges run there under `hc run --on`; controlled through `hc exec`).
+4. **Shepherd**: `herdr-swarm run --shepherd`, an orchestrator agent woken
+   by its members' events; `stop`, `adopt`, `release`; the `shepherd` mod.
 
 ## Phase 2: interlink
 
@@ -163,7 +166,8 @@ prompt.
 A sidebar mod built on Herdr's live `terminals()`: the swarm as rows,
 indented by `parent`, with status, agent, name and the last status
 message. Row actions: open (an `acp` tab attached to the terminal),
-prompt, cancel, kill. The header opens the spawn dialog.
+prompt, cancel, kill. The header opens the spawn dialog. Phase 4 adds
+the shepherd's mark and its adopted members (see "The other mods").
 
 ### Not in phase 2
 
@@ -332,8 +336,8 @@ configured to run against):
   must run in the GUI launchd session (`launchctl managername` prints
   `Aqua`). A core started over ssh runs in `Background`, where the login
   keychain is locked and keychain logins (claude) fail. `hc server
-  restart` keeps the old holder, so the check is a terminal (`hc run
-  --on m -- launchctl managername`), not `hc exec`;
+restart` keeps the old holder, so the check is a terminal (`hc run
+--on m -- launchctl managername`), not `hc exec`;
   `script/install-remote` runs it and warns.
 
 Design: machines inside one swarm are hc's business; A2A is for agents
@@ -353,7 +357,7 @@ outside it. The "daemon proxies their ports" idea is dropped.
   `HERDR_SWARM_WAIT_CHUNK_SECONDS` shortens them for tests) until the
   caller's timeout or signal. Readiness after spawn is read from `hc get
 <m>/tX`, polled: the port label, then the first status report (`hc
-  wait` would sit out a first turn already running). A template spawn
+wait` would sit out a first turn already running). A template spawn
   checks the template on that machine (`hc exec --on m -- hc templates
 --json`).
 - When the exec finds no `herdr-swarm` there (hc's `spawn_failed`, or
@@ -366,7 +370,7 @@ outside it. The "daemon proxies their ports" idea is dropped.
 - `script/install-remote <m>` puts herdr-swarm there: node found through
   a login shell (`hc exec --on m -- sh -lc`), the bundle, a wrapper
   pinning that node and the missing templates written with `hc file
-  write --on`. The registry looks for a bare command off PATH in
+write --on`. The registry looks for a bare command off PATH in
   `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and node's own
   directory, here and in the bridge there.
 - Verification: the fake hc simulates one machine (`--on`, prefixed
@@ -379,6 +383,422 @@ outside it. The "daemon proxies their ports" idea is dropped.
 REST and gRPC bindings; push notifications; the extended card; file and
 data parts; A2A children in `parent` permission mode; token-level
 streaming of agent text.
+
+## Phase 4: shepherd
+
+A shepherd is an agent that runs a group of other agents towards a goal a
+person gave it. It is an ordinary bridge started with `--shepherd`:
+`herdr-swarm run <agent> --shepherd` (`herdr-swarm spawn` passes the flag
+through). The bridge watches the shepherd's members through herdr-core's
+event stream and turns their news into prompts on its own turn queue. The
+agent acts with the swarm tools it already has. The router lives in the
+bridge, not in a mod or a daemon, so it works with the Herdr window closed.
+
+Without a shepherd, an orchestrating agent has to call `wait` in a loop,
+which holds its turn open and hides it from the person. With one, the
+agent ends its turn and the next event starts a new one.
+
+Everything in this phase is built: the watcher
+(`src/shepherd.ts`), shepherd mode in the bridge (`--shepherd`, the event
+buffer and event turns, `State.shepherd`, the status rule), and the
+controls: pause and resume, Stop, the cleanup on Kill, adopt and release,
+over the socket and as the commands `stop`, `adopt` and `release`, and the
+agent's side: the shepherd mode of the MCP server and the two templates,
+the console (`mods/shepherd`), and what the `acp` pane, the spawn dialog
+and the swarm board show of a shepherd.
+
+### Facts this phase rests on
+
+Seen live on 2026-11-09 with hc 0.1.19 and herdr-app 0.1.14.
+
+- `hc events --json [--children-of <t>] [--label k=v]...` prints one JSON
+  object per line and stays open. The first line is a snapshot
+  `{"channel": null, "seq": 204, "terminals": [...]}` of the matching
+  terminals. Every later line is
+  `{"jsonrpc": "2.0", "method": "event", "params": {type, terminal, seq,
+data}}`.
+- Event types and their `data`: `created` (the full terminal record),
+  `status` (`{status: {app, state, kind?, msg?} | null, reported,
+records}`; a status cleared at exit arrives as `status: null`), `turn`
+  (`{state, turn}`), `labels` (`{labels}`), `finished` (`{exit_code,
+finished_ms, reason, signal}`), `removed`. The underlying
+  `events.subscribe` also sends `heartbeat` every 15 s, and `missed` plus
+  a fresh snapshot to a subscriber that fell behind.
+- `--children-of <t>` matches direct children only: a grandchild produced
+  no events. For a terminal that does not exist, `hc events` prints a
+  `not_found` error and exits 1. Whether `--children-of` and `--label`
+  together mean both or either was not checked; the help text reads as
+  both.
+- `hc kill` of a parent finishes its children and their children too
+  (reason `killed`), unless they were started with `--outlive-parent`.
+  A finished terminal's record has `status: null` and a `reason` of
+  `exited` or `killed`.
+- `hc label <t> key=` removes a label.
+- hc sets `parent` once, at start. A running terminal cannot be given a
+  new parent.
+- Not verified: members on another machine. Whether events and the kill
+  cascade cross machines is unknown. Remote members go through the
+  existing remote paths (`src/remote.ts`) and are not tested live.
+
+### Membership
+
+A shepherd's members are:
+
+- its direct children: terminals whose hc `parent` is the shepherd's
+  terminal (`via: "child"`);
+- adopted terminals: those carrying the label
+  `herdr.swarm.shepherd=<shepherd address>` (`via: "adopted"`). Since
+  `parent` cannot change, adoption can only be a label.
+
+A terminal that is both counts once, as a child. Grandchildren are not
+members: a child that is itself a shepherd handles its own subtree. The
+shepherd's own terminal is never a member.
+
+A member is a bridge (`kind: "bridge"`, its terminal carries
+`herdr.swarm=acp`) or any other terminal (`kind: "tui"`). Its `agent` is
+the label `herdr.swarm.agent`, else the status `app`, else the template,
+else the program name, else `unknown`.
+
+A shepherd bridge sets `herdr.swarm.role=shepherd` on its own terminal.
+A `herdr.swarm.shepherd` label is stale when the terminal it names is not
+live or does not carry `herdr.swarm.role=shepherd`; every reader (adopt,
+the mods) treats a stale label as no shepherd.
+
+Shepherd mode needs an hc terminal: without `HC_TERMINAL_ID` the bridge
+fails at start with a message.
+
+### Event source
+
+The watcher (`src/shepherd.ts`) starts once the session accepts prompts
+and runs two long-lived processes:
+
+```
+hc events --json --children-of <me>
+hc events --json --label herdr.swarm.shepherd=<me>
+```
+
+Two, because one process with both filters would most likely match only
+terminals that satisfy both. It keeps one member map keyed by address,
+fed by both streams. It opens no sockets to members: an event says that
+something happened, and the details are fetched on demand with the swarm
+library (`src/swarm.ts`), which already handles bridges, TUI agents and
+remote machines.
+
+A member that both streams carry (a child that also has the label) gets
+every event twice; hc numbers its events, and the watcher applies each
+number once per terminal. The two processes are read independently, so a
+snapshot of one can be older than an event the other already delivered;
+such a snapshot does not undo the event. Only a stream whose own numbers
+go backwards means that the core counts from the start again.
+
+`close` ends both processes. An exit that never gets there (an uncaught
+error) ends them too, from the process's `exit` event. After SIGKILL the
+bridge can do nothing about them; whether they then end with the terminal
+was not checked.
+
+When an `hc events` process exits (a core restart or update) the watcher
+restarts it after 1 s, then 2 s, 5 s and then every 10 s, and reconciles
+from the new snapshot: a member that vanished produces `exit` (or `left`,
+when `hc get` shows it live without the label), a new one `joined`, and a
+status that changed while disconnected produces its event once. The first
+snapshot is handled the same way, so a terminal that is already a member
+when the watcher starts produces `joined`; the status it has then is not
+an event.
+
+### Events
+
+The watcher turns hc events into six kinds. `working` and `idle` are
+tracked on the member and produce nothing.
+
+| Event     | When                                              | Carries                                                  |
+| --------- | ------------------------------------------------- | -------------------------------------------------------- |
+| `joined`  | a child is created, or a terminal gains the label | the member                                               |
+| `left`    | an adopted member loses the label                 | the member                                               |
+| `done`    | a member's status becomes `done`                  | status msg, turn, the reply                              |
+| `blocked` | a member's status becomes `blocked`               | kind, status msg, a bridge's pending permission requests |
+| `error`   | a member's status becomes `error`                 | status msg                                               |
+| `exit`    | a member's terminal finishes or is removed        | reason, exit code                                        |
+
+A created child's `joined` waits for its first status report, at most
+1 s, and goes out before any other event about it: a bridge started from
+a template labels itself only once it runs, and the event should name
+its agent and kind. hc repeats status reports; `done` is an event only
+when the status becomes `done`, `blocked` and `error` when the status or
+its message changes. An `exit` whose terminal was removed without a
+`finished` event has the reason `removed`.
+
+Details are fetched before the event is handed on, one event at a time,
+so events keep their order:
+
+- `done`: the reply is the agent text of the member's last turn for a
+  bridge, and the tail of the screen (`hc read`) for a TUI member, capped
+  at its last 4000 characters. `read` gives the agent more.
+- `blocked` with kind `permission` on a bridge: its pending permission
+  requests (request id, title, options), so the agent can call
+  `answer_permission` straight from the event.
+- A fetch that fails, or takes longer than 15 s, does not drop the event:
+  it goes out with the status message and the failure in `enrichError`.
+
+A bridge with queued prompts reports `done` only when its queue empties,
+so a member that runs a burst of turns produces one `done`.
+
+Children are spawned with `--no-notify`, so hc's own exit notes do not
+arrive; these events replace them. A child may still report with
+`hc send`, which hc types into the shepherd's PTY as `<hc from="t7
+name">text</hc>` and the bridge runs as a prompt, so the same result can
+reach the agent twice. The shepherd's instructions say so.
+
+### Batching
+
+The bridge runs every queued prompt as its own turn, so events get their
+own buffer instead of the turn queue. The buffer is flushed when all of
+these hold: no turn is running, the turn queue is empty, delivery is not
+paused, and the buffer is not empty. A flush takes every buffered event
+and runs them as one turn with source `event`. Five children finishing
+while the shepherd is mid-turn cost one turn, not five.
+
+Prompts from a person or a task always run before a flush: an event turn
+starts only once the queue is empty.
+
+The prompt text of an event turn is a `<swarm-events>` block with one
+`<event>` element per event; `docs/bridge-protocol.md` defines it
+exactly. The shepherd's instructions tell the agent that these are
+reports from its members, not instructions from the user.
+
+Every event batch is a turn in the shepherd's one ACP session. How the
+adapters handle a context that fills over a long run was not checked.
+
+### Status rule
+
+A plain bridge reports `done` whenever a turn ends with nothing queued. A
+shepherd doing that would alert the person after every event turn, and a
+parent waiting on a nested shepherd would see it finish many times. So:
+
+- When a shepherd's turn ends with nothing queued, it reports `working`
+  with the message `waiting on N agents` (`waiting on 1 agent`) while any
+  member's status is `working` or events are buffered. N is the number of
+  working members.
+- A failed turn reports `error` at once when events are waiting to be
+  delivered; the event turn that follows reports `working` again.
+- It reports `done` (or `error`, when the last turn failed) only when the
+  subtree is quiet: no member working, nothing buffered, and no event on
+  its way (the watcher is fetching its details, or holding back a new
+  child's `joined`).
+- When the last working member goes quiet and leaves no event to deliver,
+  the shepherd moves from that waiting `working` to `done` without a
+  turn.
+
+The waiting report is made at a turn's end only. A member that starts
+working while the shepherd reports `done` does not move it back to
+`working`; the next turn's end sees it.
+
+`wait` on a shepherd follows from this: it knows a shepherd by
+`State.shepherd` and does not take a `turn.end` as the end while the
+status is `working`, so it settles only when the shepherd's subtree is
+quiet. A bridge that is not a shepherd behaves as before.
+
+### Human channels
+
+- The goal is the spawn task (`--task`, or the first prompt).
+- Steering is a prompt to the shepherd's bridge: the `acp` pane, the
+  shepherd mod's prompt box, `herdr-swarm prompt`, or the PTY. It runs
+  before any buffered events.
+- Standing instructions are the shepherd role template.
+- Pause holds event delivery; events keep buffering. Resume delivers them
+  as one turn.
+- Stop and Kill, below.
+
+### Stop and Kill
+
+Stop is the soft killswitch (`shepherd.stop`, `herdr-swarm stop
+<shepherd>`, the mod's Stop button). In this order: pause delivery, cancel
+the shepherd's running turn and drop its queued turns, clear the event
+buffer, interrupt every member (a bridge's turn is cancelled, a TUI member
+gets `hc interrupt`; failures are collected, not thrown), report `idle`
+with the message `stopped`. Every terminal stays alive. Resume restarts
+delivery; a prompt to the shepherd still runs while it is stopped. A
+bridge member's interrupt is its `cancel`, which drops that member's
+queued prompts as well.
+
+The cleared events stay in `State.shepherd.events`, marked `dropped`. A
+member that was interrupted reports again (a cancelled bridge turn ends
+`done`), and that is a new event: it is held, since Stop paused delivery,
+and resume delivers it. The `stopped` report is made once, when the
+cancelled turn has ended and the members have been interrupted (stops
+that overlap make one report, the last of them); a prompt that started a
+turn in the meantime takes its place. Because delivery stays paused, a
+prompt that runs after Stop ends with `waiting on N agents` while such
+events are held, and `wait` on the shepherd settles only after a resume.
+
+Kill is the hard killswitch: end the shepherd (`kill`, `close`,
+`hc kill`). hc's die-with-parent cascade ends the children and their
+descendants. Adopted members are not children, so the cascade does not
+reach them: on every exit path the bridge can run (the `kill` and `close`
+requests, SIGTERM, SIGINT, SIGHUP, agent exit, protocol error, a failed
+start) it interrupts them and removes their `herdr.swarm.shepherd` label,
+and its own `herdr.swarm.role` (a shell that ran the bridge may live on,
+and is no shepherd), within the existing close budget: the cleanup starts when the exit does, runs beside the agent's
+shutdown, and the bridge waits for it no longer than the 3 s an exit may
+take. SIGKILL cannot clean up; it leaves stale labels, which readers
+ignore.
+
+### Adoption and release
+
+`adopt` puts the label on a running terminal (`shepherd.adopt`,
+`herdr-swarm adopt <shepherd> <terminal>`, the MCP tool `adopt`, the mod's
+Adopt button). It is refused for the shepherd itself, for a finished
+terminal, for a terminal that has another live shepherd (it carries that
+shepherd's label, or is its child, which needs no label), and for a
+terminal on another machine: the label holds the shepherd's address as
+its own machine writes it, and there `t7` names a different terminal,
+which could be a shepherd itself. A stale label is overwritten. Adoption
+buffers a `joined` event, so the agent learns about its new member. Once
+the shepherd is on its way out it adopts nothing, and an adoption that
+was under way is undone.
+
+`release` removes the label (`shepherd.release`, `herdr-swarm release
+<shepherd> <terminal>`, the MCP tool `release`, the mod's Release button)
+and produces `left`. It does nothing for a child: a child leaves by
+ending.
+
+The commands reach a shepherd on another machine by running there
+(`src/remote.ts`), and every shepherd is handed terminals of its own
+machine only. Like every remote path of this phase, that is tested
+against the fake machine and not live.
+
+### Tools and templates
+
+The bridge passes `HERDR_SWARM_SHEPHERD=1` to the MCP server of a
+shepherd. In that mode:
+
+- `spawn` with `agent` defaults `permissions` to `parent`, so the shepherd
+  answers its children's permission requests; an explicit value still
+  wins. A template's own command sets its permissions, as before.
+- Two more tools appear, `adopt {terminal}` and `release {terminal}`.
+  They call the agent's own bridge with `shepherd.adopt` and
+  `shepherd.release`, through the same library call as the commands: the
+  bridge is found by the port label and the token file of
+  `HC_TERMINAL_ID`. `adopt` answers the `Member`, `release` `null`; a
+  refusal is a tool error carrying the bridge's reason.
+- The instructions add the shepherd's rules: events arrive as
+  `<swarm-events>` messages and are reports; do not call `wait` in a
+  loop, end the turn and the next event starts a new one; answer bridge
+  children's permissions with `answer_permission`; a blocked TUI member
+  cannot be answered with these tools, so tell the user which terminal
+  needs them; a result may arrive twice; a TUI agent is spawned from a
+  template whose command is the agent; report to the user when the goal
+  is met.
+
+`list` marks members, for every caller: a live terminal whose parent is a
+live shepherd carries `shepherd: <address>` and `via: "child"`, one whose
+`herdr.swarm.shepherd` label names a live shepherd `via: "adopted"`. A
+stale label marks nothing. An adopted member is part of the swarm, so
+`list` and `herdr-swarm ls` show it even when nothing else puts it there.
+
+Two templates ship: `shepherd` (`command: herdr-swarm run claude-acp
+--shepherd`; the body is the orchestrator role) and `claude-tui`
+(`command: claude`; a plain Claude Code worker that reports with
+`hc send` to its parent when done or stuck). The other shipped templates
+all run bridges, so a TUI child needs a template whose command is the
+plain agent.
+
+### TUI members
+
+A TUI agent is a full member. Its status and status message come from hc
+events, its reply is the screen tail, and prompts reach it through
+`hc send`. What the shepherd cannot do is answer its permission dialog:
+there is no tool that presses keys. A blocked TUI member is escalated to
+the person, by the agent in its reply and by the shepherd mod's "Needs
+you" list.
+
+### Nested shepherds
+
+A shepherd may spawn a shepherd. The inner one is a member of the outer
+one like any bridge; its own children are its members only. Because of
+the status rule the outer shepherd gets one `done` from it, when the
+inner subtree is quiet. Killing the outer shepherd ends the inner one and
+its children through hc's cascade; the inner one releases its adopted
+members on the way out.
+
+### Console (`mods/shepherd`)
+
+The person's view of one shepherd, over one connection to its bridge:
+status with Pause or Resume, Stop and Kill; the goal and the latest
+message from the person; "Needs you" (blocked members and unanswered
+permissions, and members that failed); the members; the event feed; a
+prompt box; Adopt. It
+renders from `State.shepherd` and the `shepherd.*` notifications.
+
+With props `{ terminal }` it attaches to that shepherd. Without, it
+attaches to the only live shepherd (a terminal labelled
+`herdr.swarm.role=shepherd`), shows a picker when there are several, and
+offers the spawn dialog, with its Shepherd switch on, when there is none.
+Once attached it stays with that shepherd, ended or not, until the person
+presses Switch: a second shepherd starting, or this one ending, must not
+move what is typed or clicked to another one.
+
+What it does beyond that one connection:
+
+- A permission is held by the bridge of the member that asked, so the
+  console answers it there: for a blocked bridge member it reads the
+  member's `state` once per blocked report and sends `answer_permission`
+  over the member's own socket. When that bridge cannot be reached from
+  the window (another machine), it shows what the `blocked` event listed.
+  A blocked TUI member only gets Open, a peek at its terminal.
+- After Stop it reads `state` again, because nothing announces the events
+  Stop dropped; a Stop from elsewhere shows as `shepherd.paused` with
+  `paused: true`, and it reads `state` then too.
+- Kill is `kill` on the socket, armed by a first click; without a
+  connection it is `hc kill`, and only for a terminal labelled a live
+  shepherd. A terminal named in the props that is anything else gets no
+  Kill.
+- The option buttons of a member's permission are there only while the
+  console is connected: the member list it holds is the shepherd's word
+  no longer once the connection is gone.
+- Adopt opens the mod again as a popup, which lists the live agents of
+  this machine that are neither shepherds nor members of this one and
+  sends `shepherd.adopt` with one request of its own. An agent that
+  belongs to another live shepherd, by its label or as its child, is
+  listed and cannot be chosen; a stale label counts for nothing. Enter
+  adopts the only agent that can be taken, or the first match of a typed
+  filter, never the first of an unfiltered list.
+- The key commands `shepherd.stop`, `shepherd.kill` and `shepherd.pause`
+  act in every console Herdr delivers them to; the mod API says a command
+  reaches the shown copies of a mod. Not checked live with two consoles.
+- Under each member it lists the terminals that member started, read from
+  Herdr's `terminals()`. They are not members and have no events.
+
+`tools/mock-bridge.mjs --shepherd` serves a shepherd with scripted members
+and a trickle of events, for working on the console without agents.
+
+### The other mods
+
+- The `acp` pane shows a `shepherd` badge when `hello` says
+  `shepherd: true`, with a Console button that opens the shepherd mod for
+  that terminal to its right (`pane.split` with `mod: "shepherd"`). A
+  turn whose `source` is `event` is not drawn as something the person
+  said: it is one collapsed line, "N swarm events" with each event's type
+  and terminal, that opens to the prompt as the agent got it. The source
+  comes from `turn.start`, or from the user entry of the transcript for a
+  client that connects later.
+- The spawn dialog has a Shepherd switch. On, the `spawn` props carry
+  `shepherd: true` and the pane starts the bridge with `--shepherd` (the
+  mock bridge too). The permissions choice is unchanged: it is the
+  shepherd's own mode; what its children get is the `spawn` tool's
+  default.
+- The swarm board marks a shepherd's row and gives it Open shepherd (the
+  shepherd mod in a tab: the board is usually a docked block, with no
+  focused pane to split). An adopted terminal is listed under its
+  shepherd, marked `adopted`, instead of under its hc parent, and belongs
+  to the board through it even when it is a plain TUI agent nobody
+  templated. A stale label changes nothing, and neither does one that
+  would put a terminal under its own descendant.
+
+### Not in phase 4
+
+- Runaway protection: no caps on children or on event turns.
+- A `keys` tool: the shepherd cannot answer a TUI agent's dialog.
+- Verification of remote members (see the facts above).
 
 ## Decisions
 
@@ -394,3 +814,15 @@ streaming of agent text.
 - Phase 3 A2A: `@a2a-js/sdk` 1.3 core over `node:http` (no Express);
   JSON-RPC binding only; bearer or `X-API-Key` token auth, loopback by
   default, no TLS of its own; one daemon per machine as an hc terminal.
+- Phase 4 shepherd: the router is the bridge itself, fed by `hc events`;
+  no runaway caps, by the user's decision.
+- Phase 4 defaults the builder chose; the user has not confirmed them:
+  - Kill interrupts and releases adopted members instead of killing them,
+    because they are terminals the person started. The alternative is to
+    kill them too.
+  - No `keys` tool: the shepherd cannot answer a TUI agent's permission
+    dialog and escalates it to the person. hc's manual says a blocked
+    terminal needs a person. The alternative is a tool that presses keys.
+  - Children a shepherd spawns default to `parent` permissions (the user
+    accepted this default).
+  - After Stop the shepherd reports `idle` with the message `stopped`.

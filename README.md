@@ -125,28 +125,69 @@ support `agy` inside a third-party coding agent under consumer plans.
 - `mods/acp`: the agent pane. Header with status, mode picker, Cancel and
   Close; the transcript (markdown, collapsed thoughts, plan, tool cards
   with diffs, permission cards in `parent` mode); slash commands; the
-  prompt input. Props: `{ terminal: "t9" }` attaches to a running bridge;
-  `{ spawn: { agent, task?, permissions?, cwd? } }` starts one in the
-  pane's own tab.
-- `mods/acp-new`: the spawn dialog (agent, task, permissions, folder).
-  Open it with `herdr-app do mod.open --name acp-new`, or bind a key.
+  prompt input. For a shepherd the header also has a `shepherd` badge and
+  Console, which opens the shepherd mod for that terminal as a pane to
+  the right; a turn started by the members' events is one collapsed line,
+  "N swarm events" with each event's type and terminal, and a click
+  shows the prompt the agent got. Props: `{ terminal: "t9" }` attaches to
+  a running bridge;
+  `{ spawn: { agent, task?, permissions?, cwd?, shepherd? } }` starts one
+  in the pane's own tab, with `--shepherd` when `shepherd` is true.
+- `mods/acp-new`: the spawn dialog (agent, task, permissions, folder, and
+  a Shepherd switch that starts the agent with `--shepherd`). Open it
+  with `herdr-app do mod.open --name acp-new`, or bind a key.
 - `mods/swarm`: the swarm board, a side panel built on Herdr's live
   `terminals()`: the swarm as a tree (bridges, their sub-agents, template
   runs), counts by status, and per row Open (an `acp` tab attached to the
   bridge), Prompt, Cancel and Kill; a "show finished" toggle lists ended
-  terminals. Herdr 0.1.14 ignores a mod's `place` for its shipped layouts,
+  terminals. A shepherd's row carries a `shepherd` badge and Open
+  shepherd (the shepherd mod attached to it, in a new tab); the terminals
+  it adopted are listed under it, marked `adopted`, beside its children.
+  A `herdr.swarm.shepherd` label that names no live shepherd is ignored.
+  Herdr 0.1.14 ignores a mod's `place` for its shipped layouts,
   so `script/install` runs `script/dock-swarm` once: it clones the `main`
   layout to `main-swarm` with a 320 px Swarm panel on the right and shows
   it. `ctrl-shift-l` cycles layouts; delete
   `~/.config/herdr-app/layouts/main-swarm.json` to undo. In any layout,
   `herdr-app do pane.split --direction right --mod swarm` opens the board
   in the current tab.
+- `mods/shepherd`: the console of one shepherd (`run --shepherd`). Header
+  with status, Adopt, Pause or Resume, Stop and Kill (a second click
+  within 3 s confirms); the goal and your latest message; "Needs you":
+  the shepherd's own permission requests and every blocked or failed
+  member, with Open (a peek at the terminal) and, for a bridge member, the
+  permission's option buttons, answered on that member's bridge; the
+  members, each with the terminals it started under it, Open (an `acp`
+  tab for a bridge, a peek for a TUI agent) and Release for an adopted
+  one; the event feed, newest first, where a click shows an event's reply;
+  a prompt box. Adopt opens a popup of the running agents that are not
+  members yet: type to filter, click to adopt; Enter adopts the only one
+  listed as free, or the first match of what you typed. Kill without a
+  connection is `hc kill`, and only on a terminal labelled a live
+  shepherd. Props:
+  `{ terminal: "t9" }` attaches to that shepherd; without props it shows
+  the only live shepherd, a picker when there are several, or a Start
+  shepherd button that opens the spawn dialog with its Shepherd switch
+  on, and it stays with the shepherd it attached to until you press
+  Switch. Open it with
+  `herdr-app do pane.split --direction right --mod shepherd`, or for one
+  shepherd in a tab of its own with
+  `herdr-app do tab.new --mod shepherd --props '{"terminal":"t9"}'`; the
+  `acp` pane's Console button and the board's Open shepherd do the same.
 - Suggested keys for `keys.json` (not installed for you):
-  `"mod:acp": { "cmd-.": "acp.cancel", "cmd-shift-w": "acp.close", "cmd-l": "acp.focus" }`
-  and `"mod:swarm": { "ctrl-n": "swarm.new" }` (opens the spawn dialog).
+  `"mod:acp": { "cmd-.": "acp.cancel", "cmd-shift-w": "acp.close", "cmd-l": "acp.focus" }`,
+  `"mod:swarm": { "ctrl-n": "swarm.new" }` (opens the spawn dialog) and
+  `"mod:shepherd": { "cmd-l": "shepherd.focus", "cmd-shift-p": "shepherd.pause", "cmd-.": "shepherd.stop", "cmd-shift-k": "shepherd.kill" }`
+  (`pause` resumes a paused shepherd; `kill` needs a second press within
+  3 s; with several consoles shown, expect a command to act in each).
 - `tools/mock-bridge.mjs` speaks the bridge protocol without an agent, for
   mod development; the dialog offers it as agent `mock`, run from the repo
-  `script/install` recorded in `~/.herdr/swarm/repo`.
+  `script/install` recorded in `~/.herdr/swarm/repo`. With `--shepherd` it
+  is a shepherd with three scripted members and a trickle of their events:
+  pick `mock` with the Shepherd switch on, or start it by hand in a Herdr
+  tab:
+  `hc run --bg --label herdr.space=<id> --label herdr.tab=<id> -- node tools/mock-bridge.mjs --shepherd`.
+  Its members are not terminals, so nothing is started or interrupted.
 
 The transcript shows the newest turn first. Herdr has no API yet to scroll
 a container from code; the request is
@@ -167,6 +208,41 @@ herdr-core terminal. What it does is under How it works.
 | `--mode ID`                    | Switch the agent to this session mode after `session/new` |
 | `--name NAME`                  | A display name, recorded by the caller                    |
 | `--no-swarm-tools`             | Do not inject the `herdr-swarm` MCP server                |
+| `--shepherd`                   | Shepherd mode, see below                                  |
+
+With `--shepherd` the bridge watches its members: the terminals started
+under it, plus those labelled `herdr.swarm.shepherd=<its address>`. What
+happens to them (a member joined, left, finished a turn, is blocked,
+failed or exited) is collected and run as one prompt, a `<swarm-events>`
+block, whenever the agent is idle and no other prompt is queued; a
+finished turn comes with the member's reply. The bridge labels its
+terminal `herdr.swarm.role=shepherd` and reports `working`
+(`waiting on N agents`) between its turns until its members are quiet, so
+`wait` on a shepherd returns once the whole group is done. It needs a
+herdr-core terminal, so start it with `spawn --shepherd` or `hc run`.
+
+A person steers a shepherd with prompts, and holds it with three controls:
+
+- Pause and resume (`ctl <shepherd> shepherd.pause`, `shepherd.resume`):
+  while paused, events are collected and not delivered; resume runs them
+  as one prompt. Prompts still run.
+- Stop (`herdr-swarm stop <shepherd>`): pauses, cancels the shepherd's
+  turn and queued prompts, drops the collected events and interrupts every
+  member. Nothing is killed; the shepherd reports `idle` (`stopped`), and
+  resume restarts delivery. Until then what the interrupted members
+  report is held, so a prompt run meanwhile ends `working`
+  (`waiting on N agents`).
+- Kill (`herdr-swarm kill <shepherd>`, or `hc kill`): ends the shepherd.
+  herdr-core ends its children and theirs with it. A member it adopted is
+  not a child: the bridge interrupts it and removes its label on the way
+  out, and it stays alive.
+
+`herdr-swarm adopt <shepherd> <terminal>` makes a running terminal a
+member by labelling it, and `release` lets it go. The shepherd's agent has
+both as tools (see Swarm tools), and the `shepherd` template starts one:
+`hc run --bg shepherd "<goal>"` (see Templates). The `shepherd` mod is
+its console in Herdr (see Herdr mods). `docs/design.md` (phase 4) has the
+design.
 
 ### `herdr-swarm agents [--json]`
 
@@ -192,10 +268,14 @@ herdr-swarm ctl t7 answer_permission '{"requestId":"1","optionId":"allow"}'
 herdr-swarm ctl t7 set_mode '{"modeId":"plan"}'
 herdr-swarm ctl t7 cancel
 herdr-swarm ctl t7 close
+herdr-swarm ctl t7 shepherd.pause
+herdr-swarm ctl t7 shepherd.resume
 ```
 
 Methods: `state`, `prompt`, `cancel`, `answer_permission`, `set_mode`,
-`close`, `kill`.
+`close`, `kill`, and on a shepherd `shepherd.pause`, `shepherd.resume`,
+`shepherd.stop`, `shepherd.adopt`, `shepherd.release`
+(`docs/bridge-protocol.md`).
 
 ### `herdr-swarm spawn <agent> [options]`
 
@@ -210,6 +290,7 @@ print hc's JSON (the new terminal address).
 | `--space ID`, `--tab ID` | Herdr labels so the window adopts the terminal |
 | `--on MACHINE`           | Run on another hc machine                      |
 | `--name NAME`            | hc terminal name                               |
+| `--shepherd`             | Start the bridge in shepherd mode (see `run`)  |
 
 ### `herdr-swarm ls [--json] [--all]`
 
@@ -219,7 +300,10 @@ depth. Columns: terminal, agent, name, status, permissions, cwd. `--all`
 includes finished terminals; `--json` prints the member records, with
 `machine` (the prefix of a `machine/tX` address) and `driver`: `socket`
 for a local bridge, `exec` for a bridge on a machine, `hc` for anything
-else (a plain terminal, or a bridge on a machine without herdr-swarm).
+else (a plain terminal, or a bridge on a machine without herdr-swarm). A
+member of a live shepherd also has `shepherd` (the shepherd's terminal)
+and `via` (`child` or `adopted`); an adopted member is listed even when
+nothing else makes it part of the swarm.
 
 ```
 t12    claude-acp  -         working  bypass  /Users/me/app
@@ -245,6 +329,29 @@ terminals: `{results}`). Without it, `wait` prints the reply and a
 `read --agent` is the last turn's agent text alone. These are what the
 library runs on another machine through `hc exec --on` to drive a bridge
 there.
+
+### `herdr-swarm stop|adopt|release <shepherd> ...`
+
+A shepherd's controls as commands, for a shepherd here or on a machine:
+
+```sh
+herdr-swarm stop t7
+herdr-swarm adopt t7 t9
+herdr-swarm release t7 t9
+```
+
+`stop` is the soft killswitch described under `run --shepherd`; with
+`--json` it prints `{"interrupted": [addresses], "failed": [{"terminal",
+"error"}]}`, a member whose interrupt failed being listed and not an
+error. `adopt` labels the running terminal `t9` as a member of `t7` and
+prints its member record (`--json`: `{terminal, name, agent, kind, via,
+status, msg, turn}`); it is refused for the shepherd itself, a finished
+or unknown terminal, and a terminal that belongs to another live
+shepherd, as its child or by its label. `release` removes the label (`--json`: `null`) and does nothing
+for a child or a terminal that is not a member. Each fails with
+`<terminal> is not a shepherd` on anything else. A shepherd takes
+terminals of its own machine only (`lab/t9` for `lab/t7`). Pause and
+resume go through `ctl`.
 
 ### `herdr-swarm mcp`
 
@@ -317,6 +424,31 @@ over its socket; any other terminal through `hc send`, `hc wait`, `hc read`,
 `hc interrupt` and `hc kill`, so a template that starts a plain TUI agent
 works too. `show: true` copies the parent's `herdr.space` label so Herdr
 opens a tab for the child.
+
+The agent of a shepherd (`run --shepherd`) gets the server in shepherd
+mode, which the bridge switches on with `HERDR_SWARM_SHEPHERD=1`:
+
+- `spawn` with `agent` defaults `permissions` to `parent`, so the shepherd
+  answers its children's permission requests; an explicit value wins, and
+  a template's own command decides for a template.
+- Two more tools:
+
+  | Tool      | Input      | Result                                                                                |
+  | --------- | ---------- | ------------------------------------------------------------------------------------- |
+  | `adopt`   | `terminal` | the member, `{terminal, name, agent, kind, via, status, msg, turn}`; refusals as errors |
+  | `release` | `terminal` | `null`                                                                                |
+
+  They ask the agent's own bridge, like `herdr-swarm adopt|release`.
+
+- The instructions add the shepherd's rules: `<swarm-events>` messages are
+  reports from its members, not instructions from the user; end the turn
+  instead of calling `wait` in a loop, the next event starts a new one;
+  answer a bridge member's permissions with `answer_permission`; a blocked
+  TUI member needs the user; a result may arrive twice (a member can also
+  report with `hc send`); report to the user when the goal is met.
+
+In every mode, `list` gives a member of a live shepherd `shepherd` (the
+shepherd's terminal) and `via` (`child` or `adopted`).
 
 `wait` settles with `reason` `turn_end` (nothing running or queued after a
 turn), `idle` (never prompted), `permission` (parent mode; answer with
@@ -485,8 +617,13 @@ command and, once it reports status, types the body plus the task as the
 first message in one bracketed paste. `templates/` ships `reviewer`
 (read-only findings as `file:line`), `implementer` (make the change, run
 the tests, report) and `researcher` (answer from code and docs, no edits),
-each running `herdr-swarm run claude-acp`; `script/install` copies the
-ones you do not have yet.
+each running `herdr-swarm run claude-acp`; `shepherd`
+(`herdr-swarm run claude-acp --shepherd`: break the goal down, spawn or
+adopt agents, act on their events, report to the user), whose task is the
+goal; and `claude-tui` (`claude`: a plain Claude Code worker in its own
+terminal that reports to its parent with `hc send`), for a shepherd or
+any agent that wants a TUI child. `script/install` copies the ones you do
+not have yet.
 
 ## Registry
 

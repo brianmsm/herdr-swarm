@@ -113,6 +113,8 @@ describe("script/install-remote", () => {
     expect(stdout).toContain("installed lab:~/.local/bin/herdr-swarm");
     expect(stdout).toContain("installed lab:~/.config/herdr-core/templates/implementer.md");
     expect(stdout).toContain("installed lab:~/.config/herdr-core/templates/researcher.md");
+    expect(stdout).toContain("installed lab:~/.config/herdr-core/templates/shepherd.md");
+    expect(stdout).toContain("installed lab:~/.config/herdr-core/templates/claude-tui.md");
     expect(stdout).not.toContain("templates/reviewer.md");
     // The closing `herdr-swarm agents --json` ran there and printed the registry.
     const agents = JSON.parse(stdout.slice(stdout.indexOf("["))) as { name: string }[];
@@ -128,6 +130,12 @@ describe("script/install-remote", () => {
     );
     expect(readFileSync(path.join(templates, "reviewer.md"), "utf8")).toContain("command: mine");
     expect(existsSync(path.join(templates, "implementer.md"))).toBe(true);
+    expect(readFileSync(path.join(templates, "shepherd.md"), "utf8")).toContain(
+      "command: herdr-swarm run claude-acp --shepherd",
+    );
+    expect(readFileSync(path.join(templates, "claude-tui.md"), "utf8")).toContain(
+      "command: claude\n",
+    );
     // The wrapper runs the installed bundle with that home.
     const version = await execFileAsync(wrapper, ["--version"], {
       env: { ...env, HOME: lab.home },

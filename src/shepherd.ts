@@ -1,0 +1,808 @@
+/**
+ * A shepherd's view of its members: the terminals hc started under it
+ * (children) and those labelled `herdr.swarm.shepherd=<its address>`
+ * (adopted). The `Watcher` follows both through two `hc events` processes,
+ * keeps one member map, and turns what happens into `SwarmEvent`s, with the
+ * details (a reply, the pending permissions) fetched through the swarm
+ * library before an event is handed on. It opens no sockets of its own.
+ */
+import path from "node:path";
+
+import {
+  HcError,
+  hcEvents,
+  hcGet,
+  hcLabel,
+  splitAddress,
+  type HcEvent,
+  type HcEventsSnapshot,
+  type HcEventStream,
+  type HcTerminal,
+} from "./hc.ts";
+import type { OscKind } from "./osc.ts";
+import { cancel, isBridge, lastAgentText, pendingPermissions } from "./swarm.ts";
+import { errorMessage } from "./util.ts";
+
+/** On a shepherd's own terminal: `shepherd`. */
+export const ROLE_LABEL = "herdr.swarm.role";
+export const SHEPHERD_ROLE = "shepherd";
+/** On an adopted member: the address of its shepherd. */
+export const SHEPHERD_LABEL = "herdr.swarm.shepherd";
+/** A `done` event keeps this many characters of the reply, the last ones. */
+export const EVENT_REPLY_CAP = 4000;
+/** Waits between restarts of an `hc events` process; the last one repeats. */
+const BACKOFF_MS = [1000, 2000, 5000, 10_000];
+/** A created child's `joined` waits this long for its labels and first status report. */
+const JOIN_SETTLE_MS = 1000;
+const ENRICH_TIMEOUT_MS = 15_000;
+
+export type MemberStatus = "idle" | "working" | "blocked" | "done" | "error";
+export type MemberKind = "bridge" | "tui";
+export type MemberVia = "child" | "adopted";
+
+/** `Member` in docs/bridge-protocol.md. */
+export interface Member {
+  terminal: string;
+  name: string | null;
+  agent: string;
+  kind: MemberKind;
+  via: MemberVia;
+  status: MemberStatus | null;
+  msg: string | null;
+  turn: number;
+}
+
+export type SwarmEventType = "joined" | "left" | "done" | "blocked" | "error" | "exit";
+
+export interface EventPermission {
+  requestId: string;
+  title: string;
+  options: { optionId: string; name: string; kind: string }[];
+}
+
+/** `Event` in docs/bridge-protocol.md, without what the bridge adds (`id`, `batch`, `dropped`). */
+export interface SwarmEvent {
+  type: SwarmEventType;
+  at: number;
+  terminal: string;
+  name: string | null;
+  agent: string;
+  kind: MemberKind;
+  via: MemberVia;
+  msg?: string;
+  turn?: number;
+  reply?: string;
+  truncated?: true;
+  blocked?: OscKind;
+  permissions?: EventPermission[];
+  reason?: string;
+  exitCode?: number | null;
+  enrichError?: string;
+}
+
+export interface WatcherOptions {
+  onEvent?: (event: SwarmEvent) => void;
+  /** The full list, whenever a member joins or leaves or one of its fields changes. */
+  onMembers?: (members: Member[]) => void;
+  /** Tests shorten these. */
+  backoffMs?: number[];
+  joinSettleMs?: number;
+  enrichTimeoutMs?: number;
+}
+
+export interface InterruptResult {
+  interrupted: string[];
+  failed: { terminal: string; error: string }[];
+}
+
+export interface ReleaseResult {
+  released: string[];
+  failed: { terminal: string; error: string }[];
+}
+
+const STATES: readonly string[] = ["idle", "working", "blocked", "done", "error"];
+const BLOCKED_KINDS: readonly string[] = ["permission", "question", "auth"];
+
+type HcStatus = NonNullable<HcTerminal["status"]>;
+
+interface Tracked {
+  /** The terminal's record as last known: labels, name, template, argv, parent. */
+  info: HcTerminal;
+  child: boolean;
+  adopted: boolean;
+  member: Member;
+  /** The `app` of its last status report; a cleared status keeps it. */
+  app: string | null;
+  /** The `kind` of its blocked status. */
+  blocked: string | null;
+  /** The turn of the last `done` event, so a reconnect does not repeat it. */
+  doneTurn: number;
+  /** The newest hc event sequence applied: both streams carry a member that is child and adopted. */
+  seq: number;
+  /** `joined` is still to go out. */
+  joinTimer: NodeJS.Timeout | null;
+}
+
+interface Stream {
+  which: "children" | "label";
+  filter: string[];
+  proc: HcEventStream | null;
+  attempt: number;
+  timer: NodeJS.Timeout | null;
+  synced: boolean;
+  /** The newest hc sequence this stream delivered, in a snapshot or an event. */
+  seq: number;
+}
+
+/** `Watcher.adopt` said no: the terminal cannot be this shepherd's member. */
+export class AdoptRefused extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "AdoptRefused";
+  }
+}
+
+/** Whether `address` is a live terminal running a shepherd: what makes a `herdr.swarm.shepherd` label current. */
+export async function isLiveShepherd(address: string): Promise<boolean> {
+  try {
+    const info = await hcGet(address);
+    return info.state !== "finished" && info.labels?.[ROLE_LABEL] === SHEPHERD_ROLE;
+  } catch {
+    return false;
+  }
+}
+
+function within<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no answer within ${ms / 1000} s`)), ms);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  });
+}
+
+export class Watcher {
+  /** The shepherd's own terminal: never a member, never the subject of an event. */
+  readonly me: string;
+  private readonly opts: WatcherOptions;
+  private readonly tracked = new Map<string, Tracked>();
+  private readonly streams: Stream[];
+  /** Everything that changes the member map runs here, one at a time, so events keep their order. */
+  private queue: Promise<void> = Promise.resolve();
+  private readyWaiters: (() => void)[] = [];
+  private started = false;
+  private closed = false;
+  /** The last `releaseAll` of the shepherd's exit ran: no terminal is adopted any more. */
+  private leaving = false;
+  private membersJson = "[]";
+  /** Events whose details are being fetched. */
+  private fetching = 0;
+
+  constructor(me: string, opts: WatcherOptions = {}) {
+    this.me = me;
+    this.opts = opts;
+    // Two processes: one with both filters would match only terminals that pass both.
+    this.streams = [
+      { which: "children", filter: ["--children-of", me] },
+      { which: "label", filter: ["--label", `${SHEPHERD_LABEL}=${me}`] },
+    ].map((s) => ({
+      which: s.which as Stream["which"],
+      filter: s.filter,
+      proc: null,
+      attempt: 0,
+      timer: null,
+      synced: false,
+      seq: 0,
+    }));
+  }
+
+  /** Start both `hc events` processes; they are restarted when they end, until `close`. */
+  start(): void {
+    if (this.started || this.closed) return;
+    this.started = true;
+    for (const stream of this.streams) this.open(stream);
+  }
+
+  /** Resolves once both streams delivered their first snapshot. */
+  ready(): Promise<void> {
+    if (this.streams.every((s) => s.synced)) return Promise.resolve();
+    return new Promise((resolve) => this.readyWaiters.push(resolve));
+  }
+
+  members(): Member[] {
+    return [...this.tracked.values()].map((t) => ({ ...t.member }));
+  }
+
+  /** How many members report `working`. */
+  working(): number {
+    let n = 0;
+    for (const t of this.tracked.values()) if (t.member.status === "working") n++;
+    return n;
+  }
+
+  /**
+   * An event is on its way that the member list does not show yet: one whose
+   * details are being fetched, or a new child's `joined` that is held back.
+   */
+  settling(): boolean {
+    if (this.fetching > 0) return true;
+    for (const t of this.tracked.values()) if (t.joinTimer) return true;
+    return false;
+  }
+
+  /**
+   * Make a running terminal a member by labelling it. Refused for the shepherd
+   * itself, a terminal of another machine, a finished or unknown terminal, and
+   * one that has another live shepherd, by its label or as that shepherd's
+   * child; a stale label is overwritten. A terminal that is a member already
+   * comes back as it is.
+   */
+  async adopt(address: string): Promise<Member> {
+    this.refuseWhenLeaving();
+    if (address === this.me) throw new AdoptRefused(`${address} is the shepherd itself`);
+    const existing = this.tracked.get(address);
+    if (existing) return { ...existing.member };
+    // The label holds this shepherd's address as its own machine writes it; on
+    // another machine that address names a different terminal.
+    if (splitAddress(address).machine !== null) {
+      throw new AdoptRefused(
+        `${address} is on another machine: a shepherd adopts terminals of its own machine`,
+      );
+    }
+    let info: HcTerminal;
+    try {
+      info = { ...(await hcGet(address)), address };
+    } catch (err) {
+      if (err instanceof HcError && err.kind === "not_found") {
+        throw new AdoptRefused(`no terminal ${address}`, { cause: err });
+      }
+      throw err;
+    }
+    if (info.state === "finished") throw new AdoptRefused(`${address} has finished`);
+    const owner = info.labels?.[SHEPHERD_LABEL];
+    if (owner && owner !== this.me && (await isLiveShepherd(owner))) {
+      throw new AdoptRefused(`${address} already belongs to the shepherd ${owner}`);
+    }
+    // A child of another shepherd is its member without any label.
+    const parent = info.parent;
+    if (parent && parent !== this.me && (await isLiveShepherd(parent))) {
+      throw new AdoptRefused(`${address} already belongs to the shepherd ${parent}`);
+    }
+    this.refuseWhenLeaving();
+    if (owner !== this.me) {
+      const err = await hcLabel(address, { [SHEPHERD_LABEL]: this.me });
+      if (err) throw err;
+    }
+    // The label's own event arrives too; whichever comes first makes the member.
+    const member = await this.run(() => {
+      const labelled = { ...info, labels: { ...info.labels, [SHEPHERD_LABEL]: this.me } };
+      const t = this.tracked.get(address) ?? this.consider(labelled, 0, false);
+      if (!t) throw new Error(`${address} could not be adopted`);
+      this.membersChanged();
+      return { ...t.member };
+    });
+    if (this.leaving) {
+      // The exit's release took its list before this label was set: take it off again.
+      await this.release(address).catch(() => undefined);
+      this.refuseWhenLeaving();
+    }
+    return member;
+  }
+
+  private refuseWhenLeaving(): void {
+    if (this.closed || this.leaving) throw new Error("the shepherd is closing");
+  }
+
+  /** Remove the label from an adopted member. False, and nothing done, for a child or a non-member. */
+  async release(address: string): Promise<boolean> {
+    const t = this.tracked.get(address);
+    if (!t || !t.adopted) return false;
+    const err = await hcLabel(address, { [SHEPHERD_LABEL]: "" });
+    if (err) throw err;
+    await this.run(() => {
+      const now = this.tracked.get(address);
+      if (!now || !now.adopted) return;
+      const labels = { ...now.info.labels };
+      delete labels[SHEPHERD_LABEL];
+      this.relabel(now, labels);
+      this.membersChanged();
+    });
+    return true;
+  }
+
+  /**
+   * Release every adopted member; failures are collected. `last` is the
+   * shepherd's exit: an adoption still under way is undone, and none is taken
+   * afterwards.
+   */
+  async releaseAll(last = false): Promise<ReleaseResult> {
+    if (last) this.leaving = true;
+    const result: ReleaseResult = { released: [], failed: [] };
+    const adopted = [...this.tracked.values()].filter((t) => t.adopted);
+    await Promise.all(
+      adopted.map(async (t) => {
+        const terminal = t.member.terminal;
+        try {
+          await this.release(terminal);
+          result.released.push(terminal);
+        } catch (err) {
+          result.failed.push({ terminal, error: errorMessage(err) });
+        }
+      }),
+    );
+    return result;
+  }
+
+  /**
+   * Interrupt every member (or only those that joined `via`): a bridge's turn
+   * is cancelled, any other terminal gets `hc interrupt`. Failures are collected.
+   */
+  async interruptAll(via?: MemberVia): Promise<InterruptResult> {
+    const result: InterruptResult = { interrupted: [], failed: [] };
+    const targets = this.members().filter((m) => via === undefined || m.via === via);
+    await Promise.all(
+      targets.map(async (m) => {
+        try {
+          await cancel(m.terminal);
+          result.interrupted.push(m.terminal);
+        } catch (err) {
+          result.failed.push({ terminal: m.terminal, error: errorMessage(err) });
+        }
+      }),
+    );
+    return result;
+  }
+
+  /** End the `hc events` processes. No event or member list goes out afterwards. */
+  close(): void {
+    this.closed = true;
+    for (const stream of this.streams) {
+      if (stream.timer) clearTimeout(stream.timer);
+      stream.timer = null;
+      stream.proc?.close();
+      stream.proc = null;
+    }
+    for (const t of this.tracked.values()) {
+      if (t.joinTimer) clearTimeout(t.joinTimer);
+      t.joinTimer = null;
+    }
+    for (const resolve of this.readyWaiters.splice(0)) resolve();
+  }
+
+  // ---- the streams ------------------------------------------------------------
+
+  private open(stream: Stream): void {
+    if (this.closed) return;
+    try {
+      stream.proc = hcEvents(stream.filter, {
+        snapshot: (snapshot) => {
+          stream.attempt = 0;
+          this.handle(() => this.onSnapshot(stream, snapshot));
+        },
+        event: (event) => this.handle(() => this.onEvent(stream, event)),
+        exit: () => this.retry(stream),
+      });
+    } catch {
+      this.retry(stream);
+    }
+  }
+
+  /** The process ended (the core restarted, or hc is not there yet): start it again, later each time. */
+  private retry(stream: Stream): void {
+    stream.proc = null;
+    if (this.closed) return;
+    const steps = this.opts.backoffMs ?? BACKOFF_MS;
+    const delay = steps[Math.min(stream.attempt, steps.length - 1)] ?? 1000;
+    stream.attempt++;
+    stream.timer = setTimeout(() => {
+      stream.timer = null;
+      this.open(stream);
+    }, delay);
+  }
+
+  private run<T>(fn: () => T | Promise<T>): Promise<T> {
+    const next = this.queue.then(fn);
+    this.queue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  /** Queue a stream's line; nothing of it is applied once the watcher closed. */
+  private handle(fn: () => void | Promise<void>): void {
+    void this.run(async () => {
+      if (this.closed) return;
+      await fn();
+      this.membersChanged();
+    }).catch(() => undefined);
+  }
+
+  /**
+   * A snapshot: the first line of a stream, and of every restart. Members the
+   * stream covered that are not live in it have ended or left; live terminals
+   * not known yet join; the others take the record's status, which produces
+   * the event of a change that happened while the stream was down, once.
+   */
+  private async onSnapshot(stream: Stream, snapshot: HcEventsSnapshot): Promise<void> {
+    if (snapshot.seq < stream.seq) {
+      // This stream went backwards, so the core numbers from the start again: what
+      // was applied before says nothing now. Only a stream's own numbers tell: the
+      // other stream may be ahead of this snapshot, and its events must stand.
+      for (const t of this.tracked.values()) t.seq = 0;
+      for (const s of this.streams) s.seq = 0;
+    }
+    stream.seq = snapshot.seq;
+    const live = new Map<string, HcTerminal>();
+    const finished = new Map<string, HcTerminal>();
+    for (const record of snapshot.terminals) {
+      if (typeof record.address !== "string") continue;
+      (record.state === "finished" ? finished : live).set(record.address, record);
+    }
+    for (const t of [...this.tracked.values()]) {
+      const covered = stream.which === "children" ? t.child : t.adopted;
+      // A newer event than the snapshot already says more.
+      if (!covered || t.seq > snapshot.seq) continue;
+      const address = t.member.terminal;
+      const now = live.get(address) ?? finished.get(address) ?? (await this.lookup(address));
+      if (now === undefined) continue;
+      if (now === null) this.exit(t, "removed", null);
+      else if (now.state === "finished") {
+        this.exit(t, now.reason ?? "exited", now.exit_code ?? null);
+      } else {
+        t.seq = Math.max(t.seq, snapshot.seq);
+        await this.update(t, now);
+      }
+    }
+    for (const record of live.values()) {
+      if (!this.tracked.has(record.address)) this.consider(record, snapshot.seq, false);
+    }
+    if (!stream.synced) {
+      stream.synced = true;
+      if (this.streams.every((s) => s.synced)) {
+        for (const resolve of this.readyWaiters.splice(0)) resolve();
+      }
+    }
+  }
+
+  /** `hc get`: the record, null when hc has no such terminal, undefined when hc did not answer. */
+  private async lookup(address: string): Promise<HcTerminal | null | undefined> {
+    try {
+      return { ...(await hcGet(address)), address };
+    } catch (err) {
+      return err instanceof HcError && err.kind === "not_found" ? null : undefined;
+    }
+  }
+
+  private async onEvent(stream: Stream, event: HcEvent): Promise<void> {
+    const address = event.terminal;
+    stream.seq = Math.max(stream.seq, event.seq);
+    if (address === this.me) return;
+    const t = this.tracked.get(address);
+    if (t) {
+      // The other stream delivered it already.
+      if (event.seq > 0 && event.seq <= t.seq) return;
+      t.seq = Math.max(t.seq, event.seq);
+    }
+    const data = (event.data ?? {}) as Record<string, unknown>;
+    switch (event.type) {
+      case "created":
+        // A record without labels yet: a template's bridge sets them once it runs.
+        if (!t) this.consider({ ...(data as HcTerminal), address }, event.seq, true);
+        return;
+      case "status":
+        if (t) await this.applyStatus(t, (data.status ?? null) as HcStatus | null);
+        return;
+      case "turn":
+        if (t && typeof data.turn === "number") {
+          t.member.turn = data.turn;
+          if (t.member.status === "done") t.doneTurn = Math.max(t.doneTurn, data.turn);
+        }
+        return;
+      case "labels": {
+        const labels = (data.labels ?? {}) as Record<string, string>;
+        if (t) this.relabel(t, labels);
+        else if (labels[SHEPHERD_LABEL] === this.me) {
+          // The event carries the labels only.
+          const info = await this.lookup(address);
+          if (info && !this.tracked.has(address)) this.consider(info, event.seq, false);
+        }
+        return;
+      }
+      case "finished": {
+        if (!t) return;
+        const reason = typeof data.reason === "string" ? data.reason : "exited";
+        this.exit(t, reason, typeof data.exit_code === "number" ? data.exit_code : null);
+        return;
+      }
+      case "removed":
+        if (t) this.exit(t, "removed", null);
+        return;
+      default:
+        // heartbeat, and whatever hc adds.
+        return;
+    }
+  }
+
+  // ---- the member map -----------------------------------------------------------
+
+  /**
+   * Track `info` when it is a live child or carries this shepherd's label.
+   * `defer` holds its `joined` back until its first status report or the
+   * settle time, so the event names the agent and kind its labels give it.
+   */
+  private consider(info: HcTerminal, seq: number, defer: boolean): Tracked | null {
+    if (info.address === this.me || info.state === "finished") return null;
+    const child = info.parent === this.me;
+    const adopted = info.labels?.[SHEPHERD_LABEL] === this.me;
+    if (!child && !adopted) return null;
+    const status = info.status ?? null;
+    const state = stateOf(status);
+    const turn = typeof info.turn === "number" ? info.turn : 0;
+    const t: Tracked = {
+      info,
+      child,
+      adopted,
+      member: {
+        terminal: info.address,
+        name: null,
+        agent: "",
+        kind: "tui",
+        via: "child",
+        status: state,
+        msg: status?.msg ?? null,
+        turn,
+      },
+      app: status?.app ?? null,
+      blocked: state === "blocked" ? (status?.kind ?? null) : null,
+      // What it reports now is where the shepherd came in, not news.
+      doneTurn: state === "done" ? turn : -1,
+      seq,
+      joinTimer: null,
+    };
+    this.describe(t);
+    this.tracked.set(info.address, t);
+    if (defer && state === null) {
+      t.joinTimer = setTimeout(
+        () => this.handle(() => this.flushJoin(t)),
+        this.opts.joinSettleMs ?? JOIN_SETTLE_MS,
+      );
+    } else this.emit(t, "joined");
+    return t;
+  }
+
+  /** Name, agent, kind and via from the record. */
+  private describe(t: Tracked): void {
+    const labels = t.info.labels ?? {};
+    const program = t.info.argv?.[0] ? path.basename(t.info.argv[0]) : null;
+    t.member.name = t.info.name ?? null;
+    t.member.agent =
+      labels["herdr.swarm.agent"] ?? t.app ?? t.info.template ?? program ?? "unknown";
+    t.member.kind = isBridge(t.info) ? "bridge" : "tui";
+    t.member.via = t.child ? "child" : "adopted";
+  }
+
+  /** New labels: the kind and agent may change, and an adopted member without the label has left. */
+  private relabel(t: Tracked, labels: Record<string, string>): void {
+    t.info = { ...t.info, labels };
+    t.adopted = labels[SHEPHERD_LABEL] === this.me;
+    if (!t.child && !t.adopted) {
+      this.flushJoin(t);
+      this.tracked.delete(t.member.terminal);
+      this.emit(t, "left");
+      return;
+    }
+    this.describe(t);
+  }
+
+  /** A full record for a member already tracked (a snapshot, or `hc get`). */
+  private async update(t: Tracked, record: HcTerminal): Promise<void> {
+    t.info = { ...record, address: t.member.terminal };
+    t.child = record.parent === this.me;
+    this.relabel(t, record.labels ?? {});
+    if (!this.tracked.has(t.member.terminal)) return;
+    const turn = typeof record.turn === "number" ? record.turn : t.member.turn;
+    await this.applyStatus(t, record.status ?? null, turn);
+  }
+
+  /**
+   * A status report. `working` and `idle` are tracked only. `done` is an
+   * event when the status becomes done (hc repeats reports) or, from a
+   * record, when the turn moved on; `blocked` and `error` when the status, or
+   * what it says, changed.
+   */
+  private async applyStatus(t: Tracked, status: HcStatus | null, turn?: number): Promise<void> {
+    const prev = t.member.status;
+    const prevMsg = t.member.msg;
+    const prevBlocked = t.blocked;
+    const next = stateOf(status);
+    if (status?.app) t.app = status.app;
+    t.member.status = next;
+    t.member.msg = status?.msg ?? null;
+    t.blocked = next === "blocked" ? (status?.kind ?? null) : null;
+    // hc counts a turn when the status leaves `working`; its `turn` event follows the report.
+    if (turn !== undefined) t.member.turn = turn;
+    else if (prev === "working" && next !== "working" && next !== null) t.member.turn += 1;
+    this.describe(t);
+    this.flushJoin(t);
+    this.membersChanged();
+    const msg = t.member.msg;
+    if (next === "done") {
+      if (prev !== "done" || (turn !== undefined && turn > t.doneTurn)) {
+        t.doneTurn = t.member.turn;
+        await this.emitDone(t);
+      }
+    } else if (next === "blocked") {
+      if (prev !== "blocked" || msg !== prevMsg || t.blocked !== prevBlocked) {
+        await this.emitBlocked(t);
+      }
+    } else if (next === "error") {
+      if (prev !== "error" || msg !== prevMsg) this.emit(t, "error", msg ? { msg } : {});
+    }
+  }
+
+  private exit(t: Tracked, reason: string, exitCode: number | null): void {
+    this.flushJoin(t);
+    this.tracked.delete(t.member.terminal);
+    this.membersChanged();
+    this.emit(t, "exit", { reason, exitCode });
+  }
+
+  // ---- events -----------------------------------------------------------------------
+
+  private flushJoin(t: Tracked): void {
+    if (!t.joinTimer) return;
+    clearTimeout(t.joinTimer);
+    t.joinTimer = null;
+    this.emit(t, "joined");
+  }
+
+  private emit(t: Tracked, type: SwarmEventType, extra: Partial<SwarmEvent> = {}): void {
+    if (this.closed) return;
+    if (type !== "joined") this.flushJoin(t);
+    const { terminal, name, agent, kind, via } = t.member;
+    const event: SwarmEvent = { type, at: Date.now(), terminal, name, agent, kind, via, ...extra };
+    try {
+      this.opts.onEvent?.(event);
+    } catch {
+      /* a listener's failure is not the watcher's */
+    }
+  }
+
+  /** `done`, with the reply: a bridge's last agent text, the screen of any other terminal. */
+  private async emitDone(t: Tracked): Promise<void> {
+    const extra: Partial<SwarmEvent> = { turn: t.member.turn };
+    if (t.member.msg) extra.msg = t.member.msg;
+    this.fetching++;
+    try {
+      const text = await within(lastAgentText(t.member.terminal), this.enrichTimeout());
+      if (text.length > EVENT_REPLY_CAP) {
+        extra.reply = text.slice(text.length - EVENT_REPLY_CAP);
+        extra.truncated = true;
+      } else extra.reply = text;
+    } catch (err) {
+      extra.enrichError = errorMessage(err);
+    } finally {
+      this.fetching--;
+    }
+    this.emit(t, "done", extra);
+  }
+
+  /** `blocked`, with a bridge's pending permission requests when that is what blocks it. */
+  private async emitBlocked(t: Tracked): Promise<void> {
+    const extra: Partial<SwarmEvent> = {};
+    if (t.blocked && BLOCKED_KINDS.includes(t.blocked)) extra.blocked = t.blocked as OscKind;
+    if (t.member.msg) extra.msg = t.member.msg;
+    if (t.blocked === "permission" && t.member.kind === "bridge") {
+      this.fetching++;
+      try {
+        const pending = await within(pendingPermissions(t.member.terminal), this.enrichTimeout());
+        extra.permissions = pending.map((request) => ({
+          requestId: request.requestId,
+          title: request.toolCall.title ?? "",
+          options: request.options.map((o) => ({
+            optionId: o.optionId,
+            name: o.name,
+            kind: o.kind,
+          })),
+        }));
+      } catch (err) {
+        extra.enrichError = errorMessage(err);
+      } finally {
+        this.fetching--;
+      }
+    }
+    this.emit(t, "blocked", extra);
+  }
+
+  private enrichTimeout(): number {
+    return this.opts.enrichTimeoutMs ?? ENRICH_TIMEOUT_MS;
+  }
+
+  private membersChanged(): void {
+    if (this.closed) return;
+    const members = this.members();
+    const json = JSON.stringify(members);
+    if (json === this.membersJson) return;
+    this.membersJson = json;
+    try {
+      this.opts.onMembers?.(members);
+    } catch {
+      /* as in emit */
+    }
+  }
+}
+
+function stateOf(status: HcStatus | null): MemberStatus | null {
+  const state = status?.state;
+  return state !== undefined && STATES.includes(state) ? (state as MemberStatus) : null;
+}
+
+// ---- the event prompt ---------------------------------------------------------------
+
+/** An attribute value, or an option's name: escaped, and a line break with its whitespace is one space. */
+function attr(value: string): string {
+  return value
+    .replace(/\s*[\r\n]\s*/g, " ")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/** A reply as it is, except that it cannot close the element or the block around it. */
+function replyBody(reply: string): string {
+  return reply.replace(/<\/(event|swarm-events)/g, "&lt;/$1");
+}
+
+/**
+ * The text of an event turn: the `<swarm-events>` block that
+ * docs/bridge-protocol.md ("Event prompt") defines, one `<event>` per event
+ * in the order given.
+ */
+export function formatEventPrompt(events: SwarmEvent[]): string {
+  const lines = [`<swarm-events count="${events.length}">`];
+  for (const e of events) {
+    const attrs: [string, string][] = [
+      ["type", e.type],
+      ["terminal", e.terminal],
+    ];
+    if (e.name) attrs.push(["name", e.name]);
+    attrs.push(["agent", e.agent], ["kind", e.kind], ["via", e.via]);
+    if (e.turn !== undefined) attrs.push(["turn", String(e.turn)]);
+    if (e.blocked) attrs.push(["blocked", e.blocked]);
+    if (e.msg && e.type !== "done") attrs.push(["msg", e.msg]);
+    if (e.reason) attrs.push(["reason", e.reason]);
+    if (e.exitCode !== undefined && e.exitCode !== null) attrs.push(["code", String(e.exitCode)]);
+    if (e.truncated) attrs.push(["truncated", "true"]);
+    if (e.enrichError) attrs.push(["enrich-error", e.enrichError]);
+    const open = `<event ${attrs.map(([k, v]) => `${k}="${attr(v)}"`).join(" ")}`;
+
+    const body: string[] = [];
+    if (e.type === "done" && e.reply) body.push(replyBody(e.reply));
+    if (e.type === "blocked") {
+      for (const request of e.permissions ?? []) {
+        body.push(
+          `<permission requestId="${attr(request.requestId)}" title="${attr(request.title)}">`,
+        );
+        for (const o of request.options) {
+          body.push(
+            `<option id="${attr(o.optionId)}" kind="${attr(o.kind)}">${attr(o.name)}</option>`,
+          );
+        }
+        body.push("</permission>");
+      }
+    }
+    if (body.length === 0) lines.push(`${open}/>`);
+    else lines.push(`${open}>`, ...body, "</event>");
+  }
+  lines.push("</swarm-events>");
+  return lines.join("\n");
+}

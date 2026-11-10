@@ -61,7 +61,10 @@ import { Buffer } from "buffer";
 /** @typedef {{ state: "idle" | "working" | "blocked" | "done" | "error", kind?: string, msg?: string }} Status */
 /** @typedef {"user" | "agent" | "thought" | "tool"} Role */
 /** One transcript entry; a `tool` one (text = title) marks where a tool call first appeared. */
-/** @typedef {{ turn: number, role: Role, text: string, toolCallId?: string }} Entry */
+/** Where a turn's prompt came from; `event` is a shepherd's batch of events. */
+/** @typedef {"stdin" | "socket" | "task" | "event"} TurnSource */
+/** `source`: on the user entry the bridge wrote for a prompt. */
+/** @typedef {{ turn: number, role: Role, text: string, toolCallId?: string, source?: TurnSource }} Entry */
 /** A `permission.request` notification, kept in `State.pendingPermissions` until answered. */
 /** @typedef {{ requestId: string, toolCall: ToolCallUpdate, options: PermissionOption[] }} PermissionRequest */
 /**
@@ -80,14 +83,15 @@ import { Buffer } from "buffer";
  * @property {PermissionRequest[]} pendingPermissions
  * @property {string | null} lastStopReason
  * @property {string | null} error
+ * @property {object | null} [shepherd] null or missing when the bridge is not a shepherd
  */
 /** What `hello` says about the bridge. */
-/** @typedef {{ version: string, protocol: "1", terminal: string | null, agent: string, cwd: string, permissions: "bypass" | "parent", pid: number, port: number }} Bridge */
+/** @typedef {{ version: string, protocol: "1", terminal: string | null, agent: string, cwd: string, permissions: "bypass" | "parent", pid: number, port: number, shepherd?: boolean }} Bridge */
 /** The result of `hello`. */
 /** @typedef {{ bridge: Bridge, state: State }} Hello */
 
 // Notification params, by method (`status` carries a `Status`).
-/** @typedef {{ turn: number, text: string }} TurnStart */
+/** @typedef {{ turn: number, text: string, source?: TurnSource }} TurnStart */
 /** @typedef {{ turn: number, stopReason: StopReason }} TurnEnd */
 /** @typedef {{ queued: number }} Queue */
 /** @typedef {{ sessionId?: string, update: SessionUpdate }} Update */
@@ -222,8 +226,12 @@ export function textOf(c) {
 // The transcript is bounded like the bridge's: the oldest turns go past this.
 const CAP = 2 * 1024 * 1024;
 
-/** A run of text in a turn; `fromStart` when `turn.start` gave it (the prompt). */
-/** @typedef {{ kind: "user" | "agent" | "thought", text: string, fromStart?: boolean, key?: string }} TextItem */
+/**
+ * A run of text in a turn; `fromStart` when `turn.start` gave it (the prompt).
+ * `source`: on a user item, where the prompt came from; `event` is a shepherd's
+ * batch of events, which the pane draws as a card, not as something the person said.
+ */
+/** @typedef {{ kind: "user" | "agent" | "thought", text: string, fromStart?: boolean, source?: TurnSource, key?: string }} TextItem */
 /** A tool card in its place among the text; the call itself is `State.toolCalls[id]`. */
 /** @typedef {{ kind: "tool", id: string, key?: string, text?: undefined }} ToolItem */
 /** @typedef {TextItem | ToolItem} Item */
@@ -262,7 +270,7 @@ export class Model {
         continue;
       }
       const kind = e.role === "user" || e.role === "thought" ? e.role : "agent";
-      this.push(e.turn ?? 0, { kind, text: e.text ?? "", fromStart: kind === "user" });
+      this.push(e.turn ?? 0, kind === "user" ? { kind, text: e.text ?? "", fromStart: true, source: e.source } : { kind, text: e.text ?? "" });
     }
     const last = this.turns.at(-1)?.turn ?? this.state.turn ?? 0;
     for (const tc of Object.values(this.state.toolCalls ?? {})) if (tc?.toolCallId) this.placeTool(tc.turn ?? last, tc.toolCallId);
@@ -360,7 +368,7 @@ export class Model {
         s.running = true;
         s.lastStopReason = null;
         const t = this.turnOf(s.turn);
-        if (!t.items.some((i) => i.kind === "user")) this.push(s.turn, { kind: "user", text: n.text ?? "", fromStart: true });
+        if (!t.items.some((i) => i.kind === "user")) this.push(s.turn, { kind: "user", text: n.text ?? "", fromStart: true, source: n.source });
         return true;
       }
       case "turn.end":
@@ -447,6 +455,34 @@ export class Model {
         return false;
     }
   }
+}
+
+/**
+ * What a shepherd's event prompt (docs/bridge-protocol.md, "Event prompt")
+ * holds, for the one-line card: the count its `<swarm-events count="N">` line
+ * gives and each event's type and terminal. Only lines that open an `<event>`
+ * are read, and none inside an event's body (up to its `</event>` line, which
+ * a reply cannot hold), so a reply quoting an event adds nothing.
+ * @param {string | null | undefined} text
+ * @returns {{ count: number, events: { type: string, terminal: string }[] }}
+ */
+export function eventSummary(text) {
+  const raw = String(text ?? "");
+  /** @type {{ type: string, terminal: string }[]} */
+  const events = [];
+  let inside = false;
+  for (const line of raw.split("\n")) {
+    if (inside) {
+      if (line === "</event>") inside = false;
+      continue;
+    }
+    const m = /^<event type="([^"]*)" terminal="([^"]*)"/.exec(line);
+    if (!m) continue;
+    events.push({ type: m[1], terminal: m[2] });
+    inside = !line.endsWith("/>");
+  }
+  const n = Number(/^<swarm-events count="(\d+)">/.exec(raw)?.[1]);
+  return { count: Number.isFinite(n) ? n : events.length, events };
 }
 
 /**

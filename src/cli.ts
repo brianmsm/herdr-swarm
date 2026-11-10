@@ -15,12 +15,13 @@ import { VERSION } from "./version.ts";
 const USAGE = `herdr-swarm ${VERSION}
 
 usage:
-  herdr-swarm run <agent> [--cwd DIR] [--permissions bypass|parent] [--task TEXT] [--mode ID] [--name NAME] [--no-swarm-tools]
+  herdr-swarm run <agent> [--cwd DIR] [--permissions bypass|parent] [--task TEXT] [--mode ID] [--name NAME] [--no-swarm-tools] [--shepherd]
   herdr-swarm agents [--json]
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
-  herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME]
+  herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--shepherd]
   herdr-swarm ls [--json] [--all]
   herdr-swarm prompt|wait|read|cancel|kill|answer <terminal> ... [--json]  (prompt --help)
+  herdr-swarm stop <shepherd> | adopt <shepherd> <terminal> | release <shepherd> <terminal> [--json]
   herdr-swarm mcp
   herdr-swarm a2a start|stop|status|serve|remotes|card|send|task|cancel ... (a2a --help)
 `;
@@ -57,6 +58,7 @@ async function main(argv: string[]): Promise<number> {
           mode: { type: "string" },
           name: { type: "string" },
           "swarm-tools": { type: "boolean" },
+          shepherd: { type: "boolean" },
         },
       });
       const agent = positionals[0];
@@ -69,6 +71,7 @@ async function main(argv: string[]): Promise<number> {
         ...(values.mode !== undefined ? { mode: values.mode } : {}),
         ...(values.name !== undefined ? { name: values.name } : {}),
         ...(values["swarm-tools"] !== undefined ? { swarmTools: values["swarm-tools"] } : {}),
+        ...(values.shepherd === true ? { shepherd: true } : {}),
       };
       await runBridge(opts);
       return 0;
@@ -94,6 +97,9 @@ async function main(argv: string[]): Promise<number> {
     case "cancel":
     case "kill":
     case "answer":
+    case "stop":
+    case "adopt":
+    case "release":
       if (rest.includes("--help") || rest.includes("-h")) {
         process.stdout.write(`${OPS_USAGE}\n`);
         return 0;
@@ -121,6 +127,7 @@ async function main(argv: string[]): Promise<number> {
           tab: { type: "string" },
           on: { type: "string" },
           name: { type: "string" },
+          shepherd: { type: "boolean" },
         },
       });
       const agent = positionals[0];
@@ -136,6 +143,7 @@ async function main(argv: string[]): Promise<number> {
         ...(values.tab !== undefined ? { tab: values.tab } : {}),
         ...(values.on !== undefined ? { on: values.on } : {}),
         ...(values.name !== undefined ? { name: values.name } : {}),
+        ...(values.shepherd === true ? { shepherd: true } : {}),
       });
     }
     default:

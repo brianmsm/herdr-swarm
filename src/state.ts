@@ -10,8 +10,12 @@ import type {
 } from "@agentclientprotocol/sdk";
 
 import type { Status } from "./osc.ts";
+import type { Member, SwarmEvent } from "./shepherd.ts";
 
 export type Role = "user" | "agent" | "thought" | "tool";
+
+/** Where a turn's prompt came from; `event` is a shepherd's batch of events. */
+export type TurnSource = "stdin" | "socket" | "task" | "event";
 
 /**
  * One transcript entry. Chunks merge into the last entry with the same turn
@@ -24,7 +28,29 @@ export interface Entry {
   role: Role;
   text: string;
   toolCallId?: string;
+  /** On the `user` entry the bridge wrote for a prompt: the turn's source. */
+  source?: TurnSource;
 }
+
+/** `Event` in docs/bridge-protocol.md: what the watcher saw, numbered by the bridge. */
+export interface ShepherdEvent extends SwarmEvent {
+  id: number;
+  /** The turn that delivered it; null while it is buffered. */
+  batch: number | null;
+  dropped?: true;
+}
+
+/** `Shepherd` in docs/bridge-protocol.md. */
+export interface Shepherd {
+  paused: boolean;
+  members: Member[];
+  /** Events buffered, not yet delivered. */
+  pending: number;
+  /** The most recent `SHEPHERD_EVENTS_CAP`, oldest first. */
+  events: ShepherdEvent[];
+}
+
+export const SHEPHERD_EVENTS_CAP = 200;
 
 export interface PermissionRequest {
   requestId: string;
@@ -47,6 +73,8 @@ export interface State {
   pendingPermissions: PermissionRequest[];
   lastStopReason: string | null;
   error: string | null;
+  /** Null when the bridge is not a shepherd. */
+  shepherd: Shepherd | null;
 }
 
 export const TRANSCRIPT_CAP = 2 * 1024 * 1024;
@@ -89,6 +117,7 @@ export class StateStore {
     pendingPermissions: [],
     lastStopReason: null,
     error: null,
+    shepherd: null,
   };
 
   private transcriptBytes = 0;
@@ -106,8 +135,9 @@ export class StateStore {
   }
 
   /** Record the prompt text as a user entry before the agent sees it. */
-  addUserTurn(turn: number, text: string): void {
+  addUserTurn(turn: number, text: string, source?: TurnSource): void {
     const entry: Entry = { turn, role: "user", text };
+    if (source) entry.source = source;
     this.synthetic.add(entry);
     this.push(entry);
   }

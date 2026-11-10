@@ -99,6 +99,19 @@ describe("spawn argument building", () => {
     ]);
   });
 
+  it("passes --shepherd on to the bridge", () => {
+    const args = buildSpawnArgs({ agent: "claude-acp", shepherd: true, task: "ship it" });
+    expect(args.slice(args.indexOf("--"))).toEqual([
+      "--",
+      "herdr-swarm",
+      "run",
+      "claude-acp",
+      "--shepherd",
+      "--task=ship it",
+    ]);
+    expect(buildSpawnArgs({ agent: "claude-acp" })).not.toContain("--shepherd");
+  });
+
   it("passes a task that starts with a dash as one --task= argument", () => {
     const args = buildSpawnArgs({ agent: "claude-acp", task: "-n is not a flag" });
     expect(args.at(-1)).toBe("--task=-n is not a flag");

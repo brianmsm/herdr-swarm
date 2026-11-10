@@ -11,7 +11,9 @@ import {
   remoteOp,
   waitChunkSeconds,
 } from "../src/remote.ts";
+import { SHEPHERD_LABEL } from "../src/shepherd.ts";
 import {
+  adopt,
   answerPermission,
   cancel,
   kill,
@@ -19,7 +21,9 @@ import {
   listSwarm,
   prompt,
   read,
+  release,
   spawnChild,
+  stopShepherd,
   wait,
 } from "../src/swarm.ts";
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
@@ -448,4 +452,46 @@ describe("a machine without herdr-swarm", () => {
       /unknown machine .*nope/,
     );
   });
+});
+
+describe("a shepherd on a machine", () => {
+  it("is stopped, and adopts and releases, through herdr-swarm there", async () => {
+    writeFileSync(
+      path.join(fake.machine("lab").home, ".config", "herdr-core", "templates", "shep.md"),
+      "---\nname: shep\ndescription: Runs a group\ncommand: herdr-swarm run fake --shepherd\n---\nYou run a group.\n",
+    );
+    const shep = await spawnChild({ template: "shep", on: "lab" });
+    const worker = await spawnChild({ agent: "fake", on: "lab" });
+    const bare = (address: string): string => splitAddress(address).terminal;
+    await wait([shep.terminal], 10);
+
+    // Addresses go there bare and come back as they are written here.
+    const member = await adopt(shep.terminal, worker.terminal);
+    expect(member).toMatchObject({ terminal: worker.terminal, kind: "bridge", via: "adopted" });
+    expect(execs("lab").at(-1)).toEqual([
+      "herdr-swarm",
+      "adopt",
+      bare(shep.terminal),
+      "--json",
+      bare(worker.terminal),
+    ]);
+    expect(fake.get(worker.terminal)!.labels[SHEPHERD_LABEL]).toBe(bare(shep.terminal));
+
+    expect(await stopShepherd(shep.terminal)).toEqual({
+      interrupted: [worker.terminal],
+      failed: [],
+    });
+    expect(execs("lab").at(-1)).toEqual(["herdr-swarm", "stop", bare(shep.terminal), "--json"]);
+    expect(fake.get(shep.terminal)!.status).toMatchObject({ state: "idle", msg: "stopped" });
+
+    await release(shep.terminal, worker.terminal);
+    expect(fake.get(worker.terminal)!.labels[SHEPHERD_LABEL]).toBeUndefined();
+    for (const t of [shep.terminal, worker.terminal]) expect(fake.get(t)!.state).toBe("live");
+
+    // A shepherd there cannot be handed a terminal of another machine.
+    await expect(adopt(shep.terminal, "t1")).rejects.toThrow(/t1 is not on lab/);
+    await expect(stopShepherd(worker.terminal)).rejects.toThrow(/is not a shepherd/);
+    await kill(shep.terminal, false);
+    await kill(worker.terminal, false);
+  }, 30_000);
 });

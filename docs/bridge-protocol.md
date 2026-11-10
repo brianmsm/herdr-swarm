@@ -2,7 +2,13 @@
 
 Each `herdr-swarm run` process serves this protocol for one agent session.
 Clients: the Herdr `acp` mod, `herdr-swarm ctl`, the MCP server (phase 2),
-the A2A daemon (phase 3).
+the A2A daemon (phase 3), the `shepherd` mod (phase 4).
+
+The protocol version stays `1`. Everything a shepherd adds (marked
+"shepherd" below) is optional for an old client: new fields it can ignore,
+new notifications it can drop, and requests it never sends. A client that
+reads them treats a missing `Bridge.shepherd` as `false`, a missing
+`source` as unknown and a missing `State.shepherd` as `null`.
 
 ## Transport
 
@@ -28,6 +34,20 @@ the A2A daemon (phase 3).
 | `herdr.swarm.port`        | the TCP port                                   |
 | `herdr.swarm.session`     | the ACP `sessionId`, once known                |
 | `herdr.swarm.permissions` | `bypass` or `parent`                           |
+| `herdr.swarm.role`        | `shepherd`, on a shepherd bridge only          |
+
+A shepherd also sets one label on other terminals:
+
+| Label                  | Value                                                    |
+| ---------------------- | -------------------------------------------------------- |
+| `herdr.swarm.shepherd` | on an adopted member: the address of its shepherd (`t7`) |
+
+`herdr.swarm.shepherd` is stale when the terminal it names is not live or
+does not carry `herdr.swarm.role=shepherd` (a shepherd that was killed
+with SIGKILL could not remove it). Every reader treats a stale label as
+absent. A shepherd bridge removes `herdr.swarm.role` from its own
+terminal when it exits, so a terminal that outlives its bridge (a shell
+that ran it) is not taken for a shepherd.
 
 ## Requests (client → bridge)
 
@@ -37,8 +57,11 @@ Result: `{bridge: Bridge, state: State}`.
 
 ```
 Bridge = { version, protocol: "1", terminal: string|null, agent: string, cwd: string,
-           permissions: "bypass"|"parent", pid: number, port: number }
+           permissions: "bypass"|"parent", pid: number, port: number,
+           shepherd: boolean }
 ```
+
+`shepherd` is `true` when the bridge runs with `--shepherd`.
 
 ### `state`
 
@@ -75,6 +98,73 @@ process, exits 0. Result: `null`, sent before exit.
 
 Ends the agent process at once, exits 1. Result: `null`.
 
+A shepherd interrupts its adopted members (those with `via: "adopted"`),
+removes their `herdr.swarm.shepherd` label and its own
+`herdr.swarm.role`, on `close`, on `kill` and on every other exit path it
+can run (SIGTERM, SIGINT, SIGHUP, agent exit, protocol error, a failed
+start), within the close budget. The interrupts and the label changes run
+side by side from the moment the exit begins. Its children end through
+hc's die-with-parent cascade. Once the exit has begun no `shepherd.*`
+notification is sent: the `left` events of the released members are not
+announced.
+
+### Shepherd requests
+
+On a bridge that is not a shepherd each of these fails with `-32602`
+(`not a shepherd`). `shepherd.stop`, `shepherd.adopt` and
+`shepherd.release` need the session (`-32003 no_session` before it is
+ready and once the bridge is closing); pause and resume do not.
+
+#### `shepherd.pause` / `shepherd.resume`
+
+Stops and restarts the delivery of events. Events keep buffering while
+paused; resume lets the buffer flush as one turn. Result: `null`. Pausing
+a paused shepherd, or resuming a running one, is not an error.
+
+#### `shepherd.stop`
+
+The soft killswitch. In this order: sets paused, cancels the running turn
+and drops queued turns (as `cancel` does), clears the event buffer,
+interrupts every member, reports `idle` with msg `stopped`. Nothing is
+killed. Result:
+
+```
+{ interrupted: string[],                         // member addresses
+  failed: { terminal: string, error: string }[] }
+```
+
+A member whose interrupt fails is listed in `failed`; the request still
+succeeds. `shepherd.resume` restarts delivery afterwards.
+
+The cleared events stay in `Shepherd.events` with `dropped: true` and
+`batch: null`, and `Shepherd.pending` goes to 0; no notification says so,
+a client reads `state`. An event that arrives after the clear (an
+interrupted member reporting `done`, say) is buffered as usual and waits
+for the resume. The `stopped` report goes out once: after the members
+were interrupted, or at the end of the cancelled turn when that comes
+later. A prompt still runs while the shepherd is stopped; when one has
+started a turn before the report was due, there is no `stopped` report.
+
+#### `shepherd.adopt {terminal}`
+
+Sets `herdr.swarm.shepherd=<this shepherd>` on the terminal and makes it
+a member. Result: its `Member`. Buffers a `joined` event. Error `-32602`
+with the reason when the terminal is the shepherd itself, is on another
+machine (the label's `t7` would name a terminal of that machine), is
+finished or unknown, or has another live shepherd: it carries that
+shepherd's label, or is its child. Adopting a terminal that is already a
+member answers its `Member` and changes nothing. A missing or empty
+`terminal` is `-32602` too, here and for `shepherd.release`. Any other
+failure (hc refused the label, the shepherd began to close meanwhile) is
+`-32603`, and leaves no label behind.
+
+#### `shepherd.release {terminal}`
+
+Removes the label from an adopted member, which then produces a `left`
+event. Result: `null`. A no-op for a terminal that is not a member and
+for a child; a child that carries the label all the same (set by hand)
+loses the label and stays a member, with no event.
+
 ## Notifications (bridge → client)
 
 ### `update {update}`
@@ -90,7 +180,11 @@ Mirrors the OSC 7501 report: `state` in `idle|working|blocked|done|error`.
 
 Sent whenever the number of waiting turns changes.
 
-### `turn.start {turn, text}` / `turn.end {turn, stopReason}`
+### `turn.start {turn, text, source}` / `turn.end {turn, stopReason}`
+
+`source` says where the prompt came from: `stdin` (the PTY), `socket` (a
+`prompt` request), `task` (`--task`) or `event` (a shepherd's batch of
+events; `text` is then the event prompt below).
 
 `stopReason`: ACP's `end_turn|max_tokens|max_turn_requests|refusal|cancelled`,
 or `error`.
@@ -100,6 +194,24 @@ or `error`.
 Parent mode only. `toolCall` and `options` as ACP sends them.
 
 ### `permission.answered {requestId, optionId?, cancelled?}`
+
+### `shepherd.event {event}`
+
+Shepherd only. Sent when an `Event` (below) enters the buffer, after its
+details were fetched.
+
+### `shepherd.members {members}`
+
+Shepherd only. The full `Member[]`, sent when a member joins or leaves or
+any field of a member changes: `status`, `msg` and `turn`, and also
+`name`, `agent`, `kind` and `via` (a bridge started from a template
+labels itself only once it runs, so a member can turn from `tui` to
+`bridge`).
+
+### `shepherd.paused {paused}`
+
+Shepherd only. Sent when the paused flag changes, `shepherd.stop`
+included.
 
 ### `exit {code, reason}`
 
@@ -124,9 +236,11 @@ State = {
   commands: AvailableCommand[],
   pendingPermissions: PermissionRequest[],
   lastStopReason: string|null,
-  error: string|null
+  error: string|null,
+  shepherd: Shepherd | null         // null when the bridge is not a shepherd
 }
-Entry = { turn, role: "user"|"agent"|"thought"|"tool", text, toolCallId? }
+Entry = { turn, role: "user"|"agent"|"thought"|"tool", text, toolCallId?, source? }
+// source: on "user" entries only, the turn's source as in turn.start
 // chunks merged per turn and role; a "tool" entry (text = title) marks where a
 // tool call first appeared, so tool cards interleave with the text
 ```
@@ -135,11 +249,117 @@ Entry = { turn, role: "user"|"agent"|"thought"|"tool", text, toolCallId? }
 ACP's `ToolCall` plus `turn`: the turn in which the call was first seen,
 so a late client can place tool cards from the snapshot alone.
 
+## Shepherd
+
+A shepherd bridge (`--shepherd`) watches its members, which are its
+direct children plus the terminals labelled `herdr.swarm.shepherd=<its
+address>`, and delivers what happens to them as prompts.
+`docs/design.md` (phase 4) has the reasons; this section has the shapes.
+
+```
+Shepherd = {
+  paused: boolean,                  // delivery is held
+  members: Member[],
+  pending: number,                  // events buffered, not yet delivered
+  events: Event[]                   // the last 200, oldest first
+}
+Member = {
+  terminal: string,                 // address: "t7" or "machine/t7"
+  name: string|null,                // hc name
+  agent: string,                    // herdr.swarm.agent label, else status app,
+                                    // else template, else program name,
+                                    // else "unknown"
+  kind: "bridge"|"tui",             // bridge: the terminal carries herdr.swarm=acp
+  via: "child"|"adopted",
+  status: "idle"|"working"|"blocked"|"done"|"error"|null,   // null: none reported
+  msg: string|null,                 // the status msg
+  turn: number                      // hc's turn counter
+}
+Event = {
+  id: number,                       // counts up from 1 per bridge
+  at: number,                       // ms since the epoch
+  type: "joined"|"left"|"done"|"blocked"|"error"|"exit",
+  terminal, name, agent, kind, via, // the member, as in Member
+  batch: number|null,               // the shepherd turn that delivered it;
+                                    // null while buffered
+  dropped?: true,                   // cleared by shepherd.stop, never delivered
+  msg?: string,                     // done, blocked, error: the status msg
+  turn?: number,                    // done: the member's turn
+  reply?: string,                   // done: see below
+  truncated?: true,                 // done: reply was cut to its last 4000 characters
+  blocked?: "permission"|"question"|"auth",   // blocked: the OSC 7501 kind
+  permissions?: { requestId: string, title: string,
+                  options: { optionId: string, name: string, kind: string }[] }[],
+                                    // blocked, kind permission, bridge member
+  reason?: string,                  // exit: hc's reason ("exited", "killed", ...)
+                                    //       or "removed"
+  exitCode?: number|null,           // exit
+  enrichError?: string              // fetching reply or permissions failed
+}
+```
+
+`reply` is the agent text of the member's last turn for a bridge and the
+tail of the screen for a TUI member. A member whose status becomes
+`working` or `idle` changes `members` and produces no event. The
+shepherd's own terminal is never a member and never the subject of an
+event.
+
+### Delivery
+
+Events buffer apart from the turn queue. The buffer flushes when no turn
+is running, no turn is queued, `paused` is false and the buffer is not
+empty: every buffered event goes into one turn with source `event`.
+Prompts from `stdin`, `socket` and `task` therefore always run first.
+`State.queued` and the `queue` notification do not count buffered events;
+`Shepherd.pending` does.
+
+### Event prompt
+
+The text of an event turn, which the agent receives and `turn.start`
+carries:
+
+```
+<swarm-events count="3">
+<event type="done" terminal="t12" name="tests" agent="claude-acp" kind="bridge" via="child" turn="2">
+All 119 tests pass.
+</event>
+<event type="blocked" terminal="t13" name="fix" agent="claude-acp" kind="bridge" via="child" blocked="permission" msg="Run rm -rf build">
+<permission requestId="perm-4" title="Run rm -rf build">
+<option id="allow" kind="allow_once">Allow</option>
+<option id="reject" kind="reject_once">Reject</option>
+</permission>
+</event>
+<event type="exit" terminal="t14" name="scout" agent="claude" kind="tui" via="adopted" reason="killed" code="1"/>
+</swarm-events>
+```
+
+Rules:
+
+- One `<swarm-events count="N">` block, N the number of events, events in
+  buffer order (`id` ascending). Lines end with `\n`; no indentation; no
+  trailing newline after `</swarm-events>`.
+- Every `<event>` has `type`, `terminal`, `agent`, `kind` and `via`, in
+  that order with `name` after `terminal` when the member has one. Then,
+  when present, in this order: `turn`, `blocked`, `msg`, `reason`, `code`
+  (`exitCode`; left out when null), `truncated="true"`, `enrich-error`.
+  On a `done` event `msg` is left out.
+- An event with no body is self-closing, with no space before `/>`. The
+  body of `done` is the reply, on its own lines; an empty reply gives a
+  self-closing element. The body of `blocked` is one `<permission>` element per pending request, each
+  holding one `<option id kind>name</option>` line per option.
+- Attribute values escape `&` as `&amp;`, `"` as `&quot;`, `<` as `&lt;`
+  and `>` as `&gt;`; a run of whitespace that contains a line break
+  becomes one space. Option names are escaped the same way.
+- A reply is copied as it is, except that `</event` and `</swarm-events`
+  inside it are written `&lt;/event` and `&lt;/swarm-events`, so a
+  member's text cannot close the block.
+
 ## PTY behaviour
 
 - stdin: each line is a `prompt`. Empty lines are ignored. The tty echoes
   typed lines, so the bridge does not print them again; prompts from
-  `--task` or the socket print as `> text`.
+  `--task` or the socket print as `> text`, and so does a shepherd's
+  event turn.
 - Bracketed paste: the bridge enables it (`ESC [ ? 2004 h` after the
   banner, `ESC [ ? 2004 l` on exit). A paste (`ESC [ 200 ~` ... `ESC [ 201 ~`)
   is one prompt whatever it contains: inner newlines stay, outer whitespace
@@ -171,9 +391,46 @@ so a late client can place tool cards from the snapshot alone.
 
 `app` is the registry name.
 
+A shepherd replaces the two "turn ends" rows and adds three. "Quiet"
+means no member has status `working`, no event is buffered and none is on
+its way (its details are being fetched, or a new child's `joined` is held
+back); N is the number of working members, which can be 0.
+
+| Event                                                    | Report                                                                             |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| turn ends, nothing queued, not quiet                     | `state=working:app=<agent>:msg=<b64 "waiting on N agents">` (`waiting on 1 agent`) |
+| N changes while waiting, no event on its way             | the same report with the new N                                                     |
+| turn ends, nothing queued, quiet                         | as for a plain bridge (`done`, with the stopReason msg when it has one)            |
+| the subtree goes quiet while waiting, nothing to deliver | the report the last turn's end would have made (`done`, or `error` when it failed) |
+| `shepherd.stop`                                          | `state=idle:app=<agent>:msg=<b64 "stopped">`                                       |
+
+When a turn ends with nothing queued and events are buffered that can be
+delivered, there is no report: the event turn starts at once and reports
+`working`. A turn that failed (`session/prompt` rejected) reports `error`
+at once when turns are queued behind it, when events are about to be
+delivered (the event turn's `working` follows it) or when the subtree is
+quiet; otherwise the waiting report comes first and `error` follows when
+the subtree goes quiet. The waiting report is made only at a turn's end: a
+member that starts working while the shepherd reports `done` or `idle`
+changes nothing until the next turn ends.
+
+While a shepherd is stopped with no turn running, the `stopped` report
+stands until a turn starts. Pause adds no row: held events are buffered
+events, so a paused shepherd whose turn ends while it holds some reports
+`waiting on N agents` (N can be 0) until `shepherd.resume`, and one that
+holds none goes quiet as usual. A prompt that runs after `shepherd.stop`
+ends the same way while the events of the interrupted members are held.
+Every other row applies to a shepherd unchanged.
+
+A client that waits for a shepherd to finish cannot go by `turn.end`
+alone: the shepherd has settled when no turn is running or queued and its
+status is not `working`.
+
 ## Errors
 
 JSON-RPC error codes: `-32700` parse error, `-32600` invalid request,
-`-32601` unknown method, `-32602` invalid params, `-32603` internal (a
-handler threw), `-32001` unauthorized, `-32002` unknown_request, `-32003`
-no_session (before `session/new` succeeds or after close).
+`-32601` unknown method, `-32602` invalid params (also a `shepherd.*`
+request to a bridge that is not a shepherd, and a refused
+`shepherd.adopt`), `-32603` internal (a handler threw), `-32001`
+unauthorized, `-32002` unknown_request, `-32003` no_session (before
+`session/new` succeeds or after close).

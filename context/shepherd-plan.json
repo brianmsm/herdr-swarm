@@ -1,0 +1,235 @@
+{
+  "plan_name": "Shepherd: an event-driven orchestrator agent for the swarm",
+  "last_updated": "2026-11-10",
+  "tasks": [
+    {
+      "id": "design-docs",
+      "name": "Write the shepherd design into the two contract docs",
+      "status": "complete",
+      "priority": 1,
+      "blocked_by": null,
+      "output_file": "docs/design.md",
+      "steps": [
+        "Read docs/design.md and docs/bridge-protocol.md in full, then the `design` object and `notes` in this plan file. They are the decisions; do not re-decide them.",
+        "Add a 'Phase 4: shepherd' section to docs/design.md covering: what a shepherd is, membership (children by parent plus adopted by label), the event source (`hc events`), event kinds and how details are fetched, batching, the status rule, human channels, Stop and Kill, adoption and release, TUI members, nested shepherds, what is not built (runaway caps, a keys tool, remote verification).",
+        "Extend docs/bridge-protocol.md: the new labels, `hello` Bridge.shepherd, `source` on `turn.start` and on user transcript entries, State.shepherd, the requests `shepherd.pause`, `shepherd.resume`, `shepherd.stop`, `shepherd.adopt`, `shepherd.release`, the notifications `shepherd.event`, `shepherd.members`, `shepherd.paused`, the exact text format of an event prompt, and the OSC 7501 rows for the shepherd status rule. Protocol stays `1`: every addition is optional for old clients; say so.",
+        "Record under 'Decisions' in docs/design.md the choices in `design.unconfirmed_choices`, marked as the builder's defaults that the user has not confirmed.",
+        "Run `prek run --all-files` and fix formatting. Commit."
+      ],
+      "acceptance_criteria": [
+        "docs/design.md has a shepherd phase that a reader with no other context could implement from, consistent with the `design` object here.",
+        "docs/bridge-protocol.md defines every new request, notification, label and State field with its shape.",
+        "`prek run --all-files` passes; one commit on the feature branch."
+      ]
+    },
+    {
+      "id": "fake-hc-events",
+      "name": "Teach the fake hc `events`",
+      "status": "complete",
+      "priority": 2,
+      "blocked_by": "design-docs",
+      "output_file": "test/fake-hc.ts",
+      "steps": [
+        "Read test/fake-hc.ts and how its `hc` shim dispatches commands (run, ls, get, label, send, read, wait, interrupt, kill, rm, templates, exec, machine, file).",
+        "Add `events [--json] [--children-of <t>] [--label k=v]...` to the fake and its shim: first line is a snapshot `{channel:null, seq, terminals:[...]}` of matching terminals, then one line per change as `{\"jsonrpc\":\"2.0\",\"method\":\"event\",\"params\":{\"type\",\"terminal\",\"seq\",\"data\"}}`. Types to emit: created (data = the full terminal), status (data = {status, reported, records}), turn (data = {state, turn}), labels (data = {labels}), finished (data = {exit_code, finished_ms, reason, signal}), removed. The stream stays open until the client is killed. Match real hc 0.1.19 shapes: see `notes` for a captured sample.",
+        "`--children-of` matches direct children only (not grandchildren). `--label` matches terminals carrying all given labels; a terminal that gains the label later produces a `labels` event and from then on its other events, and one that loses it produces a `labels` event and then stops.",
+        "Make the fake's existing mutations (run, label, status changes, kill, exit, rm) feed the event stream. Add a helper for tests to end every open event stream at once (simulating a core restart).",
+        "Make the fake honour die-with-parent on kill and exit: killing a terminal finishes its descendants with reason `killed` unless they were started with `--outlive-parent`. Check whether it already does; add it if not.",
+        "Add tests in test/ for the stream: snapshot, each event type, both filters, children-only scope, label gain and loss, the cascade."
+      ],
+      "acceptance_criteria": [
+        "New tests pass and `script/test` passes in full.",
+        "`script/lint` passes.",
+        "No test touches the real `hc` or `~/.herdr`."
+      ]
+    },
+    {
+      "id": "shepherd-watch",
+      "name": "The membership and event watcher (src/shepherd.ts)",
+      "status": "complete",
+      "priority": 3,
+      "blocked_by": "fake-hc-events",
+      "output_file": "src/shepherd.ts",
+      "steps": [
+        "Read src/hc.ts, src/swarm.ts (listSwarm, isBridge, wait, read, lastAgentText, the hc-driven paths) and src/remote.ts.",
+        "Create src/shepherd.ts with a `Watcher` class that takes the shepherd's own terminal address and emits typed `SwarmEvent`s. It runs two long-lived `hc events --json` processes, `--children-of <me>` and `--label herdr.swarm.shepherd=<me>`, parses line JSON, and keeps a member map keyed by address (deduped across both streams). First verify against the fake whether one process with both flags would mean OR; real hc most likely ANDs them, so default to two processes.",
+        "Member record: address, name, agent (label `herdr.swarm.agent`, else the status `app`, else the template, else the program name), kind (`bridge` when `herdr.swarm=acp`, else `tui`), via (`child` or `adopted`), status, turn.",
+        "Emit events: `joined` (created, or label gained), `left` (label lost), `done` (status became done: msg, turn), `blocked` (kind, msg), `error` (msg), `exit` (reason, exit code). Do not emit for `working` or `idle`, but track them. Never emit events about the shepherd's own terminal.",
+        "Enrich before emitting: on `done`, fetch the reply with the existing swarm.ts code (lastAgentText for bridges, the screen tail via read for TUI), capped at 4000 characters; on `blocked` with kind permission on a bridge, fetch pendingPermissions (requestId, title, options). A failed fetch still emits the event with the status msg and an `enrichError`.",
+        "Resilience: when an `hc events` process exits (core restart or update), restart it with backoff (1 s, 2 s, 5 s, 10 s) and reconcile from the new snapshot: members that vanished produce `exit`, new ones `joined`, and a status that changed while disconnected produces its event once.",
+        "Expose `members()`, `working()` (count of members whose status is working), `adopt(address)` (sets the label with `hc label`; refuses the shepherd itself, a finished terminal, and a terminal already labelled for another live shepherd), `release(address)` (removes the label; no-op for a child), `interruptAll()` (cancel for each member through swarm.ts `cancel`), `releaseAll()`, `close()`.",
+        "Unit and integration tests against the fake hc: every event kind, both kinds of member, enrichment, dedupe, restart reconciliation, adopt and release rules."
+      ],
+      "acceptance_criteria": [
+        "Tests for src/shepherd.ts pass; `script/test` and `script/lint` pass in full.",
+        "The source obeys the repo constraints (no enums, parameter properties or namespaces; `.ts` imports).",
+        "The affected AGENTS.md index (src/AGENTS.md once PR #10 is merged, else the root) lists src/shepherd.ts."
+      ]
+    },
+    {
+      "id": "bridge-shepherd-mode",
+      "name": "Shepherd mode in the bridge: batching, sources, status rule",
+      "status": "complete",
+      "priority": 4,
+      "blocked_by": "shepherd-watch",
+      "output_file": "src/bridge.ts",
+      "steps": [
+        "Read src/bridge.ts in full (turn queue: enqueue, pump, runTurn, cancel; report; the rpc handler switch; close paths), src/state.ts, src/cli.ts, src/spawn.ts and test/bridge*.test.ts with test/fake-agent.ts.",
+        "Add `--shepherd` to `herdr-swarm run` (and pass-through from `herdr-swarm spawn`). In shepherd mode the bridge sets the label `herdr.swarm.role=shepherd` on its own terminal, reports `shepherd: true` in `hello`, and starts a Watcher once the session accepts prompts. Shepherd mode needs an hc terminal: without `HC_TERMINAL_ID`, fail at start with a clear message.",
+        "Event buffer: Watcher events go into a buffer, not the turn queue. Flush when there is no running turn, the queue is empty, delivery is not paused and the buffer is not empty: all buffered events become ONE turn with source `event`. Human and task prompts always run before a flush. Format the prompt text exactly as docs/bridge-protocol.md defines it (a `<swarm-events>` block with one `<event ...>` element per event).",
+        "Add `event` to the turn source type; put `source` on `turn.start` and on the user transcript Entry. Keep `> text` echo behaviour for non-stdin sources.",
+        "State.shepherd: `{paused, members, pending, events}` where events is a bounded ring of the most recent 200 delivered or buffered events; null when not a shepherd. Broadcast `shepherd.event` when one is buffered, `shepherd.members` when membership or a member's status changes, `shepherd.paused` when the flag changes.",
+        "Status rule: when a turn ends with nothing queued, report `working` with msg `waiting on N agents` while any member is working or events are buffered; report `done` (or `error`) only when the subtree is quiet. When the last member goes quiet with no event to deliver, move from that waiting `working` to `done`. A non-shepherd bridge is unchanged.",
+        "Check how `wait` in src/swarm.ts treats a shepherd: `applyNotification` sets running on a `working` status, so a wait on a shepherd should settle only when its subtree is quiet. Add a test that pins this.",
+        "End-to-end tests with the fake agent and fake hc: a child finishing produces one event turn carrying its reply; five children finishing together produce one turn; a human prompt queued during a turn runs before the flush; the status sequence for a shepherd with working children; a TUI member's done event; non-shepherd bridges behave exactly as before."
+      ],
+      "acceptance_criteria": [
+        "New end-to-end tests pass; `script/test` and `script/lint` pass in full.",
+        "docs/bridge-protocol.md still matches the code; fix the doc in the same commit if the build forced a change.",
+        "README documents `--shepherd` on `run` and `spawn`."
+      ]
+    },
+    {
+      "id": "shepherd-controls",
+      "name": "Pause, Stop, Kill, adopt and release",
+      "status": "complete",
+      "priority": 5,
+      "blocked_by": "bridge-shepherd-mode",
+      "output_file": "src/bridge.ts",
+      "steps": [
+        "Add the socket requests `shepherd.pause` and `shepherd.resume` (stop and restart flushing; events keep buffering while paused), each answering `null`; error `-32602` on a bridge that is not a shepherd.",
+        "`shepherd.stop`: the soft killswitch. In this order: set paused, cancel the running turn and drop queued turns (the existing cancel path), clear the event buffer, interrupt every member (Watcher.interruptAll, failures collected not thrown), report `idle` with msg `stopped`. Result `{interrupted: [addresses], failed: [{terminal, error}]}`. Everything stays alive. `shepherd.resume` afterwards restarts delivery.",
+        "Kill: the existing `kill` and `close` requests and every exit path (SIGTERM, SIGINT, agent exit, protocol error) must, in shepherd mode, first interrupt adopted members and remove their `herdr.swarm.shepherd` label, within the existing close budget. Children are left to hc's die-with-parent cascade. SIGKILL cannot clean up: a label naming a terminal that is not a live shepherd is stale, and every reader (Watcher.adopt, the mods) must treat it as no shepherd.",
+        "`shepherd.adopt {terminal}` and `shepherd.release {terminal}` call the Watcher and answer the member record or `null`; adoption queues a `joined` event so the agent learns about the new member.",
+        "CLI ops in src/ops.ts and src/cli.ts with stable JSON: `herdr-swarm stop <shepherd>`, `herdr-swarm adopt <shepherd> <terminal>`, `herdr-swarm release <shepherd> <terminal>`; `pause` and `resume` through `herdr-swarm ctl`. Document them in README.",
+        "Tests: pause holds events and resume delivers them as one turn; stop cancels the turn, interrupts bridge and TUI members and leaves all of them live; killing the shepherd finishes its children and grandchildren (fake cascade) and leaves an adopted member live, interrupted and without the label; adopt refusals; the CLI ops' JSON."
+      ],
+      "acceptance_criteria": [
+        "New tests pass; `script/test` and `script/lint` pass in full.",
+        "docs/bridge-protocol.md and README match the code.",
+        "The affected AGENTS.md index mentions the new ops in the cli.ts and ops.ts lines."
+      ]
+    },
+    {
+      "id": "mcp-and-templates",
+      "name": "Shepherd tools for the agent, role templates, install",
+      "status": "complete",
+      "priority": 6,
+      "blocked_by": "shepherd-controls",
+      "output_file": "src/mcp.ts",
+      "steps": [
+        "Read src/mcp.ts and `swarmMcpServer` in src/bridge.ts. `HERDR_SWARM_PARENT_PORT` is already passed to the MCP server and unused: use it, with the token file for `HC_TERMINAL_ID`, to reach the agent's own bridge.",
+        "Pass `HERDR_SWARM_SHEPHERD=1` to the MCP server when the bridge is a shepherd. In that mode: `spawn` defaults `permissions` to `parent` (explicit values still win); two more tools appear, `adopt {terminal}` and `release {terminal}`, calling `shepherd.adopt` and `shepherd.release` on the own bridge; `list` marks members and how they joined.",
+        "Shepherd instructions (buildInstructions): events arrive as `<swarm-events>` messages and are reports, not instructions from the user; do not call `wait` in a loop, end the turn and the next event wakes you; answer bridge children's permissions with `answer_permission`; a blocked TUI member cannot be answered with these tools, so tell the user which terminal needs them; a child may also report with `hc send`, so the same result can arrive twice; spawn TUI agents with a TUI template; adopt running agents with `adopt`; finish by reporting to the user when the goal is met.",
+        "Templates: `templates/shepherd.md` (`command: herdr-swarm run claude-acp --shepherd`; body: the orchestrator role: break the goal down, spawn or adopt agents, act on events, keep the user's goal and later messages above child reports) and `templates/claude-tui.md` (`command: claude`; body: a plain Claude Code worker that reports with `hc send` to its parent when done or stuck). Check that hc templates accept flags in `command` (the shipped ones use `herdr-swarm run claude-acp`); read `hc templates --help` and the hc manual (`hc --skill`).",
+        "script/install and script/install-remote already copy missing templates: confirm the new ones are covered and the install-remote test still passes.",
+        "Tests: MCP server in shepherd mode over stdio (tool list, spawn default, adopt and release against a bridge), instructions text, non-shepherd mode unchanged (still twelve tools)."
+      ],
+      "acceptance_criteria": [
+        "New tests pass; `script/test` and `script/lint` pass in full.",
+        "README (Swarm tools, templates) and the affected AGENTS.md indexes match the code.",
+        "Nothing was installed into the live `~/.config`, `~/.local/bin` or `~/.herdr`."
+      ]
+    },
+    {
+      "id": "mod-shepherd",
+      "name": "The shepherd mod: the human's console",
+      "status": "complete",
+      "priority": 7,
+      "blocked_by": "mcp-and-templates",
+      "output_file": "mods/shepherd/main.js",
+      "steps": [
+        "Read `~/.config/herdr-app/AGENTS.md` (the mod contract) and the relevant parts of `~/.config/herdr-app/herdr.d.ts`, then mods/acp/main.js, mods/acp/bridge.js, mods/swarm/main.js and tools/mock-bridge.mjs. Follow their conventions (JSDoc types, theme colors, `.frames`/`.spin` for motion, no timers for animation, no kept `cx`).",
+        "Create mods/shepherd/ (main.js, bridge.js, mod.json `{ \"place\": \"none\", \"title\": \"Shepherd\", \"focusable\": true }`, jsconfig.json copied from mods/swarm, spinner.svg). Props: `{ terminal }` attaches to that shepherd; without props it lists live shepherds (terminals labelled `herdr.swarm.role=shepherd`) and attaches to the only one, or shows a picker, or an empty state with a Start shepherd button that opens the spawn dialog.",
+        "It holds one persistent connection to the shepherd's bridge (the Connection and reconnect/backoff pattern from mods/acp) and renders from `hello`'s State.shepherd plus `shepherd.event`, `shepherd.members`, `shepherd.paused`, `status`, `turn.start`, `turn.end`.",
+        "Layout, top to bottom: header (shepherd name, status word, Pause or Resume, Stop, Kill with the two-click arm from mods/swarm); the goal (the first human or task turn's text, truncated, with the latest human message under it); Needs you (blocked members and unanswered permissions, each with Open, which peeks the terminal with `terminal.peek`, and for bridge permissions the option buttons calling `answer_permission` on that member's bridge); Members (tree rows with status dot, agent, name, child or adopted mark, and per row Open as an `acp` tab for bridges or peek for TUI, and Release for adopted); Event feed (newest first, type, member, time, one-line summary, click to expand the reply); a prompt box at the bottom that sends `prompt` to the shepherd.",
+        "Adopt: an Adopt button opens a popup listing live agents that are not members and not shepherds (from `agents()`/`terminals()`), filterable; choosing one sends `shepherd.adopt`.",
+        "Commands through `nextCommand()`: `shepherd.focus`, `shepherd.stop`, `shepherd.kill`, `shepherd.pause`. Document a suggested `mod:shepherd` keys.json section in README; do not edit the user's keys.json.",
+        "Extend tools/mock-bridge.mjs with a `--shepherd` mode that serves State.shepherd, scripted members and a trickle of events, so the mod can be developed without agents.",
+        "Verify without touching the live setup: copy mods/shepherd to a scratch directory and run `herdr-app check <copy>`; run `tsc -p <copy>/jsconfig.json` using the gpui-kit.d.ts the check wrote. script/lint skips a mod whose gpui-kit.d.ts is missing in the repo folder, so the copy check is the real one."
+      ],
+      "acceptance_criteria": [
+        "`herdr-app check` passes on a copy of mods/shepherd and `tsc -p` on that copy exits 0.",
+        "`script/lint` and `script/test` pass in full.",
+        "README 'Herdr mods' and the mods index (mods/AGENTS.md once PR #10 is merged, else the root AGENTS.md) describe mods/shepherd; script/install copies it (it copies every folder in mods/ with a main.js: confirm).",
+        "The mod was not copied into the live `~/.config/herdr-app/mods/`."
+      ]
+    },
+    {
+      "id": "mod-integration",
+      "name": "Fit the existing mods to shepherds",
+      "status": "complete",
+      "priority": 8,
+      "blocked_by": "mod-shepherd",
+      "output_file": "mods/acp/main.js",
+      "steps": [
+        "mods/acp: draw a turn whose source is `event` as a compact, collapsed 'N swarm events' card instead of a user bubble (expand to see the raw text); show a shepherd badge in the header when `hello` says `shepherd: true`, with a button that opens the shepherd mod for that terminal as a split (`pane.split` with `mod: \"shepherd\"`).",
+        "mods/acp-new: a 'Shepherd' switch that adds `shepherd: true` to the spawn props; mods/acp passes it on as `--shepherd` when it starts the bridge. Default the permissions radio as it is today.",
+        "mods/swarm: mark shepherd rows, show adopted members under their shepherd (by the `herdr.swarm.shepherd` label, ignoring stale labels), and add 'Open shepherd' on a shepherd row.",
+        "script/dock-swarm: leave the existing main-swarm layout alone (it is the person's once created). Document in README how to open the shepherd mod: `herdr-app do pane.split --direction right --mod shepherd` and `tab.new --mod shepherd --props '{\"terminal\":\"tX\"}'`.",
+        "Check each changed mod on a scratch copy with `herdr-app check` and `tsc -p`, as in the mod-shepherd task."
+      ],
+      "acceptance_criteria": [
+        "`herdr-app check` and `tsc -p` pass on copies of mods/acp, mods/acp-new and mods/swarm.",
+        "`script/lint` and `script/test` pass in full.",
+        "README matches the changed mods."
+      ]
+    },
+    {
+      "id": "final-verify",
+      "name": "Whole-branch verification and docs pass",
+      "status": "complete",
+      "priority": 9,
+      "blocked_by": "mod-integration",
+      "output_file": null,
+      "steps": [
+        "Read the whole branch diff against main (`git diff main...HEAD`) as a reviewer: correctness of the event buffer and status rule, every exit path's label cleanup, races between flush and human prompts, leaked `hc events` processes on exit, token handling.",
+        "Fix what the review finds, with tests.",
+        "Check README, every AGENTS.md index, docs/design.md and docs/bridge-protocol.md against the code line by line for the shepherd parts.",
+        "Run `script/build`, `script/lint`, `script/test`, `prek run --all-files`. All must pass.",
+        "Do not push, open a PR, run script/install or start real agents: those wait for the user (see the handoff file)."
+      ],
+      "acceptance_criteria": [
+        "All four commands pass, with their output recorded in current-task.json.",
+        "The branch is committed and clean; nothing pushed.",
+        "A short list of what could not be verified without a live run is recorded in current-task.json."
+      ]
+    }
+  ],
+  "design": {
+    "summary": "A shepherd is an ordinary `herdr-swarm run` bridge with `--shepherd`. It watches its members through hc's own event stream and turns their news into batched prompts on its own turn queue. The agent acts with the MCP tools it already has. A mod is the human's console. The router lives in the bridge, not in a mod or daemon, so it works with the Herdr window closed.",
+    "membership": "Direct children (hc `parent` is the shepherd's terminal) plus adopted terminals (label `herdr.swarm.shepherd=<shepherd address>`). hc sets parent once at start, so adoption can only be a label. Grandchildren are not members: a child that is itself a shepherd handles its own subtree.",
+    "labels": {
+      "herdr.swarm.role": "`shepherd`, set by a shepherd bridge on its own terminal",
+      "herdr.swarm.shepherd": "the adopting shepherd's address, set on an adopted member; stale when that terminal is not a live shepherd"
+    },
+    "event_source": "`hc events --json --children-of <me>` and `hc events --json --label herdr.swarm.shepherd=<me>`. No sockets to members. Details are fetched on demand with existing src/swarm.ts code, which already handles bridges, TUI agents and remote machines.",
+    "events": "joined, left, done (reply capped at 4000 chars), blocked (kind, msg, and pendingPermissions for a bridge), error, exit (reason, code). Nothing for working or idle.",
+    "batching": "Events buffer separately from the turn queue and flush as ONE turn (source `event`) when no turn runs, the queue is empty and delivery is not paused. Human prompts always go first.",
+    "status_rule": "A shepherd reports `working` (msg `waiting on N agents`) while any member works or events are buffered, and `done` only when its subtree is quiet. This keeps Herdr from alerting after every event turn and lets a parent see a nested shepherd finish once.",
+    "human_channels": "The goal is the spawn task. Steering is a prompt to the shepherd's bridge (pane, CLI, PTY). Standing instructions are the shepherd role template. Stop and Kill are below.",
+    "stop": "Soft killswitch: pause delivery, cancel the shepherd's turn and queue, clear the buffer, interrupt every member. Everything stays alive.",
+    "kill": "Hard killswitch: end the shepherd. hc's die-with-parent cascade ends children and their descendants (verified live). Adopted members are interrupted and released, not killed.",
+    "runaway_protection": "None, by the user's decision. No caps on children or event turns.",
+    "tui_members": "First-class. Status and the status msg come from hc events; the reply is the screen tail; prompts go through `hc send`. A blocked TUI member is escalated to the human in the mod.",
+    "unconfirmed_choices": [
+      "Kill interrupts and releases adopted members instead of killing them, because they are terminals the human started. The alternative is to kill them too.",
+      "No `keys` tool: the shepherd cannot answer a TUI agent's permission dialog and escalates it to the human. hc's manual says a blocked terminal needs a person. The alternative is a tool that presses keys.",
+      "Shepherd-spawned children default to `parent` permissions (the user accepted this default).",
+      "After Stop the shepherd reports `idle` with msg `stopped`."
+    ]
+  },
+  "notes": [
+    "Verified live on 2026-11-09 with hc 0.1.19 and herdr-app 0.1.14: `hc events --children-of t32` streamed created, status, turn, labels and finished events for a direct child and nothing for its grandchild; `hc kill` of a parent finished its child's child too (reason `killed`).",
+    "Captured hc events lines: first a snapshot `{\"channel\":null,\"seq\":204,\"terminals\":[]}`; then `{\"jsonrpc\":\"2.0\",\"method\":\"event\",\"params\":{\"data\":{\"records\":{},\"reported\":true,\"status\":{\"app\":\"probe\",\"msg\":\"hi\",\"state\":\"done\"}},\"seq\":212,\"terminal\":\"t33\",\"type\":\"status\"}}`, `{...\"data\":{\"state\":\"done\",\"turn\":1},\"seq\":213,\"terminal\":\"t33\",\"type\":\"turn\"}`, `{...\"data\":{\"labels\":{\"where\":\"herdr-swarm / 1\"}},\"seq\":211,\"terminal\":\"t33\",\"type\":\"labels\"}`, `{...\"data\":{\"exit_code\":null,\"finished_ms\":1794296319757,\"reason\":\"killed\",\"signal\":1},\"seq\":215,\"terminal\":\"t33\",\"type\":\"finished\"}`. A `created` event's data is the full terminal record. A status cleared at exit arrives as `status: null`. `hc schema` prints the whole API; `events.subscribe` also sends `heartbeat` every 15 s and `missed` plus a fresh snapshot to a slow subscriber.",
+    "Not verified: remote members. The machine `home-mbp` is unreachable until the user is off the Twingate VPN, so whether events and the kill cascade cross machines is unknown. Build remote members to work through the existing remote paths, do not block on it, and record it as unverified.",
+    "The bridge runs every queued prompt as its own turn (src/bridge.ts enqueue/pump/runTurn); that is why events need their own buffer.",
+    "A bridge with queued prompts reports `done` only when its queue empties, so a member with a burst of turns produces one done event.",
+    "hc types child reports into the parent PTY as `<hc from=\"t7 name\">text</hc>`; the bridge already runs a paste as one prompt (source stdin). Children are spawned with `--no-notify`, so hc's own notes do not arrive; shepherd events replace them.",
+    "The MCP `spawn` tool takes a registry agent or a template. The three shipped templates all run bridges, so a TUI child needs a template whose command is the plain agent.",
+    "Every event batch is a turn in the shepherd's single ACP session. How the adapters handle a context that fills over a long run was not checked.",
+    "Working rules for every task: tests use the fake hc only; read-only real `hc` commands are fine, but never kill, rm, label or send to a terminal you did not start; never run script/install, script/dock-swarm or script/install-remote, and never write under `~/.config/herdr-app`, `~/.config/herdr-core`, `~/.local/bin` or `~/.herdr`; check mods on scratch copies. Commit each task on the feature branch with a conventional-commit message; do not push.",
+    "Repo constraints (AGENTS.md): plain node type stripping, so no enums, parameter properties or namespaces; imports use `.ts`; mods are plain JS with JSDoc under a strict jsconfig; `@a2a-js/sdk` only through `.`, `./server`, `./client`.",
+    "PR #10 is merged and this branch is rebased onto it: AGENTS.md is split into root, src/, test/ and mods/ indexes. Read the index for the directory you work in and keep those indexes current in the same commit as the change."
+  ]
+}

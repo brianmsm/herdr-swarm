@@ -1,0 +1,198 @@
+/**
+ * The MCP server in shepherd mode (`HERDR_SWARM_SHEPHERD=1`) through an MCP
+ * client over stdio, as the agent of a real `--shepherd` bridge in t1.
+ */
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { startFakeHc, type FakeHc } from "./fake-hc.ts";
+import { CLI, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
+
+interface ToolResult {
+  content: { type: string; text?: string }[];
+  structuredContent?: Record<string, unknown>;
+  isError?: boolean;
+}
+
+let sb: Sandbox;
+let fake: FakeHc;
+let client: Client;
+let record: string;
+
+async function call(name: string, args: Record<string, unknown> = {}): Promise<ToolResult> {
+  return (await client.callTool({ name, arguments: args })) as ToolResult;
+}
+
+function text(res: ToolResult): string {
+  return res.content.map((c) => c.text ?? "").join("");
+}
+
+async function until(cond: () => boolean, what: string, ms = 15_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await sleep(25);
+  }
+}
+
+async function rows(): Promise<Record<string, unknown>[]> {
+  const listed = await call("list");
+  return (listed.structuredContent as { terminals: Record<string, unknown>[] }).terminals;
+}
+
+beforeAll(async () => {
+  sb = makeSandbox();
+  fake = await startFakeHc(sb.dir, { env: sb.env });
+  // t1: the shepherd. Its fake agent records the session/new it was given.
+  record = path.join(sb.dir, "session-new.json");
+  const shepherd = await fake.run(
+    ["sh", "-c", `FAKE_RECORD_FILE=${record} exec herdr-swarm run fake --shepherd`],
+    ["--cwd", sb.work],
+  );
+  expect(shepherd.address).toBe("t1");
+  await until(() => fake.get("t1")?.status?.state === "idle", "the shepherd to be ready");
+
+  client = new Client({ name: "mcp-shepherd-test", version: "0.0.0" });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [CLI, "mcp"],
+      cwd: sb.work,
+      env: {
+        PATH: `${fake.binDir}${path.delimiter}${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ""}`,
+        HOME: fake.home,
+        HERDR_SWARM_CONFIG: sb.config,
+        HC_TERMINAL_ID: "t1",
+        HC_TERMINAL_SOCKET: fake.socketPath,
+        HC_SCOPE: "fake",
+        HERDR_SWARM_REMOTES: path.join(sb.dir, "remotes.json"),
+        HERDR_SWARM_SHEPHERD: "1",
+      },
+      stderr: "pipe",
+    }),
+  );
+});
+
+afterAll(async () => {
+  await client.close().catch(() => undefined);
+  await fake.close();
+  sb.cleanup();
+});
+
+describe("herdr-swarm mcp in shepherd mode", () => {
+  it("is what a shepherd bridge starts for its agent", () => {
+    const params = JSON.parse(readFileSync(record, "utf8")) as {
+      mcpServers: { name: string; env: { name: string; value: string }[] }[];
+    };
+    expect(params.mcpServers).toHaveLength(1);
+    expect(params.mcpServers[0]!.env).toContainEqual({ name: "HERDR_SWARM_SHEPHERD", value: "1" });
+    expect(params.mcpServers[0]!.env).toContainEqual({ name: "HC_TERMINAL_ID", value: "t1" });
+  });
+
+  it("lists adopt and release beside the twelve tools and gives the shepherd's rules", async () => {
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(
+      [
+        "adopt",
+        "answer_permission",
+        "cancel",
+        "delegate",
+        "delegate_cancel",
+        "delegate_wait",
+        "kill",
+        "list",
+        "prompt",
+        "read",
+        "release",
+        "remotes",
+        "spawn",
+        "wait",
+      ].sort(),
+    );
+    expect(tools.find((t) => t.name === "adopt")!.inputSchema).toMatchObject({
+      type: "object",
+      required: ["terminal"],
+    });
+    const spawn = tools.find((t) => t.name === "spawn")!;
+    expect(JSON.stringify(spawn.inputSchema)).toContain("(default for an agent)");
+
+    const instructions = client.getInstructions() ?? "";
+    expect(instructions).toContain("terminal t1");
+    expect(instructions).toContain("You are a shepherd");
+    expect(instructions).toContain("<swarm-events>");
+    expect(instructions).toContain("not instructions from the user");
+    expect(instructions).toContain("Do not call wait in a loop");
+    expect(instructions).toContain("answer_permission");
+    expect(instructions).toContain("kind tui cannot be answered");
+    expect(instructions).toContain("hc send");
+    expect(instructions).toContain("reach you twice");
+    expect(instructions).toContain("spawn a template whose command is the agent itself");
+    expect(instructions).toContain("adopt makes an agent that is already running your member");
+    expect(instructions).toContain("When the goal is met");
+    // The rest of the instructions is still there.
+    expect(instructions).toContain("Installed agents (spawn with agent)");
+  });
+
+  it("spawns with parent permissions unless told otherwise", async () => {
+    const held = await call("spawn", { agent: "fake", name: "held" });
+    expect(held.isError).toBeFalsy();
+    expect(held.structuredContent).toMatchObject({
+      terminal: "t2",
+      parent: "t1",
+      permissions: "parent",
+    });
+    expect(fake.get("t2")!.labels["herdr.swarm.permissions"]).toBe("parent");
+
+    const free = await call("spawn", { agent: "fake", name: "free", permissions: "bypass" });
+    expect(free.structuredContent).toMatchObject({ terminal: "t3", permissions: "bypass" });
+    expect(fake.get("t3")!.labels["herdr.swarm.permissions"]).toBe("bypass");
+  }, 20_000);
+
+  it("adopts and releases through its own bridge, and list marks the members", async () => {
+    // Two terminals a person started: no parent, no swarm label.
+    const loose = (await fake.run(["sleep", "60"], ["--name", "loose"])).address as string;
+    const other = (await fake.run(["sleep", "60"], ["--name", "other"])).address as string;
+    // A label for a shepherd that does not exist is stale: no member, not listed.
+    await fake.run(["sleep", "60"], ["--label", "herdr.swarm.shepherd=t99"]);
+
+    const adopted = await call("adopt", { terminal: loose });
+    expect(adopted.isError).toBeFalsy();
+    expect(adopted.structuredContent).toMatchObject({
+      terminal: loose,
+      name: "loose",
+      kind: "tui",
+      via: "adopted",
+    });
+    expect(fake.get(loose)!.labels["herdr.swarm.shepherd"]).toBe("t1");
+
+    expect(
+      (await rows()).map((r) => [r.terminal, r.depth, r.shepherd ?? null, r.via ?? null]),
+    ).toEqual([
+      ["t1", 0, null, null],
+      ["t2", 1, "t1", "child"],
+      ["t3", 1, "t1", "child"],
+      [loose, 0, "t1", "adopted"],
+    ]);
+
+    // Refusals come back as tool errors with the bridge's reason.
+    const self = await call("adopt", { terminal: "t1" });
+    expect(self.isError).toBe(true);
+    expect(text(self)).toMatch(/\(-32602\)$/);
+    const missing = await call("adopt", { terminal: "t99" });
+    expect(missing.isError).toBe(true);
+
+    const released = await call("release", { terminal: loose });
+    expect(released.isError).toBeFalsy();
+    expect(text(released)).toBe("null");
+    expect(fake.get(loose)!.labels["herdr.swarm.shepherd"]).toBeUndefined();
+    expect((await rows()).map((r) => r.terminal)).toEqual(["t1", "t2", "t3"]);
+
+    // Releasing a child or a stranger does nothing.
+    expect((await call("release", { terminal: "t2" })).isError).toBeFalsy();
+    expect((await call("release", { terminal: other })).isError).toBeFalsy();
+    expect((await rows()).find((r) => r.terminal === "t2")).toMatchObject({ via: "child" });
+  }, 25_000);
+});

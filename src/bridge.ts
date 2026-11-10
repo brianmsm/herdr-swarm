@@ -25,7 +25,23 @@ import { tokenDir, tokenFile } from "./paths.ts";
 import { findCommand, resolveAgent, type AgentEntry } from "./registry.ts";
 import { RingBuffer } from "./ring.ts";
 import { ERR, RpcError, RpcServer } from "./rpc-server.ts";
-import { StateStore, type PermissionRequest } from "./state.ts";
+import {
+  AdoptRefused,
+  formatEventPrompt,
+  ROLE_LABEL,
+  SHEPHERD_ROLE,
+  Watcher,
+  type InterruptResult,
+  type Member,
+  type SwarmEvent,
+} from "./shepherd.ts";
+import {
+  SHEPHERD_EVENTS_CAP,
+  StateStore,
+  type PermissionRequest,
+  type ShepherdEvent,
+  type TurnSource,
+} from "./state.ts";
 import { PASTE_OFF, PASTE_ON, PromptReader } from "./stdin.ts";
 import { VERSION } from "./version.ts";
 
@@ -40,6 +56,8 @@ export interface RunOptions {
   name?: string;
   /** Inject the `herdr-swarm` MCP server into the session (default true). */
   swarmTools?: boolean;
+  /** Shepherd mode: watch the members and run what happens to them as event turns. */
+  shepherd?: boolean;
 }
 
 /** The environment the swarm MCP server needs; Codex passes the child nothing else. */
@@ -57,11 +75,13 @@ const MCP_ENV_KEYS = [
  * The `session/new` entry that starts `herdr-swarm mcp` from this same program.
  * `toolTimeoutSeconds` (the registry's `mcpToolTimeout`) tells the server how
  * long the agent lets a tool call run, so its `wait` answers before that.
+ * `shepherd` gives the server its shepherd mode (`HERDR_SWARM_SHEPHERD=1`).
  */
 export function swarmMcpServer(
   port: number,
   env: NodeJS.ProcessEnv = process.env,
   toolTimeoutSeconds?: number,
+  shepherd = false,
 ): McpServerStdio {
   const vars: { name: string; value: string }[] = [];
   for (const name of MCP_ENV_KEYS) {
@@ -72,6 +92,7 @@ export function swarmMcpServer(
   if (toolTimeoutSeconds !== undefined && toolTimeoutSeconds > 0) {
     vars.push({ name: "HERDR_SWARM_TOOL_TIMEOUT", value: String(toolTimeoutSeconds) });
   }
+  if (shepherd) vars.push({ name: "HERDR_SWARM_SHEPHERD", value: "1" });
   return {
     name: "herdr-swarm",
     command: process.execPath,
@@ -86,7 +107,7 @@ interface QueuedTurn {
   turn: number;
   text: string;
   blocks: ContentBlock[];
-  source: "stdin" | "socket" | "task";
+  source: TurnSource;
 }
 
 interface PendingPermission {
@@ -100,6 +121,8 @@ interface PromptParams {
 }
 
 const CLOSE_GRACE_MS = 3000;
+/** What a shepherd reports after `shepherd.stop`, until its next turn starts. */
+const STOPPED: Status = { state: "idle", msg: "stopped" };
 const STDERR_CAP = 64 * 1024;
 
 /** One `herdr-swarm run` process: an ACP client for one agent plus the control socket. */
@@ -128,6 +151,25 @@ export class Bridge {
   private closing = false;
   private atLineStart = true;
 
+  private readonly shepherd: boolean;
+  private watcher: Watcher | null = null;
+  /** Shepherd: events waiting for a turn, apart from the turn queue. */
+  private buffer: ShepherdEvent[] = [];
+  private nextEventId = 1;
+  /** Shepherd: what the last turn's end reports once the subtree is quiet. */
+  private endReport: Status | null = null;
+  /** Shepherd: the standing report is `waiting on N agents`. */
+  private waiting = false;
+  private recheckQueued = false;
+  /** Shepherd: `shepherd.stop` ran and no turn has started since. */
+  private stopped = false;
+  /** Shepherd: `shepherd.stop` requests still at work; the last one makes the report. */
+  private stopping = 0;
+  /** When the exit under way must be over. */
+  private closeDeadline = 0;
+  /** Shepherd: the adopted members being interrupted and released on the way out. */
+  private cleanup: Promise<void> = Promise.resolve();
+
   private readonly opts: RunOptions;
 
   constructor(opts: RunOptions) {
@@ -135,6 +177,16 @@ export class Bridge {
     this.entry = resolveAgent(opts.agent);
     this.app = this.entry.name;
     this.terminalId = process.env.HC_TERMINAL_ID || null;
+    this.shepherd = opts.shepherd === true;
+    if (this.shepherd && !this.terminalId) {
+      throw new Error(
+        "--shepherd needs a herdr-core terminal (HC_TERMINAL_ID is not set): " +
+          "start it with `herdr-swarm spawn <agent> --shepherd` or under `hc run`",
+      );
+    }
+    if (this.shepherd) {
+      this.store.state.shepherd = { paused: false, members: [], pending: 0, events: [] };
+    }
     this.tokenPath = tokenFile(this.terminalId ?? String(process.pid));
     this.terminals = new TerminalManager(opts.cwd);
     this.server = new RpcServer({
@@ -168,6 +220,7 @@ export class Bridge {
       "herdr.swarm.agent": this.app,
       "herdr.swarm.port": String(this.port),
       "herdr.swarm.permissions": this.opts.permissions,
+      ...(this.shepherd ? { [ROLE_LABEL]: SHEPHERD_ROLE } : {}),
     });
 
     this.readStdin();
@@ -192,6 +245,7 @@ export class Bridge {
     // (it rejected the pending request, which startAgent may have swallowed): the
     // session must not be reported idle or pumped on the way out.
     if (this.closing) return;
+    this.startWatcher();
     this.report({ state: "idle" });
     this.pump();
   }
@@ -250,7 +304,7 @@ export class Bridge {
     const session = await conn.agent.request(methods.agent.session.new, {
       cwd: this.opts.cwd,
       mcpServers: this.swarmToolsEnabled()
-        ? [swarmMcpServer(this.port, process.env, this.entry.mcpToolTimeout)]
+        ? [swarmMcpServer(this.port, process.env, this.entry.mcpToolTimeout, this.shepherd)]
         : [],
     });
     if (session.modes) {
@@ -347,7 +401,7 @@ export class Bridge {
   private enqueue(
     text: string,
     images: PromptParams["images"] | undefined,
-    source: QueuedTurn["source"],
+    source: Exclude<TurnSource, "event">,
   ): number {
     const turn = this.nextTurn++;
     const blocks: ContentBlock[] = [{ type: "text", text }];
@@ -369,7 +423,8 @@ export class Bridge {
 
   private pump(): void {
     if (this.running || this.closing || !this.sessionId || !this.conn) return;
-    const next = this.queue.shift();
+    // Prompts first: events are delivered only once nothing is queued.
+    const next = this.queue.shift() ?? this.flushEvents();
     if (!next) return;
     this.setQueued();
     void this.runTurn(next);
@@ -380,10 +435,16 @@ export class Bridge {
     this.store.state.turn = turn.turn;
     this.store.state.running = true;
     this.store.state.error = null;
-    this.store.addUserTurn(turn.turn, turn.text);
+    this.waiting = false;
+    this.stopped = false;
+    this.store.addUserTurn(turn.turn, turn.text, turn.source);
     if (turn.source !== "stdin") this.line(`> ${turn.text}`);
     this.report({ state: "working" });
-    this.server.broadcast("turn.start", { turn: turn.turn, text: turn.text });
+    this.server.broadcast("turn.start", {
+      turn: turn.turn,
+      text: turn.text,
+      source: turn.source,
+    });
 
     let stopReason: string;
     try {
@@ -406,12 +467,20 @@ export class Bridge {
     this.out(`\n-- ${stopReason} --\n`);
 
     if (this.closing) return;
-    if (stopReason === "error") {
-      this.report({ state: "error", msg: this.store.state.error ?? "prompt failed" });
-    } else if (this.queue.length === 0) {
-      const msg = stopReason === "end_turn" || stopReason === "cancelled" ? undefined : stopReason;
-      this.report(msg ? { state: "done", msg } : { state: "done" });
-    }
+    const failed = stopReason === "error";
+    const msg = stopReason === "end_turn" || stopReason === "cancelled" ? undefined : stopReason;
+    const end: Status = failed
+      ? { state: "error", msg: this.store.state.error ?? "prompt failed" }
+      : msg
+        ? { state: "done", msg }
+        : { state: "done" };
+    if (this.queue.length > 0) {
+      if (failed) this.report(end);
+    } else if (this.stopped) {
+      // The turn `shepherd.stop` cancelled: a stop still at work reports when it is through.
+      if (this.stopping === 0) this.report(STOPPED);
+    } else if (this.shepherd) this.reportShepherdTurnEnd(end);
+    else this.report(end);
     this.pump();
   }
 
@@ -427,6 +496,190 @@ export class Bridge {
       await this.conn.agent.notify(methods.agent.session.cancel, { sessionId: this.sessionId });
     }
     this.cancelPending();
+  }
+
+  // ---- shepherd -----------------------------------------------------------
+
+  /** Follow the members once the session accepts prompts. */
+  private startWatcher(): void {
+    if (!this.shepherd || !this.terminalId) return;
+    this.watcher = new Watcher(this.terminalId, {
+      onEvent: (event) => this.onSwarmEvent(event),
+      onMembers: (members) => this.onMembers(members),
+    });
+    this.watcher.start();
+  }
+
+  /** An event goes into the buffer, never the turn queue; a flush takes the whole buffer. */
+  private onSwarmEvent(event: SwarmEvent): void {
+    const shepherd = this.store.state.shepherd;
+    if (!shepherd || this.closing) return;
+    const { type, at, terminal, name, agent, kind, via, ...details } = event;
+    const entry: ShepherdEvent = {
+      id: this.nextEventId++,
+      at,
+      type,
+      terminal,
+      name,
+      agent,
+      kind,
+      via,
+      batch: null,
+      ...details,
+    };
+    this.buffer.push(entry);
+    shepherd.events.push(entry);
+    if (shepherd.events.length > SHEPHERD_EVENTS_CAP) {
+      shepherd.events.splice(0, shepherd.events.length - SHEPHERD_EVENTS_CAP);
+    }
+    shepherd.pending = this.buffer.length;
+    this.server.broadcast("shepherd.event", { event: entry });
+    this.pump();
+    this.queueRecheck();
+  }
+
+  private onMembers(members: Member[]): void {
+    const shepherd = this.store.state.shepherd;
+    if (!shepherd || this.closing) return;
+    shepherd.members = members;
+    this.server.broadcast("shepherd.members", { members });
+    this.queueRecheck();
+  }
+
+  /** Every buffered event as one turn, when delivery is not paused. */
+  private flushEvents(): QueuedTurn | undefined {
+    const shepherd = this.store.state.shepherd;
+    if (!shepherd || shepherd.paused || this.buffer.length === 0) return undefined;
+    const events = this.buffer;
+    this.buffer = [];
+    const turn = this.nextTurn++;
+    for (const event of events) event.batch = turn;
+    shepherd.pending = 0;
+    const text = formatEventPrompt(events);
+    return { turn, text, blocks: [{ type: "text", text }], source: "event" };
+  }
+
+  /** No member works, and no event is buffered or on its way. */
+  private quiet(): boolean {
+    if (this.buffer.length > 0) return false;
+    return !this.watcher || (this.watcher.working() === 0 && !this.watcher.settling());
+  }
+
+  private waitingStatus(): Status {
+    const n = this.watcher?.working() ?? 0;
+    return { state: "working", msg: n === 1 ? "waiting on 1 agent" : `waiting on ${n} agents` };
+  }
+
+  /**
+   * A shepherd's turn ended with nothing queued: `end` (what a plain bridge
+   * reports) goes out only when the subtree is quiet; until then the report
+   * is `working`, `waiting on N agents`.
+   */
+  private reportShepherdTurnEnd(end: Status): void {
+    this.endReport = end;
+    if (this.buffer.length > 0 && !this.store.state.shepherd?.paused) {
+      // Events to deliver: the flush that follows starts a turn, which reports
+      // `working`. A failure is said first, as it is with prompts queued behind it.
+      if (end.state === "error") this.report(end);
+      return;
+    }
+    if (this.quiet()) this.report(end);
+    else {
+      this.waiting = true;
+      this.report(this.waitingStatus());
+    }
+  }
+
+  /**
+   * Look at the waiting report again, after the watcher's current step: it
+   * announces a member list before the event that belongs to it, and a
+   * subtree is not quiet in between.
+   */
+  private queueRecheck(): void {
+    if (this.recheckQueued) return;
+    this.recheckQueued = true;
+    queueMicrotask(() => {
+      this.recheckQueued = false;
+      this.recheckWaiting();
+    });
+  }
+
+  /** While waiting: a new N, or the last turn's report once the subtree is quiet. */
+  private recheckWaiting(): void {
+    if (!this.waiting || this.running || this.closing || this.queue.length > 0) return;
+    if (this.quiet()) {
+      this.waiting = false;
+      this.report(this.endReport ?? { state: "done" });
+      return;
+    }
+    // An event on its way starts a turn: the count it leaves behind is not worth a report.
+    if (this.watcher?.settling()) return;
+    const status = this.waitingStatus();
+    if (status.msg !== this.store.state.status.msg) this.report(status);
+  }
+
+  /** Hold or restart the delivery of events; resuming lets the buffer flush. */
+  private setPaused(paused: boolean): void {
+    const shepherd = this.store.state.shepherd;
+    if (!shepherd || shepherd.paused === paused) return;
+    shepherd.paused = paused;
+    this.server.broadcast("shepherd.paused", { paused });
+    if (!paused) this.pump();
+  }
+
+  /**
+   * The soft killswitch: pause, cancel the turn and the queue, clear the
+   * buffer, interrupt every member, report `idle`, `stopped`. Nothing ends.
+   */
+  private async stop(): Promise<InterruptResult> {
+    this.stopping++;
+    try {
+      this.stopped = true;
+      this.setPaused(true);
+      try {
+        await this.cancel();
+      } catch {
+        /* an agent that cannot be told must not keep the members from being stopped */
+      }
+      this.waiting = false;
+      this.endReport = null;
+      for (const event of this.buffer) event.dropped = true;
+      this.buffer = [];
+      const shepherd = this.store.state.shepherd;
+      if (shepherd) shepherd.pending = 0;
+      return this.watcher ? await this.watcher.interruptAll() : { interrupted: [], failed: [] };
+    } finally {
+      this.stopping--;
+      // A turn still running is the cancelled one, whose end makes this report;
+      // a turn started since (a prompt runs while stopped) has taken it over, and
+      // of several stops at work the last one reports.
+      if (this.stopping === 0 && this.stopped && !this.running && !this.closing) {
+        this.report(STOPPED);
+      }
+    }
+  }
+
+  /**
+   * On the way out: adopted members are not hc children, so nothing else ends
+   * or frees them. The role label goes too: a terminal that outlives its
+   * bridge (a shell that ran it) is no shepherd any more.
+   */
+  private async leave(): Promise<void> {
+    if (!this.shepherd) return;
+    const watcher = this.watcher;
+    // Both take their list of members now, so the release does not hide them from the interrupt.
+    await Promise.allSettled([
+      watcher?.interruptAll("adopted"),
+      watcher?.releaseAll(true),
+      this.label({ [ROLE_LABEL]: "" }),
+    ]);
+  }
+
+  /** Every exit path starts here: no more turns or events, and the cleanup that must fit the budget. */
+  private beginClose(): void {
+    this.closing = true;
+    this.closeDeadline = Date.now() + CLOSE_GRACE_MS;
+    this.cleanup = this.leave();
   }
 
   // ---- control socket -----------------------------------------------------
@@ -483,6 +736,30 @@ export class Bridge {
       case "kill":
         setImmediate(() => void this.kill("kill requested"));
         return null;
+      case "shepherd.pause":
+      case "shepherd.resume":
+        this.requireShepherd();
+        this.setPaused(method === "shepherd.pause");
+        return null;
+      case "shepherd.stop":
+        this.requireShepherd();
+        this.requireSession();
+        return this.stop();
+      case "shepherd.adopt": {
+        const watcher = this.requireWatcher();
+        const terminal = terminalParam(p);
+        try {
+          return await watcher.adopt(terminal);
+        } catch (err) {
+          if (err instanceof AdoptRefused) throw new RpcError(ERR.invalidParams, err.message);
+          throw err;
+        }
+      }
+      case "shepherd.release": {
+        const watcher = this.requireWatcher();
+        await watcher.release(terminalParam(p));
+        return null;
+      }
       default:
         throw new RpcError(ERR.methodNotFound, `unknown method: ${method}`);
     }
@@ -490,6 +767,18 @@ export class Bridge {
 
   private requireSession(): void {
     if (!this.sessionId || this.closing) throw new RpcError(ERR.noSession, "no_session");
+  }
+
+  private requireShepherd(): void {
+    if (!this.shepherd) throw new RpcError(ERR.invalidParams, "not a shepherd");
+  }
+
+  /** The watcher, which exists once the session accepts prompts. */
+  private requireWatcher(): Watcher {
+    this.requireShepherd();
+    this.requireSession();
+    if (!this.watcher) throw new RpcError(ERR.noSession, "no_session");
+    return this.watcher;
   }
 
   private bridgeInfo(): Record<string, unknown> {
@@ -502,6 +791,7 @@ export class Bridge {
       permissions: this.opts.permissions,
       pid: process.pid,
       port: this.port,
+      shepherd: this.shepherd,
     };
   }
 
@@ -602,7 +892,7 @@ export class Bridge {
   /** Unexpected agent death or protocol error: report, let the turn settle, exit 1. */
   private async fail(reason: string): Promise<void> {
     if (this.closing) return;
-    this.closing = true;
+    this.beginClose();
     this.store.state.error = reason;
     this.cancelPending();
     this.conn?.close(new Error(reason));
@@ -616,8 +906,8 @@ export class Bridge {
   /** Graceful shutdown: cancel, session/close, end the agent, exit 0. */
   private async close(reason: string): Promise<void> {
     if (this.closing) return;
-    this.closing = true;
-    const deadline = Date.now() + CLOSE_GRACE_MS;
+    this.beginClose();
+    const deadline = this.closeDeadline;
     try {
       await withTimeout(this.cancel(), 500);
     } catch {
@@ -640,7 +930,7 @@ export class Bridge {
 
   private async kill(reason: string): Promise<void> {
     if (this.closing) return;
-    this.closing = true;
+    this.beginClose();
     this.cancelPending();
     this.conn?.close();
     this.child?.kill("SIGKILL");
@@ -679,6 +969,13 @@ export class Bridge {
   }
 
   private async finish(code: number, reason: string): Promise<void> {
+    // A shepherd's adopted members, interrupted and released since the exit began:
+    // what is left of the close budget is theirs.
+    await withTimeout(this.cleanup, Math.max(0, this.closeDeadline - Date.now())).catch(
+      () => undefined,
+    );
+    // Ends the `hc events` processes; nothing of the members is announced any more.
+    this.watcher?.close();
     this.terminals.killAll();
     this.server.broadcast("exit", { code, reason });
     this.raw(PASTE_OFF);
@@ -703,6 +1000,13 @@ function pickBypassOption(options: PermissionOption[]): PermissionOption | undef
   return (
     options.find((o) => o.kind === "allow_always") ?? options.find((o) => o.kind === "allow_once")
   );
+}
+
+function terminalParam(p: Record<string, unknown>): string {
+  if (typeof p.terminal !== "string" || p.terminal === "") {
+    throw new RpcError(ERR.invalidParams, "terminal must be an address");
+  }
+  return p.terminal;
 }
 
 function isImageList(value: unknown): boolean {

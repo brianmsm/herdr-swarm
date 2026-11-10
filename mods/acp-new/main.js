@@ -1,6 +1,8 @@
-// The spawn dialog: pick an agent, a task, a permission mode and a folder;
-// Spawn opens a tab whose only pane is the acp mod, which starts the bridge.
-// Open with openOverlay({ mod: "acp-new", kind: "dialog" }).
+// The spawn dialog: pick an agent, a task, a permission mode and a folder,
+// and whether it is a shepherd (`herdr-swarm run --shepherd`); Spawn opens a
+// tab whose only pane is the acp mod, which starts the bridge.
+// Open with openOverlay({ mod: "acp-new", kind: "dialog" }); props
+// `{ shepherd: true }` open it with the Shepherd switch on.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
@@ -58,6 +60,8 @@ export default class AcpNew extends View {
     this.agent = null;
     /** @type {"bypass" | "parent"} */
     this.permissions = "bypass";
+    /** @type {boolean} */
+    this.shepherd = props()?.shepherd === true; // start it with --shepherd
     this.error = "";
     const tab = focused()?.tab;
     const cwd = panes().find((p) => p.tab === tab && p.cwd)?.cwd || spaces().find((s) => s.active)?.folder || home();
@@ -122,9 +126,9 @@ export default class AcpNew extends View {
     const task = this.task.value().trim();
     const cwd = (this.folder.value().trim() || home()).replace(/^~(?=\/|$)/, home());
     const f = focused();
-    const name = `${agent} ${task.slice(0, 24)}`.trim();
+    const name = `${this.shepherd ? "shepherd " : ""}${agent} ${task.slice(0, 24)}`.trim();
     this.close();
-    run("tab.new", { name, space: f?.space, mod: "acp", props: { spawn: { agent, task: task || undefined, permissions: this.permissions, cwd } } });
+    run("tab.new", { name, space: f?.space, mod: "acp", props: { spawn: { agent, task: task || undefined, permissions: this.permissions, cwd, shepherd: this.shepherd || undefined } } });
   }
 
   /**
@@ -179,6 +183,41 @@ export default class AcpNew extends View {
       .child(div().size(8).rounded(4).flex_none().when(on, (el) => el.bg(t.accent)).when(!on, (el) => el.border(1.5).border_color(t.dim)))
       .child(div().child(label))
       .child(div().text_size(10.5).text_color(t.dim).child(hint));
+  }
+
+  /**
+   * The Shepherd switch: on, the agent starts as a shepherd.
+   * @param {Theme} t
+   */
+  shepherdSwitch(t) {
+    const on = this.shepherd;
+    return h_flex()
+      .id("acp-new-shepherd")
+      .h(30)
+      .flex_none()
+      .gap(7)
+      .items_center()
+      .cursor_pointer()
+      .text_color(on ? t.foreground : t.muted)
+      .hover((h) => h.text_color(t.foreground))
+      .tooltip("A shepherd runs a group of agents: it spawns or adopts them and is woken by their events.")
+      .on_click((_e, cx) => {
+        this.shepherd = !on;
+        cx.notify();
+      })
+      .child(
+        h_flex()
+          .w(26)
+          .h(14)
+          .px(2)
+          .flex_none()
+          .items_center()
+          .rounded(7)
+          .bg(on ? t.accent : `${t.dim}55`)
+          .when(on, (el) => el.justify_end())
+          .child(div().size(10).rounded(5).flex_none().bg(on ? t.solid_foreground : t.muted)),
+      )
+      .child(div().text_size(12).child("Shepherd"));
   }
 
   /** @param {Theme} t */
@@ -303,7 +342,8 @@ export default class AcpNew extends View {
         h_flex()
           .items_center()
           .gap(8)
-          .child(div().flex_1().text_size(11).text_color(t.dim).child("⌘↵ spawn · esc close"))
+          .child(this.shepherdSwitch(t))
+          .child(div().flex_1().min_w(0).truncate().text_right().text_size(11).text_color(t.dim).child("⌘↵ spawn · esc close"))
           .child(button("acp-new-cancel", "Cancel", false, () => this.close()))
           .child(button("acp-new-spawn", "Spawn", true, (cx) => this.spawn(cx))),
       );

@@ -9,11 +9,19 @@ every start, so read them there.
 
 - `acp/`: the agent pane over one bridge. `main.js` is the UI; `bridge.js`
   is the socket `Connection` and the `Model` that folds notifications into
-  a transcript. Props `{ terminal }` attach, `{ spawn: {...} }` starts a
-  bridge in the pane's tab.
+  a transcript, with `eventSummary` for the card of a shepherd's event
+  turn. Props `{ terminal }` attach, `{ spawn: {...} }` starts a bridge
+  in the pane's tab (`spawn.shepherd`: with `--shepherd`).
 - `acp-new/`: the spawn dialog; opens an `acp` tab with `spawn` props.
+  Props `{ shepherd: true }` open it with the Shepherd switch on.
 - `swarm/`: the swarm board, built on Herdr's live `terminals()`;
-  `bridge.js` is a one-shot `call` per action.
+  `bridge.js` is a one-shot `call` per action. `treeOf` in `main.js`
+  places adopted terminals under their shepherd.
+- `shepherd/`: the console of one shepherd. `main.js` is the UI and, with
+  props `{ adopt }`, its own Adopt popup; `bridge.js` is the `Connection`,
+  the one-shot `call` (a member's bridge, the popup's adopt) and the
+  `Model` that folds `State.shepherd` and the `shepherd.*` notifications.
+  Props `{ terminal }` attach; without props it finds the live shepherds.
 - Each folder: `main.js`, `mod.json`, `jsconfig.json` (committed),
   `gpui-kit.d.ts` (written by Herdr, ignored).
 
@@ -37,8 +45,11 @@ every start, so read them there.
   type-checks a mod only when its `gpui-kit.d.ts` is present in the repo
   folder.
 - `herdr-app check` renders the initial state only. Try the mod in Herdr
-  too, against `tools/mock-bridge.mjs` (agent `mock` in the spawn dialog)
-  when no real agent is needed.
+  too, against `tools/mock-bridge.mjs` (agent `mock` in the spawn dialog,
+  with the Shepherd switch on for `--shepherd`: the console and the event
+  card) when no real agent is needed. To check a later state without Herdr, patch the scratch
+  copy's `init` to set that state and run `herdr-app check --print-spec`
+  on it.
 - All mods use `"place": "none"`: Herdr 0.1.14 does not dock a mod from its
   `mod.json` into shipped layouts. They are opened as panes, tabs or
   dialogs, or docked by a personal layout (`script/dock-swarm`).

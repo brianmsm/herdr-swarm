@@ -1,23 +1,36 @@
 /**
- * `herdr-swarm prompt|wait|read|cancel|kill|answer <terminal> ...`: the swarm
- * library as commands with stable JSON (`--json`), the shapes of the MCP
- * tools. A bridge on another machine is driven by running these there
+ * `herdr-swarm prompt|wait|read|cancel|kill|answer <terminal> ...` and a
+ * shepherd's `stop|adopt|release <shepherd> ...`: the swarm library as
+ * commands with stable JSON (`--json`), the shapes of the MCP tools. A bridge on another machine is driven by running these there
  * through `hc exec --on`; they work on local terminals just the same.
  */
 import { parseArgs } from "node:util";
 
 import {
+  adopt,
   answerPermission,
   cancel,
   kill,
   lastAgentText,
   prompt,
   read,
+  release,
+  stopShepherd,
   wait,
   type WaitResult,
 } from "./swarm.ts";
 
-export const OPS = ["prompt", "wait", "read", "cancel", "kill", "answer"] as const;
+export const OPS = [
+  "prompt",
+  "wait",
+  "read",
+  "cancel",
+  "kill",
+  "answer",
+  "stop",
+  "adopt",
+  "release",
+] as const;
 export type Op = (typeof OPS)[number];
 
 export const OPS_USAGE = `usage:
@@ -26,7 +39,10 @@ export const OPS_USAGE = `usage:
   herdr-swarm read <terminal> [--turns N] [--max-chars N] [--agent] [--json]
   herdr-swarm cancel <terminal> [--json]
   herdr-swarm kill <terminal> [--no-graceful] [--json]
-  herdr-swarm answer <terminal> <requestId> <optionId> [--json]`;
+  herdr-swarm answer <terminal> <requestId> <optionId> [--json]
+  herdr-swarm stop <shepherd> [--json]
+  herdr-swarm adopt <shepherd> <terminal> [--json]
+  herdr-swarm release <shepherd> <terminal> [--json]`;
 
 const DEFAULT_WAIT_SECONDS = 600;
 const DEFAULT_READ_CHARS = 16_000;
@@ -151,6 +167,46 @@ export async function runOp(op: Op, args: string[]): Promise<number> {
       }
       await answerPermission(terminal, requestId, optionId);
       if (values.json) print(null);
+      return 0;
+    }
+    case "stop": {
+      const { values, positionals } = parseArgs({
+        args,
+        allowPositionals: true,
+        options: { json: { type: "boolean" } },
+      });
+      const shepherd = positionals[0];
+      if (!shepherd || positionals.length > 1)
+        throw new Error(`stop takes one shepherd\n${OPS_USAGE}`);
+      const result = await stopShepherd(shepherd);
+      if (values.json) print(result);
+      else {
+        const lines = [`stopped ${shepherd}`];
+        if (result.interrupted.length > 0)
+          lines.push(`interrupted ${result.interrupted.join(" ")}`);
+        for (const f of result.failed) lines.push(`failed ${f.terminal}: ${f.error}`);
+        process.stdout.write(`${lines.join("\n")}\n`);
+      }
+      return 0;
+    }
+    case "adopt":
+    case "release": {
+      const { values, positionals } = parseArgs({
+        args,
+        allowPositionals: true,
+        options: { json: { type: "boolean" } },
+      });
+      const [shepherd, terminal] = positionals;
+      if (!shepherd || !terminal || positionals.length > 2)
+        throw new Error(`${op} takes a shepherd and a terminal\n${OPS_USAGE}`);
+      if (op === "adopt") {
+        const member = await adopt(shepherd, terminal);
+        if (values.json) print(member);
+        else process.stdout.write(`${member.terminal} ${member.agent} ${member.via}\n`);
+      } else {
+        await release(shepherd, terminal);
+        if (values.json) print(null);
+      }
       return 0;
     }
     default:

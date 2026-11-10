@@ -1,0 +1,106 @@
+{
+  "active_plan": "shepherd-plan",
+  "plan_file": "context/shepherd-plan.json",
+  "last_updated": "2026-11-10",
+  "current_task_id": null,
+  "status": "complete",
+  "branch": "feat/shepherd-01XGKqQz",
+  "plan_state": "Every task of the plan is complete. The plan is not archived and nothing is pushed: push, PR, script/install, a live run and the archive (git mv context/shepherd-plan.json context/completed/) wait for the user; see context/shepherd-HANDOFF.md (local only, never committed).",
+  "previous_task": {
+    "id": "final-verify",
+    "commits": [
+      "cd3862e fix(shepherd): tighten adoption and the watcher's stream handling",
+      "d2a5fb8 fix(bridge): report a shepherd's failed turn, stop once, drop the role label",
+      "837909f fix(mods): keep the shepherd console on its shepherd and its actions in bounds",
+      "ed47855 docs: bring the shepherd docs and the src index in step with the code"
+    ],
+    "summary": "Whole-branch review of `git diff main...HEAD` against the plan's design and notes, docs/design.md and docs/bridge-protocol.md: the core (src/shepherd.ts, src/bridge.ts, src/hc.ts, src/swarm.ts, src/mcp.ts, src/ops.ts, src/state.ts) read in full by the worker; the mods and the docs each read by an independent sub-agent that had not seen the worker's conclusions. What was found and fixed is in `review_findings`; what was found and left is in `review_left_as_is`.",
+    "review_findings": [
+      "Watcher.adopt took a child of another live shepherd (it has no label, so the label check passed): it became a member of two shepherds, and the second one's Stop and Kill interrupted it. Now refused (`already belongs to the shepherd <parent>`); the Adopt popup lists such a terminal as taken. Test: shepherd.test.ts 'refuses another shepherd's child...'.",
+      "Watcher.adopt took a terminal on another machine and wrote its own local address (`t7`) into the label there, where `t7` names a different terminal: a shepherd `lab/t7` would have picked it up as its own adopted member through its label stream and interrupted it on Stop. Now refused (`is on another machine`), before any hc call; the popup leaves other machines out. This narrows adoption to the shepherd's own machine for every shepherd (it was already so for a shepherd on a machine). It is the reviewer's decision, not one in the plan's design: say so if cross-machine adoption is wanted.",
+      "An adoption under way when the shepherd began to exit could set its label after the exit's release had taken its list, leaving a label on a live terminal. releaseAll(true) (the exit's) now marks the watcher as leaving: adopt refuses, and one that already labelled takes the label off again.",
+      "The watcher reset every applied sequence number whenever a snapshot's seq was below the highest seq seen on either stream. The two `hc events` processes are read independently, so the label stream's snapshot can be older than an event the children stream already delivered: for a member on both streams that reverted its status and emitted `done` a second time. Now only a stream whose own numbers go backwards counts as a renumbering core. Test: 'keeps what one stream said when the other's snapshot is older'.",
+      "An `hc events` process outlived a bridge that exited without reaching Watcher.close (uncaught error, process.exit elsewhere). hcEvents now ends its process from the program's `exit` event. Test: 'ends its hc events process when the program exits without closing it' (fails without the fix).",
+      "A shepherd turn that failed while events waited to be delivered made no report at all: the event turn started and the error was lost (docs/bridge-protocol.md said `error` would be reported). It now reports `error` before the event turn's `working`. Test: 'reports a failed turn before the event turn that follows it'.",
+      "Two overlapping `shepherd.stop` requests each reported `stopped`; the docs say once. The last one reports now. Test: 'reports stopped once for stops that overlap'.",
+      "A shepherd bridge run from a shell left `herdr.swarm.role=shepherd` on the terminal that lived on, so every reader took it for a live shepherd (adoption by others refused, the console and board showing it). Every exit path now removes the role label next to the release of adopted members (Bridge.leave, started by beginClose). Test: 'is no shepherd any more in a terminal that outlives it'.",
+      "mods/shepherd: a console without props dropped or swapped its shepherd when the number of live shepherds changed (a nested shepherd starting, one of two ending), so a typed prompt, Stop or Pause could go to another shepherd. It now stays with the one it attached to until Switch, which is also offered on an ended shepherd.",
+      "mods/shepherd: Kill without a connection ran `hc kill <address>` on whatever terminal the props named, shepherd or not. Now only on a terminal labelled a live shepherd; otherwise there is no Kill button and the key command does nothing.",
+      "mods/shepherd: a member's permission buttons stayed live while the console was disconnected (a member released meanwhile could still be answered); they are drawn and answered only while connected and only for a current member.",
+      "mods/shepherd: Enter in the Adopt popup adopted the first agent of an unfiltered list; now only the single free candidate or the first match of a typed filter.",
+      "mods/shepherd: a Stop sent from elsewhere left dropped events shown as held and later as delivered; the console now reads `state` on `shepherd.paused {paused: true}`. An abandoned connect attempt wrote its error into the new attachment; a permission list fetched for an older blocked report could replace a newer one; both fixed. Stop and Kill use the connection captured at the click.",
+      "mods/acp eventSummary counted `<event` lines inside a reply; it skips event bodies now (test added). mods/swarm showed a finished terminal that still carries the label as adopted; it must be live. tools/mock-bridge.mjs reported `done` while paused with events held; it follows the bridge now.",
+      "Docs: bridge-protocol.md and design.md now say what a paused or stopped shepherd reports after a prompt (`waiting on N agents` until resume, so `wait` does not settle), name SIGHUP and a failed start among the exit paths, say that nothing is announced once the exit began, that interrupts and releases run side by side, when `shepherd.members` is sent, the `unknown` fallback of Member.agent, the 15 s limit of an event's fetch, the adopt refusals and its -32603 failures, what release does to a child labelled by hand; design.md no longer says phase 4 is ahead of its code; src/AGENTS.md's dependency rule matches the imports. README matches the changed commands and mods."
+    ],
+    "review_checked_and_found_right": [
+      "Event buffer: events never enter the turn queue; pump takes a queued prompt before a flush; a flush takes the whole buffer as one `event` turn; runTurn sets `running` synchronously, so a prompt that arrives during a flush queues behind it and one that arrives first runs first.",
+      "Stop: pauses, cancels the turn and the queue, marks the buffered events dropped, interrupts every member through swarm.cancel (a bridge over its socket, anything else `hc interrupt`); nothing is killed. Members are only the watcher's tracked terminals: direct children (parent is the shepherd) and terminals labelled for this shepherd.",
+      "Kill and every other exit path (kill, close, SIGTERM, SIGINT, SIGHUP, agent exit, connection closed, failed start) go through beginClose: only members with via `adopted` are interrupted, their label is removed, and no member is killed by the bridge; children end through hc's cascade. release only ever removes this shepherd's own label from a tracked member.",
+      "No code path in src/ kills or removes a terminal on the shepherd's behalf. The only labels a shepherd writes are its own bridge labels and `herdr.swarm.shepherd` on a terminal passed to adopt, which now must be local, live, not itself, and without another live shepherd.",
+      "Token handling: the bridge's token file is 0600 in a 0700 directory and removed in finish on every exit path; the MCP server gets no token, only the port, and reads the token file of its own HC_TERMINAL_ID; the mods read `~/.herdr/swarm/<address>.token` for the same address whose port label they connect to and never log or show it.",
+      "`hc events` processes: Watcher.close ends both and cancels the restart timers; finish calls it on every exit path."
+    ],
+    "review_left_as_is": [
+      "The key commands `shepherd.stop`, `shepherd.kill` and `shepherd.pause` act in every shown console when Herdr delivers them to each copy (the mod API reference says `<mod>.<command>` reaches shown copies). mods/acp on main has the same pattern (`acp.close`). Not changed, because a focus guard would break a global binding and delivery could not be observed here; README and design.md say so.",
+      "A `herdr.swarm.port` label (and `herdr.swarm=acp`) stays on a terminal that outlives its bridge, as on main; the console retries such a terminal every 10 s.",
+      "Kill in the console has no minimum time between the two clicks (a double-click kills), the same pattern as the board's Kill on main.",
+      "A member's interrupt on Stop drops that bridge member's queued prompts too (its `cancel`); documented, not changed.",
+      "README's Swarm tools table is still not in prettier's format (as on main)."
+    ],
+    "verification": {
+      "script/build": [
+        "built dist/herdr-swarm.js (0.1.0)",
+        "exit 0"
+      ],
+      "script/lint": [
+        "Checking formatting...",
+        "All matched files use Prettier code style!",
+        "exit 0"
+      ],
+      "script/test": [
+        " RUN  v5.1.0 /Users/shakefu/git/shakefu/herdr-swarm",
+        " Test Files  20 passed (20)",
+        "      Tests  173 passed (173)",
+        "   Start at  02:25:42",
+        "   Duration  39.89s (tests 100%)",
+        "exit 0"
+      ],
+      "prek run --all-files": [
+        "trim trailing whitespace.................................................Passed",
+        "fix end of files.........................................................Passed",
+        "check yaml...............................................................Passed",
+        "check for added large files..............................................Passed",
+        "check for merge conflicts................................................Passed",
+        "lint.....................................................................Passed",
+        "exit 0"
+      ],
+      "mods_on_scratch_copies": {
+        "how": "Each of mods/acp, mods/acp-new, mods/swarm, mods/shepherd copied without gpui-kit.d.ts to a scratch folder outside the repo, then `herdr-app check <copy>` and `npx tsc -p <copy>/jsconfig.json --noEmit`.",
+        "acp": "herdr-app check exit 0 (check passed); tsc exit 0, no output",
+        "acp-new": "herdr-app check exit 0 (check passed); tsc exit 0, no output",
+        "swarm": "herdr-app check exit 0 (check passed); tsc exit 0, no output",
+        "shepherd": "herdr-app check exit 0 (check passed); tsc exit 0, no output"
+      },
+      "new_tests_fail_without_fix": "With src/hc.ts and src/bridge.ts at their state before the fixes, the four tests 'ends its hc events process when the program exits without closing it', 'reports a failed turn before the event turn that follows it', 'reports stopped once for stops that overlap' and 'is no shepherd any more in a terminal that outlives it' failed; they pass with the fixes.",
+      "live_setup": "Nothing was written under ~/.config/herdr-app, ~/.config/herdr-core, ~/.local/bin or ~/.herdr; no install script was run; no mod was installed or reloaded; no real agent was started; no hc command was run against the real core."
+    },
+    "could_not_verify_without_a_live_run": [
+      "None of the four mods has run in the live Herdr app. `herdr-app check` renders the initial state only; this task's changes to mods/shepherd (staying attached until Switch, Kill only on a live shepherd, the re-read on `shepherd.paused`, the gated permission buttons, the Adopt popup's Enter and its `with` marks) were type-checked and read, not exercised.",
+      "From the earlier tasks, still open: the Adopt popup (a mod opening itself with `openOverlay` and props `{adopt}`; the Input's focus and Enter); `attach` called from `render`; scrolling of the console's body; the acp Console button (`pane.split` with an explicit `pane`; a second click may open a second console); the Start shepherd button opening `acp-new` through `openOverlay` with props; the Shepherd switch's look and whether the bottom row fits at 520 px; the wrapped actions row on the board; `tab.new {mod: shepherd, props}` from the board.",
+      "Whether Herdr delivers a `shepherd.*` key command to every shown console or only the focused one.",
+      "Real hc behaviour the fake only models: whether `hc events --children-of` plus `--label` in one process ANDs; whether a core restart renumbers `seq` (the watcher's reset relies on a stream's numbers going backwards); whether `hc events` prints `missed` and a fresh snapshot on the same stream as the fake's restart does; that `hc label <t> key=` on the shepherd's own terminal during its exit succeeds before the terminal ends.",
+      "Whether `hc kill` of a shepherd leaves the bridge enough time (SIGHUP, 3 s budget) to interrupt and release its adopted members on a real core; the fake gives it that time.",
+      "Whether the two `hc events` processes end with the terminal after SIGKILL of the bridge; the bridge cannot end them then.",
+      "Remote members and remote shepherds: the machine was unreachable. Whether events and the kill cascade cross machines, and the `stop|adopt|release` commands against a shepherd on a machine, are tested against the fake machine only.",
+      "A real ACP adapter as a shepherd: every event batch is a turn in one session; how the adapters handle a context that fills over a long run, and how a real agent acts on the `<swarm-events>` prompt and the shepherd instructions, was not checked. The templates `shepherd` and `claude-tui` were never run.",
+      "A TUI child that has not reported `working` by the time the shepherd's turn ends leaves the shepherd `done` early (known from the earlier tasks; by the status rule's design)."
+    ]
+  },
+  "notes": "What final-verify must know: (1) None of the four mods has been run in the live Herdr app (forbidden here): they were checked with `herdr-app check`, tsc and patched scratch copies only. For the list of what a live run must look at: the Adopt popup (a mod opening itself with `openOverlay` and props `{adopt}`; the Input's focus and Enter); `attach` called from `render` in mods/shepherd; scrolling of the console's body; the acp Console button (`pane.split` with an explicit `pane` found through `panes()`/`focused()`; whether a second click opens a second console is not guarded); the Start shepherd button opening `acp-new` through `openOverlay` with props (assumed to merge with `props().overlay`, as the API text says; mod.json's overlay size is repeated in the call); the Shepherd switch's look and whether the bottom row fits at 520 px; the wrapped actions row on the board; `tab.new {mod: shepherd, props}` from the board. (2) To check a mod state `herdr-app check` does not reach, patch the scratch copy's `init` (or fake `terminals()` in `render`) and run `herdr-app check <copy> --print-spec`; mods/AGENTS.md says so. A zsh loop does not word-split `$(ls ...)`: copy mod files with a `for f in mods/<m>/*` loop under `sh`. (3) `gpui-kit.d.ts` is present (git-ignored) in all four repo mod folders on this machine, so script/lint type-checks them; the scratch-copy check is still the required one. (4) gpui-kit has no `line_clamp`; `findLast` is ES2023 and the mods' jsconfig is ES2022. (5) The mock starts its `--task` 300 ms in, so with a small `--pace` an event turn comes first; in a mock test, find a turn by its text, not by position. (6) In test/mock-bridge.test.ts `c.notification()` resolves to the Message: read `.params`. Still true from earlier tasks: after `shepherd.stop` a client re-reads `state`; a member's permission is answered on that member's own bridge; events arriving while the shepherd is idle flush at once, one turn per event; a TUI child that has not reported `working` by the time the shepherd's turn ends leaves it `done` early; the Watcher has default timings in the bridge (join settle 1 s, enrich timeout 15 s); real hc addresses are not only digits; `removed` has `data: null` in the fake; whether `--children-of` plus `--label` ANDs was not checked live; remote members are unverified. README's Swarm tools table is not in prettier's format on main already (script/lint does not check Markdown; `prettier --check README.md` warns for that reason); leave it or fix it on purpose. Items outside the plan (push, PR, install, live run, remote check) are in context/shepherd-HANDOFF.md, which is local only and never committed.",
+  "verification_commands": [
+    "git branch --show-current   # expected: feat/shepherd-01XGKqQz",
+    "git status --short          # expected: empty",
+    "git log --oneline -6        # expected: a chore(context) commit on top of ed47855, 837909f, d2a5fb8, cd3862e, then a0261fa",
+    "script/build && script/lint && script/test && prek run --all-files   # expected: all pass; 20 files, 173 tests"
+  ]
+}

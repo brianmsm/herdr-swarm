@@ -103,7 +103,10 @@ describe("herdr-swarm mcp", () => {
       type: "object",
       required: ["remote", "text"],
     });
+    // Not a shepherd: no adopt or release, bypass stays the default, no shepherd rules.
+    expect(JSON.stringify(spawn.inputSchema)).toContain("bypass (default)");
     const instructions = client.getInstructions() ?? "";
+    expect(instructions).not.toMatch(/shepherd|swarm-events/);
     expect(instructions).toContain("terminal t1");
     expect(instructions).toContain("- fake");
     expect(instructions).toContain("- reviewer: Reviews code");

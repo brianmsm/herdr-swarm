@@ -23,6 +23,7 @@ import {
   remoteTemplates,
   waitChunkSeconds,
 } from "./remote.ts";
+import type { Member } from "./shepherd.ts";
 import { buildSpawnArgs, buildTemplateArgs, type HcRunOptions } from "./spawn.ts";
 import { toolCallLine, type PermissionRequest, type State } from "./state.ts";
 import { sleep } from "./util.ts";
@@ -79,12 +80,52 @@ export interface SwarmMember {
   driver: "socket" | "exec" | "hc";
   /** Nesting under the nearest listed ancestor; roots are 0. */
   depth: number;
+  /** The live shepherd this terminal is a member of; absent when it has none. */
+  shepherd?: string;
+  /** How it became that shepherd's member: started under it, or adopted by label. */
+  via?: "child" | "adopted";
+}
+
+/** The labels of src/shepherd.ts, which this file must not import code from. */
+const ROLE_LABEL = "herdr.swarm.role";
+const SHEPHERD_LABEL = "herdr.swarm.shepherd";
+
+/**
+ * Each live terminal's shepherd among `byAddress`: the parent when that is a
+ * live shepherd, else the terminal its `herdr.swarm.shepherd` label names. A
+ * label naming anything but a live shepherd is stale and counts for nothing.
+ * The label holds the address as the shepherd's own machine writes it.
+ */
+function shepherdsOf(
+  byAddress: Map<string, HcTerminal>,
+): Map<string, { shepherd: string; via: "child" | "adopted" }> {
+  const live = (address: string): boolean => {
+    const info = byAddress.get(address);
+    return (
+      info !== undefined && info.state !== "finished" && info.labels?.[ROLE_LABEL] === "shepherd"
+    );
+  };
+  const out = new Map<string, { shepherd: string; via: "child" | "adopted" }>();
+  for (const [address, info] of byAddress) {
+    if (info.state === "finished") continue;
+    if (info.parent && live(info.parent)) {
+      out.set(address, { shepherd: info.parent, via: "child" });
+      continue;
+    }
+    const label = info.labels?.[SHEPHERD_LABEL];
+    if (!label) continue;
+    const { machine } = splitAddress(address);
+    const named = machine && !isRemote(label) ? `${machine}/${label}` : label;
+    if (named !== address && live(named)) out.set(address, { shepherd: named, via: "adopted" });
+  }
+  return out;
 }
 
 /**
  * The swarm: terminals labelled `herdr.swarm`, terminals started from a
- * template, and every terminal whose parent chain reaches one of those or
- * the caller. Tree order, parents first.
+ * template, a shepherd's adopted members, and every terminal whose parent
+ * chain reaches one of those or the caller. Tree order, parents first. A
+ * member of a live shepherd carries `shepherd` and `via`.
  */
 export async function listSwarm(opts: { all?: boolean } = {}): Promise<SwarmMember[]> {
   const ls = await hcJson<{ terminals?: { address: string; state?: string }[] }>([
@@ -109,7 +150,8 @@ export async function listSwarm(opts: { all?: boolean } = {}): Promise<SwarmMemb
   });
 
   const me = whoami();
-  const members = new Set<string>();
+  const shepherds = shepherdsOf(byAddress);
+  const members = new Set<string>(shepherds.keys());
   for (const [address, info] of byAddress) {
     if (info.labels?.["herdr.swarm"] !== undefined || info.template) members.add(address);
   }
@@ -152,7 +194,7 @@ export async function listSwarm(opts: { all?: boolean } = {}): Promise<SwarmMemb
   );
   const out: SwarmMember[] = [];
   const visit = (address: string, depth: number): void => {
-    out.push(toMember(byAddress.get(address)!, depth, drivers));
+    out.push({ ...toMember(byAddress.get(address)!, depth, drivers), ...shepherds.get(address) });
     for (const child of children.get(address) ?? []) visit(child, depth + 1);
   };
   for (const root of roots) visit(root, 0);
@@ -551,6 +593,111 @@ export async function answerPermission(
   await withBridge(info, (c) => c.request("answer_permission", { requestId, optionId }));
 }
 
+/**
+ * The permission requests a bridge holds now. A bridge on another machine is
+ * asked through a one-second `wait` there; a terminal that is not a bridge,
+ * or whose machine has no herdr-swarm, has none to answer.
+ */
+export async function pendingPermissions(terminal: string): Promise<PermissionRequest[]> {
+  const info = await hcGet(terminal);
+  if (!isBridge(info) || info.state === "finished") return [];
+  if (!isRemote(terminal)) {
+    const state = (await withBridge(info, (c) => c.request("state"))) as State;
+    return state.pendingPermissions;
+  }
+  const remote = await viaExec(() =>
+    remoteOp<WaitResult>(terminal, "wait", ["--timeout", "1"], {
+      timeoutSeconds: execTimeoutFor(1),
+    }),
+  );
+  return remote === NO_SWARM ? [] : remote.pendingPermissions;
+}
+
+// ---- a shepherd's controls ------------------------------------------------------------
+
+/**
+ * One `shepherd.*` request to the shepherd bridge in `shepherd`: over its
+ * socket here, through `herdr-swarm <op>` on its machine there. There is no
+ * way through hc: only the bridge holds the buffer and the members.
+ */
+async function shepherdRequest<T>(
+  shepherd: string,
+  op: "stop" | "adopt" | "release",
+  terminal?: string,
+): Promise<T> {
+  const info = await hcGet(shepherd);
+  if (!isBridge(info)) throw new Error(`${shepherd} is not a shepherd`);
+  if (isRemote(shepherd))
+    return remoteOp<T>(shepherd, op, terminal === undefined ? [] : [terminal]);
+  try {
+    return (await withBridge(info, (c) =>
+      c.request(`shepherd.${op}`, terminal === undefined ? undefined : { terminal }),
+    )) as T;
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("not a shepherd")) {
+      throw new Error(`${shepherd} is not a shepherd`, { cause: err });
+    }
+    throw err;
+  }
+}
+
+/**
+ * `terminal` as the shepherd's machine names it. A shepherd on a machine is
+ * reached through an exec there, where only that machine's terminals have a
+ * name.
+ */
+function memberAddress(shepherd: string, terminal: string): string {
+  const { machine } = splitAddress(shepherd);
+  if (machine === null) return terminal;
+  const member = splitAddress(terminal);
+  if (member.machine !== machine) {
+    throw new Error(
+      `${terminal} is not on ${machine}: the shepherd ${shepherd} takes terminals of its own machine (${machine}/tX)`,
+    );
+  }
+  return member.terminal;
+}
+
+/** An address the shepherd's machine gave, as it is written here. */
+function fromShepherd(shepherd: string, terminal: string): string {
+  const { machine } = splitAddress(shepherd);
+  return machine === null || isRemote(terminal) ? terminal : `${machine}/${terminal}`;
+}
+
+/** `shepherd.stop`: the members that were interrupted and those that could not be. */
+export interface StopResult {
+  interrupted: string[];
+  failed: { terminal: string; error: string }[];
+}
+
+/**
+ * The soft killswitch of a shepherd: its delivery is paused, its turn and
+ * queue cancelled, its buffered events dropped and every member interrupted.
+ * Nothing is killed.
+ */
+export async function stopShepherd(shepherd: string): Promise<StopResult> {
+  const result = await shepherdRequest<StopResult>(shepherd, "stop");
+  return {
+    interrupted: result.interrupted.map((t) => fromShepherd(shepherd, t)),
+    failed: result.failed.map((f) => ({ ...f, terminal: fromShepherd(shepherd, f.terminal) })),
+  };
+}
+
+/** Make the running `terminal` a member of `shepherd`; the answer is its member record. */
+export async function adopt(shepherd: string, terminal: string): Promise<Member> {
+  const member = await shepherdRequest<Member>(
+    shepherd,
+    "adopt",
+    memberAddress(shepherd, terminal),
+  );
+  return { ...member, terminal: fromShepherd(shepherd, member.terminal) };
+}
+
+/** Let an adopted member of `shepherd` go; nothing happens for a child or a non-member. */
+export async function release(shepherd: string, terminal: string): Promise<void> {
+  await shepherdRequest<null>(shepherd, "release", memberAddress(shepherd, terminal));
+}
+
 // ---- wait -------------------------------------------------------------------------
 
 export type WaitReason =
@@ -760,6 +907,8 @@ interface BridgeModel {
   status: Status;
   stopReason: string | null;
   exit: { code: number | null; reason: string | null } | null;
+  /** A shepherd reports `working` between its turns while its members work. */
+  shepherd: boolean;
 }
 
 interface Hello {
@@ -775,6 +924,8 @@ function modelFrom(state: State): BridgeModel {
     status: state.status,
     stopReason: state.lastStopReason,
     exit: null,
+    // An older bridge has no such field.
+    shepherd: state.shepherd != null,
   };
 }
 
@@ -813,7 +964,8 @@ function applyNotification(model: BridgeModel, method: string, params: unknown):
       model.status = params as Status;
       // The bridge reports `working` before it broadcasts `turn.start`, right after
       // the `queue 0` of the turn it dequeued: a working report means a turn runs.
-      if (model.status.state === "working") model.running = true;
+      // A shepherd's `working` may be its waiting report, with no turn behind it.
+      if (model.status.state === "working" && !model.shepherd) model.running = true;
       return true;
     case "exit":
       model.exit = {
@@ -834,6 +986,9 @@ function settledReason(model: BridgeModel): WaitReason | null {
   if (model.pending.length > 0) return "permission";
   if (model.status.state === "error") return "error";
   if (model.running || model.queued > 0) return null;
+  // A shepherd whose turn ended stays `working` until its members are quiet and
+  // their events are delivered: only then has it settled.
+  if (model.shepherd && model.status.state === "working") return null;
   return model.turn === 0 ? "idle" : "turn_end";
 }
 
