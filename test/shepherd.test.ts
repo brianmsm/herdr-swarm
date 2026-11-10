@@ -1,0 +1,591 @@
+/**
+ * The shepherd's watcher against the fake hc: members that are plain
+ * programs (TUI) and real bridges, as children and adopted.
+ */
+import path from "node:path";
+
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+
+import {
+  EVENT_REPLY_CAP,
+  isLiveShepherd,
+  Watcher,
+  type Member,
+  type SwarmEvent,
+  type WatcherOptions,
+} from "../src/shepherd.ts";
+import { answerPermission, prompt } from "../src/swarm.ts";
+import { startFakeHc, type FakeHc } from "./fake-hc.ts";
+import { makeSandbox, sleep, type Sandbox } from "./helpers.ts";
+
+/**
+ * A program for a terminal. Each stdin line is `<state>[/<kind>] [msg]`, a
+ * status report; `say <text>` prints text; `exit <code>` ends it.
+ */
+const PROBE = `
+const report = (word, msg) => {
+  const [state, kind] = word.split("/");
+  const k = kind ? ":kind=" + kind : "";
+  const m = msg ? ":msg=" + Buffer.from(msg).toString("base64") : "";
+  process.stdout.write("\\x1b]7501;state=" + state + ":app=probe" + k + m + "\\x1b\\\\");
+};
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  // \`hc interrupt\` types an Escape.
+  const [word, ...rest] = line.replace(/\\x1b/g, "").trim().split(" ");
+  if (word === "exit") process.exit(Number(rest[0] ?? 0));
+  else if (word === "say") process.stdout.write(rest.join(" ") + "\\n");
+  else report(word, rest.join(" "));
+});
+`;
+
+const LABEL = "herdr.swarm.shepherd";
+const BRIDGE_LABELS = ["--label", "herdr.swarm=acp", "--label", "herdr.swarm.agent=fake"];
+
+let sb: Sandbox;
+let fake: FakeHc;
+let savedEnv: NodeJS.ProcessEnv;
+let watchers: Watcher[] = [];
+
+beforeAll(async () => {
+  sb = makeSandbox();
+  fake = await startFakeHc(sb.dir, { env: sb.env });
+  savedEnv = { ...process.env };
+  for (const key of Object.keys(process.env)) if (key.startsWith("HC_")) delete process.env[key];
+  process.env.PATH = `${fake.binDir}${path.delimiter}${process.env.PATH ?? ""}`;
+  process.env.HOME = fake.home;
+  process.env.HERDR_SWARM_CONFIG = sb.config;
+  process.env.HC_TERMINAL_SOCKET = fake.socketPath;
+  process.env.HC_SCOPE = "fake";
+});
+
+afterEach(() => {
+  for (const w of watchers) w.close();
+  watchers = [];
+});
+
+afterAll(async () => {
+  process.env = savedEnv;
+  await fake.close();
+  sb.cleanup();
+});
+
+/** Start the probe program in a terminal; its address. */
+async function probe(caller?: string, flags: string[] = []): Promise<string> {
+  const started = await fake.run(
+    [process.execPath, "-e", PROBE],
+    ["--no-notify", ...flags],
+    caller,
+  );
+  return started.address as string;
+}
+
+/** Type a line into a terminal's program. */
+function tell(address: string, line: string): void {
+  fake.get(address)!.child!.stdin!.write(`${line}\n`);
+}
+
+async function until(cond: () => boolean, what: string, ms = 10_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await sleep(25);
+  }
+}
+
+/** A bridge with the fake agent under `parent`, labelled as `spawn` labels one. */
+async function bridge(
+  parent: string | undefined,
+  flags: string[] = BRIDGE_LABELS,
+): Promise<string> {
+  const started = await fake.run(
+    ["herdr-swarm", "run", "fake"],
+    ["--no-notify", "--cwd", sb.work, ...flags],
+    parent,
+  );
+  const address = started.address as string;
+  await until(() => fake.get(address)?.status?.state === "idle", `${address} to be ready`);
+  return address;
+}
+
+/** A bridge whose fake agent sees `env`, started through a shell: it labels itself once it runs. */
+async function bridgeWithEnv(
+  parent: string,
+  env: Record<string, string>,
+  args: string[] = [],
+): Promise<string> {
+  const assignments = Object.entries(env)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(" ");
+  const line = `${assignments} exec herdr-swarm run fake ${args.join(" ")}`;
+  const started = await fake.run(["sh", "-c", line], ["--no-notify", "--cwd", sb.work], parent);
+  const address = started.address as string;
+  await until(() => fake.get(address)?.status?.state === "idle", `${address} to be ready`);
+  return address;
+}
+
+interface Watched {
+  me: string;
+  watcher: Watcher;
+  events: SwarmEvent[];
+  memberLists: Member[][];
+  /** The events of one type, about one terminal when given. */
+  of(type: string, terminal?: string): SwarmEvent[];
+  /** Wait for the nth (default first) event of a type about a terminal. */
+  next(type: string, terminal: string, n?: number): Promise<SwarmEvent>;
+}
+
+/** A shepherd terminal (a probe) and a started watcher for it. */
+async function watch(opts: WatcherOptions = {}, me?: string): Promise<Watched> {
+  const address = me ?? (await probe());
+  const events: SwarmEvent[] = [];
+  const memberLists: Member[][] = [];
+  const watcher = new Watcher(address, {
+    joinSettleMs: 5000,
+    ...opts,
+    onEvent: (e) => events.push(e),
+    onMembers: (m) => memberLists.push(m),
+  });
+  watchers.push(watcher);
+  watcher.start();
+  await watcher.ready();
+  const of = (type: string, terminal?: string): SwarmEvent[] =>
+    events.filter((e) => e.type === type && (terminal === undefined || e.terminal === terminal));
+  return {
+    me: address,
+    watcher,
+    events,
+    memberLists,
+    of,
+    next: async (type, terminal, n = 1) => {
+      await until(() => of(type, terminal).length >= n, `${type} #${n} about ${terminal}`);
+      return of(type, terminal)[n - 1]!;
+    },
+  };
+}
+
+/** Nothing more arrives: give late events a moment, then compare. */
+async function settled(w: Watched): Promise<string[]> {
+  await sleep(300);
+  return w.events.map((e) => `${e.type} ${e.terminal}`);
+}
+
+describe("shepherd watcher", () => {
+  it("runs one hc events process per filter and ends them on close", async () => {
+    const w = await watch();
+    const mine = (): string[][] =>
+      fake
+        .eventStreams()
+        .filter((args) => args.some((a) => a === w.me || a === `${LABEL}=${w.me}`));
+    // Two processes: the fake, like hc's help text, gives a stream with both filters
+    // only the terminals that pass both.
+    expect(mine().sort((x, y) => x[1]!.localeCompare(y[1]!))).toEqual([
+      ["--json", "--children-of", w.me],
+      ["--json", "--label", `${LABEL}=${w.me}`],
+    ]);
+    expect(w.watcher.members()).toEqual([]);
+    expect(w.watcher.working()).toBe(0);
+    w.watcher.close();
+    await until(() => mine().length === 0, "the streams to end");
+  });
+
+  it("follows a TUI child from its first report to its exit", async () => {
+    const w = await watch();
+    const child = await probe(w.me, ["--name", "scout"]);
+    // Tracked at once; `joined` waits for the first status report.
+    await until(() => w.watcher.members().length === 1, "the member");
+    expect(w.events).toEqual([]);
+
+    tell(child, "working");
+    const joined = await w.next("joined", child);
+    expect(joined).toMatchObject({
+      type: "joined",
+      terminal: child,
+      name: "scout",
+      agent: "probe",
+      kind: "tui",
+      via: "child",
+    });
+    expect(typeof joined.at).toBe("number");
+    await until(() => w.watcher.working() === 1, "working");
+    expect(w.watcher.members()).toEqual([
+      {
+        terminal: child,
+        name: "scout",
+        agent: "probe",
+        kind: "tui",
+        via: "child",
+        status: "working",
+        msg: null,
+        turn: 0,
+      },
+    ]);
+
+    tell(child, "say all 119 tests pass");
+    tell(child, "done all good");
+    const done = await w.next("done", child);
+    expect(done).toMatchObject({ msg: "all good", turn: 1, kind: "tui", via: "child" });
+    // The reply of a TUI member is its screen.
+    expect(done.reply).toContain("all 119 tests pass");
+    expect(done.truncated).toBeUndefined();
+    expect(done.enrichError).toBeUndefined();
+    expect(w.watcher.working()).toBe(0);
+
+    // hc repeats reports; idle and working are tracked, not events.
+    tell(child, "done all good");
+    tell(child, "idle");
+    tell(child, "working");
+    await until(() => w.watcher.working() === 1, "working again");
+    expect(w.of("done")).toHaveLength(1);
+    tell(child, "done second");
+    expect(await w.next("done", child, 2)).toMatchObject({ msg: "second", turn: 2 });
+
+    tell(child, "working");
+    tell(child, "blocked/question which branch?");
+    const blocked = await w.next("blocked", child);
+    expect(blocked).toMatchObject({ blocked: "question", msg: "which branch?" });
+    expect(blocked.permissions).toBeUndefined();
+    tell(child, "blocked/question which branch?");
+
+    tell(child, "error it broke");
+    expect(await w.next("error", child)).toMatchObject({ msg: "it broke" });
+    expect(w.watcher.members()[0]).toMatchObject({ status: "error", msg: "it broke", turn: 3 });
+
+    await fake.cli(["kill", child]);
+    const exit = await w.next("exit", child);
+    expect(exit).toMatchObject({ reason: "killed", exitCode: null, name: "scout", agent: "probe" });
+    expect(w.watcher.members()).toEqual([]);
+    await fake.cli(["rm", child]);
+    expect(await settled(w)).toEqual(
+      ["joined", "done", "done", "blocked", "error", "exit"].map((type) => `${type} ${child}`),
+    );
+    // Every change of the member list was announced, the last one empty.
+    expect(w.memberLists.at(-1)).toEqual([]);
+    expect(w.memberLists.some((list) => list[0]?.status === "blocked")).toBe(true);
+  });
+
+  it("reports an exit code, ignores grandchildren and never reports itself", async () => {
+    const w = await watch({ joinSettleMs: 100 });
+    const child = await probe(w.me);
+    // No status report: `joined` goes out after the settle time, named by the program.
+    expect(await w.next("joined", child)).toMatchObject({
+      agent: path.basename(process.execPath),
+      kind: "tui",
+    });
+    const grandchild = await probe(child);
+    tell(grandchild, "working");
+    tell(grandchild, "done deep");
+    tell(w.me, "working");
+    tell(w.me, "done me");
+    await until(() => fake.get(grandchild)?.status?.state === "done", "the grandchild");
+    await until(() => fake.get(w.me)?.status?.state === "done", "the shepherd");
+
+    tell(child, "exit 3");
+    expect(await w.next("exit", child)).toMatchObject({ reason: "exited", exitCode: 3 });
+    expect(await settled(w)).toEqual([`joined ${child}`, `exit ${child}`]);
+  });
+
+  it("emits joined before whatever else a quick child does", async () => {
+    const w = await watch();
+    const child = await probe(w.me, ["--rm"]);
+    await until(() => w.watcher.members().length === 1, "the member");
+    tell(child, "exit 0");
+    await w.next("exit", child);
+    expect(await settled(w)).toEqual([`joined ${child}`, `exit ${child}`]);
+  });
+
+  it("fetches a bridge member's reply and its pending permissions", async () => {
+    const w = await watch();
+    const worker = await bridge(w.me);
+    expect(await w.next("joined", worker)).toMatchObject({
+      agent: "fake",
+      kind: "bridge",
+      via: "child",
+      name: null,
+    });
+    await prompt(worker, "ping");
+    const done = await w.next("done", worker);
+    expect(done).toMatchObject({ reply: "pong", turn: 1, kind: "bridge" });
+    expect(done.msg).toBeUndefined();
+
+    // Started through a shell, the bridge labels itself after `created`: the member
+    // is still announced as a bridge.
+    const asker = await bridgeWithEnv(w.me, { FAKE_PERMISSION: "1" }, ["--permissions", "parent"]);
+    expect(await w.next("joined", asker)).toMatchObject({ agent: "fake", kind: "bridge" });
+    await prompt(asker, "ping");
+    const blocked = await w.next("blocked", asker);
+    expect(blocked.blocked).toBe("permission");
+    expect(blocked.msg).toBeTruthy();
+    expect(blocked.permissions).toHaveLength(1);
+    const request = blocked.permissions![0]!;
+    expect(request.title).toBe(blocked.msg);
+    expect(request.options.map((o) => o.optionId)).toContain("allow");
+    expect(Object.keys(request.options[0]!).sort()).toEqual(["kind", "name", "optionId"]);
+
+    await answerPermission(asker, request.requestId, "allow");
+    expect(await w.next("done", asker)).toMatchObject({ reply: "pong (allow)" });
+    expect(w.of("blocked")).toHaveLength(1);
+  });
+
+  it("caps a long reply and keeps an event whose details cannot be fetched", async () => {
+    const w = await watch();
+    const talker = await probe(w.me);
+    tell(talker, "working");
+    for (let i = 0; i < 60; i++)
+      tell(talker, `say ${String(i).padStart(3, "0")} ${"x".repeat(96)}`);
+    tell(talker, "say the end");
+    tell(talker, "done");
+    const long = await w.next("done", talker);
+    expect(long.truncated).toBe(true);
+    expect(long.reply).toHaveLength(EVENT_REPLY_CAP);
+    expect(long.reply!.endsWith("the end")).toBe(true);
+
+    // Labelled as a bridge, with no socket behind it: the fetch fails, the event goes out.
+    const broken = await probe(w.me, ["--label", "herdr.swarm=acp"]);
+    tell(broken, "working");
+    tell(broken, "done half");
+    const done = await w.next("done", broken);
+    expect(done).toMatchObject({ kind: "bridge", msg: "half", turn: 1 });
+    expect(done.reply).toBeUndefined();
+    expect(done.enrichError).toBeTruthy();
+    tell(broken, "working");
+    tell(broken, "blocked/permission Run rm");
+    const blocked = await w.next("blocked", broken);
+    expect(blocked).toMatchObject({ blocked: "permission", msg: "Run rm" });
+    expect(blocked.permissions).toBeUndefined();
+    expect(blocked.enrichError).toBeTruthy();
+  });
+
+  it("takes a labelled terminal as an adopted member and lets it go with the label", async () => {
+    const w = await watch();
+    const loner = await probe(undefined, ["--name", "loner"]);
+    tell(loner, "working");
+    await until(() => fake.get(loner)?.status?.state === "working", "the loner");
+
+    await fake.cli(["label", loner, `${LABEL}=${w.me}`]);
+    expect(await w.next("joined", loner)).toMatchObject({
+      name: "loner",
+      agent: "probe",
+      kind: "tui",
+      via: "adopted",
+    });
+    expect(w.watcher.members()).toMatchObject([
+      { terminal: loner, via: "adopted", status: "working" },
+    ]);
+    tell(loner, "done adopted");
+    expect(await w.next("done", loner)).toMatchObject({ via: "adopted", msg: "adopted" });
+
+    await fake.cli(["label", loner, `${LABEL}=`]);
+    expect(await w.next("left", loner)).toMatchObject({ via: "adopted", name: "loner" });
+    expect(w.watcher.members()).toEqual([]);
+    tell(loner, "working");
+    tell(loner, "done alone");
+    await until(() => fake.get(loner)?.status?.msg === "alone", "the loner again");
+    expect(await settled(w)).toEqual([`joined ${loner}`, `done ${loner}`, `left ${loner}`]);
+  });
+
+  it("adopts and releases by its own rules", async () => {
+    const w = await watch();
+    const child = await probe(w.me);
+    tell(child, "idle");
+    await w.next("joined", child);
+
+    await expect(w.watcher.adopt(w.me)).rejects.toThrow(/the shepherd itself/);
+    await expect(w.watcher.adopt("t9999")).rejects.toThrow(/no terminal t9999/);
+    const dead = await probe();
+    await fake.cli(["kill", dead]);
+    await until(() => fake.get(dead)?.state === "finished", "the dead one");
+    await expect(w.watcher.adopt(dead)).rejects.toThrow(/has finished/);
+
+    // Another live shepherd's member is refused; a stale label is overwritten.
+    const other = await probe();
+    await fake.cli(["label", other, "herdr.swarm.role=shepherd"]);
+    expect(await isLiveShepherd(other)).toBe(true);
+    expect(await isLiveShepherd(w.me)).toBe(false);
+    const taken = await probe();
+    await fake.cli(["label", taken, `${LABEL}=${other}`]);
+    await expect(w.watcher.adopt(taken)).rejects.toThrow(
+      new RegExp(`already belongs to the shepherd ${other}`),
+    );
+    expect(fake.get(taken)!.labels[LABEL]).toBe(other);
+    await fake.cli(["label", other, "herdr.swarm.role="]);
+    expect(await w.watcher.adopt(taken)).toMatchObject({ terminal: taken, via: "adopted" });
+    expect(fake.get(taken)!.labels[LABEL]).toBe(w.me);
+
+    // A child is a member already: nothing changes, no label.
+    expect(await w.watcher.adopt(child)).toMatchObject({ terminal: child, via: "child" });
+    expect(fake.get(child)!.labels[LABEL]).toBeUndefined();
+
+    const stray = await probe(undefined, ["--name", "stray"]);
+    tell(stray, "done earlier");
+    await until(() => fake.get(stray)?.status?.state === "done", "the stray");
+    const member = await w.watcher.adopt(stray);
+    expect(member).toEqual({
+      terminal: stray,
+      name: "stray",
+      agent: "probe",
+      kind: "tui",
+      via: "adopted",
+      status: "done",
+      msg: "earlier",
+      turn: 0,
+    });
+    // Adopting again answers the same member.
+    expect(await w.watcher.adopt(stray)).toEqual(member);
+    expect(w.watcher.members().map((m) => m.terminal)).toEqual([child, taken, stray]);
+
+    expect(await w.watcher.release(child)).toBe(false);
+    expect(await w.watcher.release("t9999")).toBe(false);
+    expect(await w.watcher.release(stray)).toBe(true);
+    expect(fake.get(stray)!.labels[LABEL]).toBeUndefined();
+    expect(w.of("left", stray)).toHaveLength(1);
+    expect(await w.watcher.release(stray)).toBe(false);
+
+    expect(await w.watcher.releaseAll()).toEqual({ released: [taken], failed: [] });
+    expect(fake.get(taken)!.labels[LABEL]).toBeUndefined();
+    // One joined and one left each, whether the label's event or the call came first;
+    // the status it had when adopted is not news.
+    expect(await settled(w)).toEqual([
+      `joined ${child}`,
+      `joined ${taken}`,
+      `joined ${stray}`,
+      `left ${stray}`,
+      `left ${taken}`,
+    ]);
+    expect(w.watcher.members().map((m) => m.terminal)).toEqual([child]);
+  });
+
+  it("counts a member on both streams once, as a child", async () => {
+    const w = await watch();
+    const both = await probe(w.me, ["--label", `${LABEL}=${w.me}`]);
+    tell(both, "working");
+    expect(await w.next("joined", both)).toMatchObject({ via: "child" });
+    tell(both, "done once");
+    await w.next("done", both);
+    tell(both, "working");
+    tell(both, "blocked/auth log in");
+    await w.next("blocked", both);
+    expect(w.watcher.members()).toMatchObject([{ terminal: both, via: "child", turn: 2 }]);
+
+    // Without the label it is still a child.
+    expect(await w.watcher.release(both)).toBe(true);
+    tell(both, "error still here");
+    await w.next("error", both);
+    await fake.cli(["kill", both]);
+    await w.next("exit", both);
+    expect(await settled(w)).toEqual(
+      ["joined", "done", "blocked", "error", "exit"].map((type) => `${type} ${both}`),
+    );
+  });
+
+  it("restarts its streams and reconciles from the new snapshots", async () => {
+    const w = await watch({ backoffMs: [1500, 50] });
+    const finishes = await probe(w.me);
+    const dies = await probe(w.me);
+    const stays = await probe(w.me);
+    const again = await probe(w.me);
+    const leaves = await probe();
+    const vanishes = await probe(w.me, ["--rm"]);
+    for (const t of [finishes, dies, stays, again, leaves, vanishes]) tell(t, "working");
+    tell(stays, "done before");
+    tell(again, "done first");
+    await w.next("done", stays);
+    await w.next("done", again);
+    await w.watcher.adopt(leaves);
+    await until(() => w.watcher.working() === 4, "four working members");
+    const before = w.events.length;
+
+    fake.endEventStreams();
+    tell(finishes, "say finished while away");
+    tell(finishes, "done while away");
+    tell(again, "working");
+    tell(again, "done second");
+    tell(vanishes, "exit 0");
+    await fake.cli(["kill", dies]);
+    await fake.cli(["label", leaves, `${LABEL}=`]);
+    const arrives = await probe(w.me, ["--name", "late"]);
+    tell(arrives, "working");
+    await until(
+      () =>
+        fake.get(finishes)?.status?.state === "done" &&
+        fake.get(again)?.turn === 2 &&
+        fake.get(dies)?.state === "finished" &&
+        fake.get(vanishes) === undefined &&
+        fake.get(arrives)?.status?.state === "working",
+      "the changes made while the streams were down",
+    );
+    // Nothing was seen of it.
+    expect(w.events).toHaveLength(before);
+
+    expect(await w.next("done", finishes)).toMatchObject({ msg: "while away", turn: 1 });
+    expect(w.of("done", finishes)[0]!.reply).toContain("finished while away");
+    expect(await w.next("done", again, 2)).toMatchObject({ msg: "second", turn: 2 });
+    expect(await w.next("exit", dies)).toMatchObject({ reason: "killed" });
+    expect(await w.next("exit", vanishes)).toMatchObject({ reason: "removed", exitCode: null });
+    expect(await w.next("left", leaves)).toMatchObject({ via: "adopted" });
+    expect(await w.next("joined", arrives)).toMatchObject({ name: "late", via: "child" });
+    const news = (await settled(w)).slice(before).sort();
+    expect(news).toEqual(
+      [
+        `done ${finishes}`,
+        `done ${again}`,
+        `exit ${dies}`,
+        `exit ${vanishes}`,
+        `left ${leaves}`,
+        `joined ${arrives}`,
+      ].sort(),
+    );
+    expect(
+      w.watcher
+        .members()
+        .map((m) => `${m.terminal} ${m.status}`)
+        .sort(),
+    ).toEqual([`${finishes} done`, `${stays} done`, `${again} done`, `${arrives} working`].sort());
+
+    // The new streams are live: a second cut is survived too, now with the short wait.
+    fake.endEventStreams();
+    await until(
+      () => fake.eventStreams().filter((args) => args.includes(w.me)).length === 1,
+      "the children stream again",
+    );
+    tell(arrives, "done at last");
+    expect(await w.next("done", arrives)).toMatchObject({ msg: "at last" });
+  });
+
+  it("interrupts bridges over their socket and other members through hc", async () => {
+    const w = await watch();
+    const slow = await bridgeWithEnv(w.me, { FAKE_DELAY_MS: "20000" });
+    const tui = await probe(w.me);
+    const adopted = await probe();
+    const broken = await probe(w.me, ["--label", "herdr.swarm=acp"]);
+    for (const t of [tui, adopted, broken]) tell(t, "working");
+    await w.watcher.adopt(adopted);
+    await prompt(slow, "take your time");
+    await until(() => w.watcher.working() === 4, "four working members");
+
+    const only = await w.watcher.interruptAll("adopted");
+    expect(only).toEqual({ interrupted: [adopted], failed: [] });
+
+    const all = await w.watcher.interruptAll();
+    expect(all.interrupted.sort()).toEqual([slow, tui, adopted].sort());
+    expect(all.failed.map((f) => f.terminal)).toEqual([broken]);
+    expect(all.failed[0]!.error).toBeTruthy();
+    const interrupts = fake.state.commands.filter((c) => c[0] === "interrupt").map((c) => c[1]);
+    expect(interrupts.filter((t) => t === adopted)).toHaveLength(2);
+    expect(interrupts.filter((t) => t === tui)).toHaveLength(1);
+    expect(interrupts).not.toContain(slow);
+    // The bridge's turn was cancelled; every member is still alive.
+    await w.next("done", slow);
+    for (const t of [slow, tui, adopted, broken]) expect(fake.get(t)!.state).toBe("live");
+
+    // After close nothing is announced, and the label can still be taken off.
+    w.watcher.close();
+    const count = w.events.length;
+    expect(await w.watcher.releaseAll()).toEqual({ released: [adopted], failed: [] });
+    expect(fake.get(adopted)!.labels[LABEL]).toBeUndefined();
+    tell(tui, "done unseen");
+    await until(() => fake.get(tui)?.status?.state === "done", "the tui");
+    await sleep(200);
+    expect(w.events).toHaveLength(count);
+    await expect(w.watcher.adopt(tui)).rejects.toThrow(/closing/);
+  });
+});

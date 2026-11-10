@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
 import { findCommand } from "./registry.ts";
@@ -243,4 +243,104 @@ export interface HcTemplate {
 export async function hcTemplates(opts: HcOptions = {}): Promise<HcTemplate[]> {
   const res = await hcJson<{ templates?: HcTemplate[] }>(["templates", "--json"], opts);
   return res.templates ?? [];
+}
+
+/** The first line of `hc events`, and what it prints again to a reader that fell behind. */
+export interface HcEventsSnapshot {
+  seq: number;
+  /** Full records of the matching terminals, finished ones included. */
+  terminals: HcTerminal[];
+}
+
+/** One change: `created`, `status`, `turn`, `labels`, `finished`, `removed`; hc may add types. */
+export interface HcEvent {
+  type: string;
+  terminal: string;
+  seq: number;
+  data: unknown;
+}
+
+export interface HcEventsHandlers {
+  snapshot(snapshot: HcEventsSnapshot): void;
+  event(event: HcEvent): void;
+  /** The process ended (the core went away, hc refused the filter): what it left on stderr. */
+  exit(detail: string): void;
+}
+
+export interface HcEventStream {
+  /** End the process; `exit` is not called afterwards. */
+  close(): void;
+}
+
+/**
+ * `hc events --json <filter>`: a long-lived process that prints a snapshot and
+ * then one JSON line per change. Lines that are neither are skipped.
+ */
+export function hcEvents(filter: string[], on: HcEventsHandlers): HcEventStream {
+  const bin = hcPath();
+  if (!bin) throw new Error("hc is not on PATH");
+  const child = spawn(bin, ["events", "--json", ...filter], {
+    env: process.env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let closed = false;
+  let ended = false;
+  let buffer = "";
+  let stderr = "";
+  const end = (detail: string): void => {
+    if (ended) return;
+    ended = true;
+    if (!closed) on.exit(detail);
+  };
+  const line = (text: string): void => {
+    if (closed || !text.trim()) return;
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== "object") return;
+    if (Array.isArray(msg.terminals)) {
+      on.snapshot({
+        seq: typeof msg.seq === "number" ? msg.seq : 0,
+        terminals: msg.terminals as HcTerminal[],
+      });
+      return;
+    }
+    const params = msg.params as Partial<HcEvent> | undefined;
+    if (msg.method !== "event" || !params || typeof params.type !== "string") return;
+    if (typeof params.terminal !== "string") return;
+    on.event({
+      type: params.type,
+      terminal: params.terminal,
+      seq: typeof params.seq === "number" ? params.seq : 0,
+      data: params.data,
+    });
+  };
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    buffer += chunk;
+    let nl: number;
+    while ((nl = buffer.indexOf("\n")) >= 0) {
+      const text = buffer.slice(0, nl);
+      buffer = buffer.slice(nl + 1);
+      line(text);
+    }
+  });
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    stderr = (stderr + chunk).slice(-4000);
+  });
+  child.on("error", (err) => end(err.message));
+  child.on("close", (code, signal) => {
+    const parsed = parseHcError(stderr);
+    end(parsed?.message || stderr.trim() || (signal ? `signal ${signal}` : `exit ${code ?? 1}`));
+  });
+  return {
+    close: () => {
+      closed = true;
+      child.kill("SIGTERM");
+    },
+  };
 }

@@ -260,7 +260,7 @@ Event = {
   msg?: string,                     // done, blocked, error: the status msg
   turn?: number,                    // done: the member's turn
   reply?: string,                   // done: see below
-  truncated?: true,                 // done: reply was cut to 4000 characters
+  truncated?: true,                 // done: reply was cut to its last 4000 characters
   blocked?: "permission"|"question"|"auth",   // blocked: the OSC 7501 kind
   permissions?: { requestId: string, title: string,
                   options: { optionId: string, name: string, kind: string }[] }[],

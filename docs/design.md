@@ -397,7 +397,8 @@ Without a shepherd, an orchestrating agent has to call `wait` in a loop,
 which holds its turn open and hides it from the person. With one, the
 agent ends its turn and the next event starts a new one.
 
-This phase is written ahead of its code.
+This phase is written ahead of its code; of it, the watcher
+(`src/shepherd.ts`) exists and is not yet wired into the bridge.
 
 ### Facts this phase rests on
 
@@ -476,10 +477,18 @@ something happened, and the details are fetched on demand with the swarm
 library (`src/swarm.ts`), which already handles bridges, TUI agents and
 remote machines.
 
+A member that both streams carry (a child that also has the label) gets
+every event twice; hc numbers its events, and the watcher applies each
+number once per terminal.
+
 When an `hc events` process exits (a core restart or update) the watcher
-restarts it after 1 s, then 2 s, 5 s and 10 s, and reconciles from the
-new snapshot: a member that vanished produces `exit`, a new one `joined`,
-and a status that changed while disconnected produces its event once.
+restarts it after 1 s, then 2 s, 5 s and then every 10 s, and reconciles
+from the new snapshot: a member that vanished produces `exit` (or `left`,
+when `hc get` shows it live without the label), a new one `joined`, and a
+status that changed while disconnected produces its event once. The first
+snapshot is handled the same way, so a terminal that is already a member
+when the watcher starts produces `joined`; the status it has then is not
+an event.
 
 ### Events
 
@@ -495,11 +504,20 @@ tracked on the member and produce nothing.
 | `error`   | a member's status becomes `error`                 | status msg                                               |
 | `exit`    | a member's terminal finishes or is removed        | reason, exit code                                        |
 
-Details are fetched before the event is handed on:
+A created child's `joined` waits for its first status report, at most
+1 s, and goes out before any other event about it: a bridge started from
+a template labels itself only once it runs, and the event should name
+its agent and kind. hc repeats status reports; `done` is an event only
+when the status becomes `done`, `blocked` and `error` when the status or
+its message changes. An `exit` whose terminal was removed without a
+`finished` event has the reason `removed`.
+
+Details are fetched before the event is handed on, one event at a time,
+so events keep their order:
 
 - `done`: the reply is the agent text of the member's last turn for a
   bridge, and the tail of the screen (`hc read`) for a TUI member, capped
-  at 4000 characters. `read` gives the agent more.
+  at its last 4000 characters. `read` gives the agent more.
 - `blocked` with kind `permission` on a bridge: its pending permission
   requests (request id, title, options), so the agent can call
   `answer_permission` straight from the event.

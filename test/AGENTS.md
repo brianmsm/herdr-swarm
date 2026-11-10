@@ -17,6 +17,8 @@
   open streams; `fake.endEventStreams()` cuts them like a core restart.
 - `fake-hc.test.ts`: the fake's event stream through the `hc` shim:
   snapshot, each event type, the filters, the kill cascade.
+- `shepherd.test.ts`: the `Watcher` in process against the fake hc, with
+  probe programs (TUI members) and real bridges as members.
 - `bridge.test.ts`: the bridge end to end over its socket and PTY.
 - `swarm.test.ts`: the swarm library and `ls` against the fake hc.
 - `mcp.test.ts`: the MCP server through an MCP client over stdio.

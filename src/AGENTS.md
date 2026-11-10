@@ -17,8 +17,13 @@
 - `handlers.ts`: ACP client handlers `fs/*` and `terminal/*`.
 - `ring.ts`: byte ring buffer.
 - `swarm.ts`: the swarm library: list, spawn, prompt, wait, read, cancel,
-  kill, answer a permission, format a transcript. Picks the route per
-  target (see Conventions).
+  kill, answer a permission, list pending permissions, format a
+  transcript. Picks the route per target (see Conventions).
+- `shepherd.ts`: `Watcher`, a shepherd's members (children plus terminals
+  labelled `herdr.swarm.shepherd`) followed through two `hc events`
+  processes: the member map, the `SwarmEvent`s with their fetched details,
+  restart and reconciliation, adopt, release, interrupt. Not wired into
+  the bridge yet.
 - `remote.ts`: driving a bridge on another machine by running
   `herdr-swarm <op> tX --json` there with `hc exec --on`.
 - `ops.ts`: the CLI ops `prompt|wait|read|cancel|kill|answer` with stable
@@ -33,8 +38,8 @@
 - `a2a.ts`: the `a2a` CLI (`start`, `stop`, `status`, `serve`, `remotes`,
   `card`, `send`, `task`, `cancel`).
 - `hc.ts`: every `hc` invocation (`hc`, `hcJson`, `hcGet`, `hcExec`,
-  `hcMachines`), `HcError` with hc's error `kind`, and address helpers
-  (`splitAddress`: `machine/tX`).
+  `hcMachines`, the long-lived `hcEvents`), `HcError` with hc's error
+  `kind`, and address helpers (`splitAddress`: `machine/tX`).
 - `spawn.ts`: builds `hc run --bg --json` argument lists for agents and
   templates.
 - `ctl.ts`: `ctl` argument parsing, endpoint resolution (port label, token
@@ -48,7 +53,8 @@
 
 - Dependency direction: `cli.ts` at the top; `mcp.ts`, `ops.ts` and the
   A2A files reach terminals through `swarm.ts`; `swarm.ts` uses `hc.ts`,
-  `ctl.ts`, `remote.ts` and `spawn.ts`. `osc.ts`, `paths.ts`, `ring.ts`,
+  `ctl.ts`, `remote.ts` and `spawn.ts`; `shepherd.ts` uses `hc.ts` and
+  `swarm.ts`. `osc.ts`, `paths.ts`, `ring.ts`,
   `stdin.ts`, `rpc-server.ts`, `handlers.ts`, `util.ts` and `version.ts`
   import nothing local. `bridge.ts` never imports `swarm.ts`.
 - Three routes to a target, chosen in `swarm.ts`: a terminal labelled

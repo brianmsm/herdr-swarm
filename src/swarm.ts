@@ -551,6 +551,26 @@ export async function answerPermission(
   await withBridge(info, (c) => c.request("answer_permission", { requestId, optionId }));
 }
 
+/**
+ * The permission requests a bridge holds now. A bridge on another machine is
+ * asked through a one-second `wait` there; a terminal that is not a bridge,
+ * or whose machine has no herdr-swarm, has none to answer.
+ */
+export async function pendingPermissions(terminal: string): Promise<PermissionRequest[]> {
+  const info = await hcGet(terminal);
+  if (!isBridge(info) || info.state === "finished") return [];
+  if (!isRemote(terminal)) {
+    const state = (await withBridge(info, (c) => c.request("state"))) as State;
+    return state.pendingPermissions;
+  }
+  const remote = await viaExec(() =>
+    remoteOp<WaitResult>(terminal, "wait", ["--timeout", "1"], {
+      timeoutSeconds: execTimeoutFor(1),
+    }),
+  );
+  return remote === NO_SWARM ? [] : remote.pendingPermissions;
+}
+
 // ---- wait -------------------------------------------------------------------------
 
 export type WaitReason =
