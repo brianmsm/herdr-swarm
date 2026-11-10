@@ -225,7 +225,9 @@ A person steers a shepherd with prompts, and holds it with three controls:
 - Stop (`herdr-swarm stop <shepherd>`): pauses, cancels the shepherd's
   turn and queued prompts, drops the collected events and interrupts every
   member. Nothing is killed; the shepherd reports `idle` (`stopped`), and
-  resume restarts delivery.
+  resume restarts delivery. Until then what the interrupted members
+  report is held, so a prompt run meanwhile ends `working`
+  (`waiting on N agents`).
 - Kill (`herdr-swarm kill <shepherd>`, or `hc kill`): ends the shepherd.
   herdr-core ends its children and theirs with it. A member it adopted is
   not a child: the bridge interrupts it and removes its label on the way

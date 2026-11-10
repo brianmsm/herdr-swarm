@@ -577,8 +577,12 @@ export class Bridge {
    */
   private reportShepherdTurnEnd(end: Status): void {
     this.endReport = end;
-    // Events to deliver: the flush that follows starts a turn, which reports `working`.
-    if (this.buffer.length > 0 && !this.store.state.shepherd?.paused) return;
+    if (this.buffer.length > 0 && !this.store.state.shepherd?.paused) {
+      // Events to deliver: the flush that follows starts a turn, which reports
+      // `working`. A failure is said first, as it is with prompts queued behind it.
+      if (end.state === "error") this.report(end);
+      return;
+    }
     if (this.quiet()) this.report(end);
     else {
       this.waiting = true;
@@ -647,24 +651,35 @@ export class Bridge {
     } finally {
       this.stopping--;
       // A turn still running is the cancelled one, whose end makes this report;
-      // a turn started since (a prompt runs while stopped) has taken it over.
-      if (this.stopped && !this.running && !this.closing) this.report(STOPPED);
+      // a turn started since (a prompt runs while stopped) has taken it over, and
+      // of several stops at work the last one reports.
+      if (this.stopping === 0 && this.stopped && !this.running && !this.closing) {
+        this.report(STOPPED);
+      }
     }
   }
 
-  /** On the way out: adopted members are not hc children, so nothing else ends or frees them. */
-  private async releaseAdopted(): Promise<void> {
+  /**
+   * On the way out: adopted members are not hc children, so nothing else ends
+   * or frees them. The role label goes too: a terminal that outlives its
+   * bridge (a shell that ran it) is no shepherd any more.
+   */
+  private async leave(): Promise<void> {
+    if (!this.shepherd) return;
     const watcher = this.watcher;
-    if (!watcher) return;
     // Both take their list of members now, so the release does not hide them from the interrupt.
-    await Promise.allSettled([watcher.interruptAll("adopted"), watcher.releaseAll()]);
+    await Promise.allSettled([
+      watcher?.interruptAll("adopted"),
+      watcher?.releaseAll(true),
+      this.label({ [ROLE_LABEL]: "" }),
+    ]);
   }
 
   /** Every exit path starts here: no more turns or events, and the cleanup that must fit the budget. */
   private beginClose(): void {
     this.closing = true;
     this.closeDeadline = Date.now() + CLOSE_GRACE_MS;
-    this.cleanup = this.releaseAdopted();
+    this.cleanup = this.leave();
   }
 
   // ---- control socket -----------------------------------------------------

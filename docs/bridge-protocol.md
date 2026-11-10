@@ -45,7 +45,9 @@ A shepherd also sets one label on other terminals:
 `herdr.swarm.shepherd` is stale when the terminal it names is not live or
 does not carry `herdr.swarm.role=shepherd` (a shepherd that was killed
 with SIGKILL could not remove it). Every reader treats a stale label as
-absent.
+absent. A shepherd bridge removes `herdr.swarm.role` from its own
+terminal when it exits, so a terminal that outlives its bridge (a shell
+that ran it) is not taken for a shepherd.
 
 ## Requests (client → bridge)
 
@@ -96,11 +98,15 @@ process, exits 0. Result: `null`, sent before exit.
 
 Ends the agent process at once, exits 1. Result: `null`.
 
-A shepherd first interrupts its adopted members and removes their
-`herdr.swarm.shepherd` label, on `close`, on `kill` and on every other
-exit path it can run (SIGTERM, SIGINT, agent exit, protocol error),
-within the close budget. Its children end through hc's die-with-parent
-cascade.
+A shepherd interrupts its adopted members (those with `via: "adopted"`),
+removes their `herdr.swarm.shepherd` label and its own
+`herdr.swarm.role`, on `close`, on `kill` and on every other exit path it
+can run (SIGTERM, SIGINT, SIGHUP, agent exit, protocol error, a failed
+start), within the close budget. The interrupts and the label changes run
+side by side from the moment the exit begins. Its children end through
+hc's die-with-parent cascade. Once the exit has begun no `shepherd.*`
+notification is sent: the `left` events of the released members are not
+announced.
 
 ### Shepherd requests
 
@@ -389,7 +395,7 @@ back); N is the number of working members, which can be 0.
 | Event                                                    | Report                                                                             |
 | -------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | turn ends, nothing queued, not quiet                     | `state=working:app=<agent>:msg=<b64 "waiting on N agents">` (`waiting on 1 agent`) |
-| N changes while waiting                                  | the same report with the new N                                                     |
+| N changes while waiting, no event on its way             | the same report with the new N                                                     |
 | turn ends, nothing queued, quiet                         | as for a plain bridge (`done`, with the stopReason msg when it has one)            |
 | the subtree goes quiet while waiting, nothing to deliver | the report the last turn's end would have made (`done`, or `error` when it failed) |
 | `shepherd.stop`                                          | `state=idle:app=<agent>:msg=<b64 "stopped">`                                       |
@@ -397,15 +403,20 @@ back); N is the number of working members, which can be 0.
 When a turn ends with nothing queued and events are buffered that can be
 delivered, there is no report: the event turn starts at once and reports
 `working`. A turn that failed (`session/prompt` rejected) reports `error`
-at once when turns are queued behind it or the subtree is quiet;
-otherwise the waiting report comes first and `error` follows when the
-subtree goes quiet. The waiting report is made only at a turn's end: a
+at once when turns are queued behind it, when events are about to be
+delivered (the event turn's `working` follows it) or when the subtree is
+quiet; otherwise the waiting report comes first and `error` follows when
+the subtree goes quiet. The waiting report is made only at a turn's end: a
 member that starts working while the shepherd reports `done` or `idle`
 changes nothing until the next turn ends.
 
-While a shepherd is stopped or paused with no turn running, the `stopped`
-or waiting report stands until a turn starts. Every other row applies to
-a shepherd unchanged.
+While a shepherd is stopped with no turn running, the `stopped` report
+stands until a turn starts. Pause adds no row: held events are buffered
+events, so a paused shepherd whose turn ends while it holds some reports
+`waiting on N agents` (N can be 0) until `shepherd.resume`, and one that
+holds none goes quiet as usual. A prompt that runs after `shepherd.stop`
+ends the same way while the events of the interrupted members are held.
+Every other row applies to a shepherd unchanged.
 
 A client that waits for a shepherd to finish cannot go by `turn.end`
 alone: the shepherd has settled when no turn is running or queued and its

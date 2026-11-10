@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   formatEventPrompt,
+  ROLE_LABEL,
   SHEPHERD_LABEL,
   type Member,
   type SwarmEvent,
@@ -450,6 +451,29 @@ async function cli(...args: string[]): Promise<string> {
   return stdout;
 }
 
+describe("shepherd turn failures", () => {
+  it("reports a failed turn before the event turn that follows it", async () => {
+    const s = await shepherd({ FAKE_FAIL_ON: "boom", FAKE_DELAY_MS: "3000" });
+    const kid = await probe(s.me);
+    tell(kid, "working");
+    await delivered(s, 1);
+    await s.status("working", "waiting on 1 agent");
+
+    const from = s.c.received.length;
+    const { turn } = (await s.c.call("prompt", { text: "boom" })) as { turn: number };
+    await s.c.notification("turn.start", (p: TurnStart) => p.turn === turn);
+    tell(kid, "done meanwhile");
+    await stateUntil(s, (st) => st.shepherd!.pending === 1, "the done event behind the turn");
+    await s.ended(turn);
+    await s.ended(turn + 1);
+    await s.status("done", undefined, from);
+    expect(s.starts(from).map((t) => t.source)).toEqual(["socket", "event"]);
+    const statuses = s.statuses(from);
+    expect(statuses.map((st) => st.state)).toEqual(["working", "error", "working", "done"]);
+    expect(statuses[1]).toEqual({ state: "error", msg: "Internal error" });
+  });
+});
+
 describe("shepherd controls", () => {
   it("holds events while paused and delivers them as one turn on resume", async () => {
     const s = await shepherd();
@@ -572,6 +596,47 @@ describe("shepherd controls", () => {
     expect(batch.text.split("\n")[0]).toBe('<swarm-events count="1">');
     expect(batch.text).toContain(`<event type="done" terminal="${slow}"`);
     await s.c.call("cancel");
+  });
+
+  it("reports stopped once for stops that overlap", async () => {
+    const s = await shepherd();
+    const kid = await probe(s.me);
+    tell(kid, "working");
+    await delivered(s, 1);
+    const from = s.c.received.length;
+    const results = (await Promise.all([s.c.call("shepherd.stop"), s.c.call("shepherd.stop")])) as {
+      interrupted: string[];
+    }[];
+    expect(results.map((r) => r.interrupted)).toEqual([[kid], [kid]]);
+    await s.status("idle", "stopped", from);
+    await sleep(300);
+    expect(s.statuses(from)).toEqual([{ state: "idle", msg: "stopped" }]);
+  });
+
+  it("is no shepherd any more in a terminal that outlives it", async () => {
+    // A shell that ran the bridge stays when the bridge ends.
+    const started = await fake.run(
+      ["sh", "-c", "herdr-swarm run fake --shepherd; exec sleep 600"],
+      ["--no-notify", "--cwd", sb.work],
+    );
+    const me = started.address as string;
+    await until(() => fake.get(me)?.status?.state === "idle", `${me} to be ready`);
+    expect(fake.get(me)!.labels[ROLE_LABEL]).toBe("shepherd");
+    const loner = await probe();
+    const token = readFileSync(path.join(fake.home, ".herdr", "swarm", `${me}.token`), "utf8");
+    const c = new TestClient();
+    clients.push(c);
+    await c.connect(Number(fake.get(me)!.labels["herdr.swarm.port"]));
+    await c.call("hello", { token, client: "test" });
+    await c.call("shepherd.adopt", { terminal: loner });
+    expect(fake.get(loner)!.labels[SHEPHERD_LABEL]).toBe(me);
+
+    await c.call("close");
+    await until(() => fake.get(me)!.labels[ROLE_LABEL] === undefined, "the role label to go");
+    await until(() => fake.get(loner)!.labels[SHEPHERD_LABEL] === undefined, "the release");
+    expect(fake.get(me)!.state).toBe("live");
+    expect(fake.get(loner)!.state).toBe("live");
+    await fake.cli(["kill", me]);
   });
 
   const exits: [string, Record<string, string>, (s: Shepherd) => Promise<unknown>][] = [

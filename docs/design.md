@@ -578,6 +578,8 @@ parent waiting on a nested shepherd would see it finish many times. So:
   with the message `waiting on N agents` (`waiting on 1 agent`) while any
   member's status is `working` or events are buffered. N is the number of
   working members.
+- A failed turn reports `error` at once when events are waiting to be
+  delivered; the event turn that follows reports `working` again.
 - It reports `done` (or `error`, when the last turn failed) only when the
   subtree is quiet: no member working, nothing buffered, and no event on
   its way (the watcher is fetching its details, or holding back a new
@@ -614,22 +616,28 @@ the shepherd's running turn and drop its queued turns, clear the event
 buffer, interrupt every member (a bridge's turn is cancelled, a TUI member
 gets `hc interrupt`; failures are collected, not thrown), report `idle`
 with the message `stopped`. Every terminal stays alive. Resume restarts
-delivery; a prompt to the shepherd still runs while it is stopped.
+delivery; a prompt to the shepherd still runs while it is stopped. A
+bridge member's interrupt is its `cancel`, which drops that member's
+queued prompts as well.
 
 The cleared events stay in `State.shepherd.events`, marked `dropped`. A
 member that was interrupted reports again (a cancelled bridge turn ends
 `done`), and that is a new event: it is held, since Stop paused delivery,
 and resume delivers it. The `stopped` report is made once, when the
-cancelled turn has ended and the members have been interrupted; a prompt
-that started a turn in the meantime takes its place.
+cancelled turn has ended and the members have been interrupted (stops
+that overlap make one report, the last of them); a prompt that started a
+turn in the meantime takes its place. Because delivery stays paused, a
+prompt that runs after Stop ends with `waiting on N agents` while such
+events are held, and `wait` on the shepherd settles only after a resume.
 
 Kill is the hard killswitch: end the shepherd (`kill`, `close`,
 `hc kill`). hc's die-with-parent cascade ends the children and their
 descendants. Adopted members are not children, so the cascade does not
 reach them: on every exit path the bridge can run (the `kill` and `close`
-requests, SIGTERM, SIGINT, agent exit, protocol error) it interrupts them
-and removes their `herdr.swarm.shepherd` label, within the existing close
-budget: the cleanup starts when the exit does, runs beside the agent's
+requests, SIGTERM, SIGINT, SIGHUP, agent exit, protocol error, a failed
+start) it interrupts them and removes their `herdr.swarm.shepherd` label,
+and its own `herdr.swarm.role` (a shell that ran the bridge may live on,
+and is no shepherd), within the existing close budget: the cleanup starts when the exit does, runs beside the agent's
 shutdown, and the bridge waits for it no longer than the 3 s an exit may
 take. SIGKILL cannot clean up; it leaves stale labels, which readers
 ignore.
