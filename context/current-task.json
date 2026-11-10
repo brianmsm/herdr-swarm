@@ -2,19 +2,19 @@
   "active_plan": "shepherd-plan",
   "plan_file": "context/shepherd-plan.json",
   "last_updated": "2026-11-10",
-  "current_task_id": "fake-hc-events",
+  "current_task_id": "shepherd-watch",
   "status": "pending",
   "branch": "feat/shepherd-01XGKqQz",
   "previous_task": {
-    "id": "design-docs",
-    "commit": "d10390d",
-    "summary": "docs/design.md gained 'Phase 4: shepherd' (facts, membership, event source, events, batching, status rule, human channels, Stop and Kill, adoption, tools and templates, TUI members, nested shepherds, console, not built) and the unconfirmed defaults under Decisions. docs/bridge-protocol.md gained the labels herdr.swarm.role and herdr.swarm.shepherd, Bridge.shepherd, `source` on turn.start and user entries, State.shepherd with the Member and Event shapes, the shepherd.* requests and notifications, the exact event prompt format and the shepherd OSC 7501 rows. Protocol stays 1. No code changed."
+    "id": "fake-hc-events",
+    "commit": "74a1903",
+    "summary": "test/fake-hc.ts serves `hc events [--json] [--terminal t] [--children-of t] [--label k=v]...` through the shim as a stream: a snapshot line `{channel:null, seq, terminals}` (full terminal records, finished ones included), then `created`, `status`, `turn`, `labels`, `finished`, `removed` events fed by run, status reports, label, kill, exit and rm. `hc label t key=` now removes a label. A finished terminal has `status: null` and reason `exited` or `killed` (was `exit N` / `signal X`); kill or a parent's exit finishes non-outliving descendants as `killed`. `fake.eventStreams()` lists open streams, `fake.endEventStreams()` cuts them (the `hc events` processes exit 1 with a `disconnected` error). test/fake-hc.test.ts (12 tests) covers it. docs/design.md facts and test/AGENTS.md updated."
   },
-  "notes": "The two docs are now the contract for the shapes: Member, Event (id, at, batch, dropped, permissions, enrichError), the <swarm-events> text format and its escaping rules, `waiting on N agents` / `waiting on 1 agent`, -32602 for shepherd.* on a plain bridge and for a refused adopt. Later tasks build to them and fix the doc in the same commit if the build forces a change. Open point for shepherd-watch / bridge-shepherd-mode: src/AGENTS.md says `bridge.ts never imports swarm.ts`, while the plan has the bridge start a Watcher (src/shepherd.ts) that uses swarm.ts; the task that wires it must settle this and update the src index. Items outside the plan (push, PR, install, live run, remote check) are in context/shepherd-HANDOFF.md, which is local only and never committed.",
+  "notes": "What the fake does that the watcher must cope with: (1) filters combine with AND (one process with --children-of and --label matches only terminals passing both; the real meaning of both flags together was NOT checked live, the help text reads as AND), so the Watcher needs two processes. (2) Every status report is a `status` event, repeated identical ones too; emit `done` on a transition, not per event. (3) At exit a terminal that had a status sends `status` with `status: null` and then `finished`; a `turn` event follows a status only when the state left `working`. (4) A terminal gaining the stream's label arrives as a `labels` event (no `created`), and its last event on losing it is the `labels` event without the label. (5) `removed` has `data: null` (a guess: real shape not captured). (6) `hc events --children-of <missing>` exits 1 with a `not_found` error, verified live on hc 0.1.19. (7) From the local core, a machine's terminals appear as `machine/tX` in snapshot and events (as hc's schema says; not verified live). (8) Real hc addresses are not only digits (`t2t`, `t2z` seen live): do not parse addresses as `t<number>`. Still open for shepherd-watch / bridge-shepherd-mode: src/AGENTS.md says `bridge.ts never imports swarm.ts`, while the plan has the bridge start a Watcher (src/shepherd.ts) that uses swarm.ts; the task that wires it must settle this and update the src index. Items outside the plan (push, PR, install, live run, remote check) are in context/shepherd-HANDOFF.md, which is local only and never committed.",
   "verification_commands": [
     "git branch --show-current   # expected: feat/shepherd-01XGKqQz",
     "git status --short          # expected: empty",
-    "git log --oneline -2        # expected: a chore(context) checkpoint commit on top of d10390d docs: specify the shepherd phase and its bridge protocol",
-    "script/test                 # expected: 15 files, 119 tests pass before the fake-hc-events work"
+    "git log --oneline -2        # expected: a chore(context) checkpoint commit on top of 74a1903 test: teach the fake hc events, label removal and the kill cascade",
+    "script/test                 # expected: 16 files, 131 tests pass before the shepherd-watch work"
   ]
 }

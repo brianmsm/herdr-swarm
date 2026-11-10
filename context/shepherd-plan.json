@@ -25,7 +25,7 @@
     {
       "id": "fake-hc-events",
       "name": "Teach the fake hc `events`",
-      "status": "pending",
+      "status": "complete",
       "priority": 2,
       "blocked_by": "design-docs",
       "output_file": "test/fake-hc.ts",
