@@ -113,7 +113,7 @@
     {
       "id": "mcp-and-templates",
       "name": "Shepherd tools for the agent, role templates, install",
-      "status": "pending",
+      "status": "complete",
       "priority": 6,
       "blocked_by": "shepherd-controls",
       "output_file": "src/mcp.ts",
