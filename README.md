@@ -125,16 +125,26 @@ support `agy` inside a third-party coding agent under consumer plans.
 - `mods/acp`: the agent pane. Header with status, mode picker, Cancel and
   Close; the transcript (markdown, collapsed thoughts, plan, tool cards
   with diffs, permission cards in `parent` mode); slash commands; the
-  prompt input. Props: `{ terminal: "t9" }` attaches to a running bridge;
-  `{ spawn: { agent, task?, permissions?, cwd? } }` starts one in the
-  pane's own tab.
-- `mods/acp-new`: the spawn dialog (agent, task, permissions, folder).
-  Open it with `herdr-app do mod.open --name acp-new`, or bind a key.
+  prompt input. For a shepherd the header also has a `shepherd` badge and
+  Console, which opens the shepherd mod for that terminal as a pane to
+  the right; a turn started by the members' events is one collapsed line,
+  "N swarm events" with each event's type and terminal, and a click
+  shows the prompt the agent got. Props: `{ terminal: "t9" }` attaches to
+  a running bridge;
+  `{ spawn: { agent, task?, permissions?, cwd?, shepherd? } }` starts one
+  in the pane's own tab, with `--shepherd` when `shepherd` is true.
+- `mods/acp-new`: the spawn dialog (agent, task, permissions, folder, and
+  a Shepherd switch that starts the agent with `--shepherd`). Open it
+  with `herdr-app do mod.open --name acp-new`, or bind a key.
 - `mods/swarm`: the swarm board, a side panel built on Herdr's live
   `terminals()`: the swarm as a tree (bridges, their sub-agents, template
   runs), counts by status, and per row Open (an `acp` tab attached to the
   bridge), Prompt, Cancel and Kill; a "show finished" toggle lists ended
-  terminals. Herdr 0.1.14 ignores a mod's `place` for its shipped layouts,
+  terminals. A shepherd's row carries a `shepherd` badge and Open
+  shepherd (the shepherd mod attached to it, in a new tab); the terminals
+  it adopted are listed under it, marked `adopted`, beside its children.
+  A `herdr.swarm.shepherd` label that names no live shepherd is ignored.
+  Herdr 0.1.14 ignores a mod's `place` for its shipped layouts,
   so `script/install` runs `script/dock-swarm` once: it clones the `main`
   layout to `main-swarm` with a 320 px Swarm panel on the right and shows
   it. `ctrl-shift-l` cycles layouts; delete
@@ -154,8 +164,12 @@ support `agy` inside a third-party coding agent under consumer plans.
   members yet: type to filter, click or Enter to adopt. Props:
   `{ terminal: "t9" }` attaches to that shepherd; without props it shows
   the only live shepherd, a picker when there are several, or a Start
-  shepherd button that opens the spawn dialog. Open it with
-  `herdr-app do pane.split --direction right --mod shepherd`.
+  shepherd button that opens the spawn dialog with its Shepherd switch
+  on. Open it with
+  `herdr-app do pane.split --direction right --mod shepherd`, or for one
+  shepherd in a tab of its own with
+  `herdr-app do tab.new --mod shepherd --props '{"terminal":"t9"}'`; the
+  `acp` pane's Console button and the board's Open shepherd do the same.
 - Suggested keys for `keys.json` (not installed for you):
   `"mod:acp": { "cmd-.": "acp.cancel", "cmd-shift-w": "acp.close", "cmd-l": "acp.focus" }`,
   `"mod:swarm": { "ctrl-n": "swarm.new" }` (opens the spawn dialog) and
@@ -165,8 +179,9 @@ support `agy` inside a third-party coding agent under consumer plans.
 - `tools/mock-bridge.mjs` speaks the bridge protocol without an agent, for
   mod development; the dialog offers it as agent `mock`, run from the repo
   `script/install` recorded in `~/.herdr/swarm/repo`. With `--shepherd` it
-  is a shepherd with three scripted members and a trickle of their events;
-  start that one by hand in a Herdr tab:
+  is a shepherd with three scripted members and a trickle of their events:
+  pick `mock` with the Shepherd switch on, or start it by hand in a Herdr
+  tab:
   `hc run --bg --label herdr.space=<id> --label herdr.tab=<id> -- node tools/mock-bridge.mjs --shepherd`.
   Its members are not terminals, so nothing is started or interrupted.
 

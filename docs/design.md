@@ -166,7 +166,8 @@ prompt.
 A sidebar mod built on Herdr's live `terminals()`: the swarm as rows,
 indented by `parent`, with status, agent, name and the last status
 message. Row actions: open (an `acp` tab attached to the terminal),
-prompt, cancel, kill. The header opens the spawn dialog.
+prompt, cancel, kill. The header opens the spawn dialog. Phase 4 adds
+the shepherd's mark and its adopted members (see "The other mods").
 
 ### Not in phase 2
 
@@ -403,8 +404,8 @@ buffer and event turns, `State.shepherd`, the status rule), and the
 controls: pause and resume, Stop, the cleanup on Kill, adopt and release,
 over the socket and as the commands `stop`, `adopt` and `release`, and the
 agent's side: the shepherd mode of the MCP server and the two templates,
-and the console (`mods/shepherd`). Not yet: what the `acp` pane, the spawn
-dialog and the swarm board show of a shepherd.
+the console (`mods/shepherd`), and what the `acp` pane, the spawn dialog
+and the swarm board show of a shepherd.
 
 ### Facts this phase rests on
 
@@ -704,14 +705,12 @@ The person's view of one shepherd, over one connection to its bridge:
 status with Pause or Resume, Stop and Kill; the goal and the latest
 message from the person; "Needs you" (blocked members and unanswered
 permissions); the members; the event feed; a prompt box; Adopt. It
-renders from `State.shepherd` and the `shepherd.*` notifications. The
-`acp` pane draws an event turn as a collapsed card, and the swarm board
-marks shepherds and shows adopted members under them.
+renders from `State.shepherd` and the `shepherd.*` notifications.
 
 With props `{ terminal }` it attaches to that shepherd. Without, it
 attaches to the only live shepherd (a terminal labelled
 `herdr.swarm.role=shepherd`), shows a picker when there are several, and
-offers the spawn dialog when there is none.
+offers the spawn dialog, with its Shepherd switch on, when there is none.
 
 What it does beyond that one connection:
 
@@ -735,6 +734,29 @@ What it does beyond that one connection:
 
 `tools/mock-bridge.mjs --shepherd` serves a shepherd with scripted members
 and a trickle of events, for working on the console without agents.
+
+### The other mods
+
+- The `acp` pane shows a `shepherd` badge when `hello` says
+  `shepherd: true`, with a Console button that opens the shepherd mod for
+  that terminal to its right (`pane.split` with `mod: "shepherd"`). A
+  turn whose `source` is `event` is not drawn as something the person
+  said: it is one collapsed line, "N swarm events" with each event's type
+  and terminal, that opens to the prompt as the agent got it. The source
+  comes from `turn.start`, or from the user entry of the transcript for a
+  client that connects later.
+- The spawn dialog has a Shepherd switch. On, the `spawn` props carry
+  `shepherd: true` and the pane starts the bridge with `--shepherd` (the
+  mock bridge too). The permissions choice is unchanged: it is the
+  shepherd's own mode; what its children get is the `spawn` tool's
+  default.
+- The swarm board marks a shepherd's row and gives it Open shepherd (the
+  shepherd mod in a tab: the board is usually a docked block, with no
+  focused pane to split). An adopted terminal is listed under its
+  shepherd, marked `adopted`, instead of under its hc parent, and belongs
+  to the board through it even when it is a plain TUI agent nobody
+  templated. A stale label changes nothing, and neither does one that
+  would put a terminal under its own descendant.
 
 ### Not in phase 4
 

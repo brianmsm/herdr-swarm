@@ -3,16 +3,17 @@
 //
 // Props, one of:
 //   { terminal: "t9" }                      attach to the bridge in that terminal
-//   { spawn: { agent, task?, permissions?: "bypass" | "parent", cwd? } }
-//                                           start a bridge in this tab, then attach
+//   { spawn: { agent, task?, permissions?: "bypass" | "parent", cwd?, shepherd? } }
+//                                           start a bridge in this tab, then attach;
+//                                           `shepherd: true` starts it with --shepherd
 //
 // The bridge's terminal is adopted by Herdr (labels herdr.space/herdr.tab) and
 // gets its own pane beside this one; its pane closes when the bridge exits.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView, EditorState, Editor, Popover, Scrollbar } from "gpui-base";
-import { terminals, focused, panes, theme, props, hc, home, readTextFile, shared, setShared, nextCommand, settings } from "herdr";
-import { Connection, Model, textOf, diffLines } from "./bridge.js";
+import { terminals, focused, panes, theme, props, hc, home, readTextFile, shared, setShared, nextCommand, settings, run } from "herdr";
+import { Connection, Model, textOf, diffLines, eventSummary } from "./bridge.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("gpui-kit").AsyncContext} AsyncContext */
@@ -36,7 +37,7 @@ import { Connection, Model, textOf, diffLines } from "./bridge.js";
 /** A row of `terminals()` (`hc ls --json`'s record, src/hc.ts `HcTerminal`): what the pane reads. */
 /** @typedef {{ address: string, state?: string, labels?: Record<string, string> }} Terminal */
 /** `props().spawn`: the bridge to start. */
-/** @typedef {{ agent: string, task?: string, permissions?: "bypass" | "parent", cwd?: string }} SpawnSpec */
+/** @typedef {{ agent: string, task?: string, permissions?: "bypass" | "parent", cwd?: string, shepherd?: boolean }} SpawnSpec */
 /** @typedef {{ terminal?: string, spawn?: SpawnSpec }} Props */
 /** This copy's record in localStorage (`mine()`). */
 /** @typedef {{ space?: string, tab?: string, address?: string | null, closed?: boolean }} Mine */
@@ -62,6 +63,8 @@ const GLYPH = { read: "≡", edit: "✎", delete: "✕", move: "→", search: "�
 const PLAN_MARK = { completed: "✓", in_progress: "◐", pending: "○" };
 /** @type {Record<string, string>} */
 const WORD = { working: "working", blocked: "needs you", done: "done", idle: "idle", error: "error" };
+// An event card opened shows this many lines of the prompt at most.
+const EVENT_LINES = 200;
 // "~" and "~/x" as the user's home.
 /** @param {string | null | undefined} path */
 const expand = (path) => String(path ?? "").replace(/^~(?=\/|$)/, home());
@@ -88,7 +91,7 @@ export default class Acp extends View {
     /** @type {string | null} */
     this.spawnKey = null;
     /** @type {Set<string>} */
-    this.open = new Set(); // thought items shown in full
+    this.open = new Set(); // thought items and event cards shown in full
     /** @type {Map<string, { text: string, lines: number, state: EditorState }>} */
     this.editors = new Map(); // toolCallId -> { text, lines, state }
     /** @type {boolean} */
@@ -255,10 +258,12 @@ export default class Acp extends View {
     const task = typeof spec.task === "string" && spec.task.trim() ? [`--task=${spec.task}`] : [];
     const repo = spec.agent === "mock" ? (await readTextFile(REPO(home())))?.trim() : null;
     if (spec.agent === "mock" && !repo) throw new Error(`The mock needs the herdr-swarm repo, and ${REPO("~")} does not name it: run script/install in the repo.`);
+    // The mock takes the flag too, so the event card and the console can be tried without an agent.
+    const shepherd = spec.shepherd === true ? ["--shepherd"] : [];
     const cmd =
       spec.agent === "mock"
-        ? ["zsh", "-lic", 'exec node "$@"', "zsh", `${repo}/${MOCK}`, `--permissions=${mode}`, ...task]
-        : ["herdr-swarm", "run", spec.agent, `--permissions=${mode}`, ...task];
+        ? ["zsh", "-lic", 'exec node "$@"', "zsh", `${repo}/${MOCK}`, `--permissions=${mode}`, ...shepherd, ...task]
+        : ["herdr-swarm", "run", spec.agent, `--permissions=${mode}`, ...shepherd, ...task];
     const r = await hc(["run", "--bg", "--json", "--label", `herdr.space=${space}`, "--label", `herdr.tab=${tab}`, `--cwd=${cwd}`, "--", ...cmd]);
     if (r.code !== 0) throw new Error((r.stderr || r.stdout || "hc run failed").trim());
     const address = /** @type {{ address?: string }} */ (JSON.parse(r.stdout)).address;
@@ -465,12 +470,25 @@ export default class Acp extends View {
     this.conn?.close();
     this.conn = null;
     this.model = new Model();
+    this.bridge = null;
     this.refreshEditors();
     this.address = null;
     this.error = null;
     this.phase = "starting";
     cx.spawn(async (cx) => this.start(cx));
     cx.notify();
+  }
+
+  /**
+   * The shepherd mod for this bridge, as a pane to the right of this one.
+   * `pane.split` without a pane splits the focused one, which fails while a
+   * layout terminal block has the focus, so this pane is named when it can be
+   * told apart: the only acp pane of the tab, else the focused one.
+   */
+  openConsole() {
+    const here = panes().filter((p) => p.mod === "acp" && p.tab === focused()?.tab);
+    const pane = (here.length === 1 ? here[0] : here.find((p) => p.focused))?.pane;
+    run("pane.split", { direction: "right", ...(pane ? { pane } : {}), mod: "shepherd", props: { terminal: this.address } });
   }
 
   /**
@@ -559,6 +577,7 @@ export default class Acp extends View {
    */
   header(t, s, st, ended) {
     const name = this.agent ?? this.term()?.labels?.["herdr.swarm.agent"] ?? props()?.spawn?.agent ?? "agent";
+    const shepherd = this.bridge?.shepherd === true;
     const color = st === "error" ? t.ansi1 : st === "ended" ? t.dim : (t[st] ?? t.dim);
     const dot = st === "working" ? svg("mods/acp/spinner.svg").size(12).flex_none().text_color(t.working).spin(900) : div().size(8).rounded(4).flex_none().bg(color);
     const word = ended ? "ended" : this.phase === "connected" ? (WORD[st] ?? st) : `${this.phase}…`;
@@ -576,7 +595,9 @@ export default class Acp extends View {
       .child(div().flex_none().text_size(11.5).text_color(color).child(word))
       .when(s.queued > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`queued: ${s.queued}`)))
       .when(Boolean(this.address), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(this.address)))
+      .when(shepherd, (el) => el.child(div().id("acp-shepherd").flex_none().px(5).h(16).rounded(4).bg(`${t.accent}26`).text_size(10).font_semibold().text_color(t.accent).flex().items_center().tooltip("This agent is a shepherd: its members' events wake it.").child("shepherd")))
       .child(div().flex_1())
+      .when(shepherd && !ended && Boolean(this.address), (el) => el.child(this.button("acp-console", "Console", t, () => this.openConsole())))
       .when(!ended && s.modes?.available?.length > 0, (el) => el.child(this.modePicker(t, s)))
       .when(!ended && s.running, (el) => el.child(this.button("acp-cancel", "Cancel", t, (cx) => this.send("cancel", {}, cx))))
       .when(!ended, (el) => el.child(this.button("acp-close", "Close", t, (cx) => this.closeBridge(cx))))
@@ -783,11 +804,72 @@ export default class Acp extends View {
   }
 
   /**
+   * A shepherd's event turn: one line saying how many events and whose, and
+   * the prompt as the agent got it when clicked open.
+   * @param {Theme} t
+   * @param {import("./bridge.js").TextItem} item
+   */
+  eventCard(t, item) {
+    const open = this.open.has(item.key);
+    const { count, events } = eventSummary(item.text);
+    const lines = open ? item.text.split("\n") : [];
+    return v_flex()
+      .id(`${item.key}-ev`)
+      .rounded(8)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.surface)
+      .overflow_hidden()
+      .child(
+        h_flex()
+          .id(`${item.key}-ev-head`)
+          .h(26)
+          .px(10)
+          .gap(7)
+          .items_center()
+          .text_size(11.5)
+          .text_color(t.muted)
+          .cursor_pointer()
+          .hover((h) => h.text_color(t.foreground))
+          .on_click((_e, cx) => {
+            open ? this.open.delete(item.key) : this.open.add(item.key);
+            cx.notify();
+          })
+          .child(div().w(10).flex_none().text_color(t.dim).child(open ? "▾" : "▸"))
+          .child(div().flex_none().font_medium().child(`${count} swarm event${count === 1 ? "" : "s"}`))
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .text_size(11)
+              .text_color(t.dim)
+              .child(events.map((e) => `${e.type} ${e.terminal}`).join(" · ")),
+          ),
+      )
+      .when(open, (el) =>
+        el.child(
+          v_flex()
+            .border_t(1)
+            .border_color(t.border)
+            .px(10)
+            .py(6)
+            .font_family(/** @type {string} */ (settings().font_family) ?? "JetBrains Mono")
+            .text_size(11.5)
+            .text_color(t.muted)
+            .children(lines.slice(0, EVENT_LINES).map((l) => div().child(l || " ")))
+            .when(lines.length > EVENT_LINES, (el) => el.child(div().text_color(t.dim).child(`… ${lines.length - EVENT_LINES} more lines`))),
+        ),
+      );
+  }
+
+  /**
    * @param {Theme} t
    * @param {Item} item
    * @param {State} s
    */
   item(t, item, s) {
+    if (item.kind === "user" && item.source === "event") return this.eventCard(t, item);
     if (item.kind === "user") {
       return h_flex()
         .justify_end()

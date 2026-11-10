@@ -47,6 +47,13 @@ interface Model {
   apply(method: string, params: unknown): boolean;
 }
 
+/** The acp mod's model (mods/acp/bridge.js): the turns it draws. */
+interface AcpModel {
+  turns: { turn: number; items: { kind: string; text?: string; source?: string }[] }[];
+  reset(state: unknown): void;
+  apply(method: string, params: unknown): boolean;
+}
+
 let sb: Sandbox;
 let child: ChildProcess | undefined;
 
@@ -263,5 +270,63 @@ describe("tools/mock-bridge.mjs", () => {
     expect(model.goal).toBe("Ship the greeting");
     expect(model.latest).toBe("and say it loudly");
     c.end();
+  });
+
+  it("marks an event turn for the acp pane, live and from a snapshot", async () => {
+    const mod = (await import(pathToFileURL(path.join(ROOT, "mods", "acp", "bridge.js")).href)) as {
+      Model: new () => AcpModel;
+      eventSummary(text: string): { count: number; events: { type: string; terminal: string }[] };
+    };
+    const { c, hello } = await startMock(["--shepherd", "--pace", "0.02", "--task", "Ship it"]);
+    const live = new mod.Model();
+    live.reset(hello.state);
+    const start = (
+      await c.notification("turn.start", (p: { source: string }) => p.source === "event")
+    ).params as { text: string };
+    // The mock starts its task 300 ms in, after the first events.
+    await c.notification("turn.start", (p: { source: string }) => p.source === "task");
+    const res = await c.request("state");
+    for (const m of c.received.slice(0, c.received.indexOf(res)))
+      if (m.method) live.apply(m.method, m.params);
+    const late = new mod.Model();
+    late.reset(res.result);
+    for (const model of [live, late]) {
+      const users = model.turns.flatMap((t) => t.items.filter((i) => i.kind === "user"));
+      expect(users.find((i) => i.text === "Ship it")?.source).toBe("task");
+      const card = users.find((i) => i.text === start.text);
+      expect(card?.source).toBe("event");
+      // One user item per turn: the event prompt is not drawn twice.
+      const turn = model.turns.find((t) => t.items.includes(card!))!;
+      expect(turn.items.filter((i) => i.kind === "user")).toHaveLength(1);
+    }
+    const summary = mod.eventSummary(start.text);
+    expect(summary.count).toBeGreaterThan(0);
+    expect(summary.events).toHaveLength(summary.count);
+    expect(summary.events.every((e) => e.type && e.terminal.startsWith("mock-"))).toBe(true);
+    c.end();
+  });
+
+  it("reads an event prompt's count and events for the card", async () => {
+    const mod = (await import(pathToFileURL(path.join(ROOT, "mods", "acp", "bridge.js")).href)) as {
+      eventSummary(text: unknown): { count: number; events: { type: string; terminal: string }[] };
+    };
+    const text = [
+      '<swarm-events count="2">',
+      '<event type="done" terminal="t12" name="tests" agent="claude-acp" kind="bridge" via="child" turn="2">',
+      "All 119 tests pass.",
+      "</event>",
+      '<event type="exit" terminal="t14" agent="claude" kind="tui" via="adopted" reason="killed" code="1"/>',
+      "</swarm-events>",
+    ].join("\n");
+    expect(mod.eventSummary(text)).toEqual({
+      count: 2,
+      events: [
+        { type: "done", terminal: "t12" },
+        { type: "exit", terminal: "t14" },
+      ],
+    });
+    // Not an event prompt: nothing to count.
+    expect(mod.eventSummary("hello")).toEqual({ count: 0, events: [] });
+    expect(mod.eventSummary(undefined)).toEqual({ count: 0, events: [] });
   });
 });

@@ -226,8 +226,12 @@ export function textOf(c) {
 // The transcript is bounded like the bridge's: the oldest turns go past this.
 const CAP = 2 * 1024 * 1024;
 
-/** A run of text in a turn; `fromStart` when `turn.start` gave it (the prompt). */
-/** @typedef {{ kind: "user" | "agent" | "thought", text: string, fromStart?: boolean, key?: string }} TextItem */
+/**
+ * A run of text in a turn; `fromStart` when `turn.start` gave it (the prompt).
+ * `source`: on a user item, where the prompt came from; `event` is a shepherd's
+ * batch of events, which the pane draws as a card, not as something the person said.
+ */
+/** @typedef {{ kind: "user" | "agent" | "thought", text: string, fromStart?: boolean, source?: TurnSource, key?: string }} TextItem */
 /** A tool card in its place among the text; the call itself is `State.toolCalls[id]`. */
 /** @typedef {{ kind: "tool", id: string, key?: string, text?: undefined }} ToolItem */
 /** @typedef {TextItem | ToolItem} Item */
@@ -266,7 +270,7 @@ export class Model {
         continue;
       }
       const kind = e.role === "user" || e.role === "thought" ? e.role : "agent";
-      this.push(e.turn ?? 0, { kind, text: e.text ?? "", fromStart: kind === "user" });
+      this.push(e.turn ?? 0, kind === "user" ? { kind, text: e.text ?? "", fromStart: true, source: e.source } : { kind, text: e.text ?? "" });
     }
     const last = this.turns.at(-1)?.turn ?? this.state.turn ?? 0;
     for (const tc of Object.values(this.state.toolCalls ?? {})) if (tc?.toolCallId) this.placeTool(tc.turn ?? last, tc.toolCallId);
@@ -364,7 +368,7 @@ export class Model {
         s.running = true;
         s.lastStopReason = null;
         const t = this.turnOf(s.turn);
-        if (!t.items.some((i) => i.kind === "user")) this.push(s.turn, { kind: "user", text: n.text ?? "", fromStart: true });
+        if (!t.items.some((i) => i.kind === "user")) this.push(s.turn, { kind: "user", text: n.text ?? "", fromStart: true, source: n.source });
         return true;
       }
       case "turn.end":
@@ -451,6 +455,21 @@ export class Model {
         return false;
     }
   }
+}
+
+/**
+ * What a shepherd's event prompt (docs/bridge-protocol.md, "Event prompts")
+ * holds, for the one-line card: the count its `<swarm-events count="N">` line
+ * gives and each event's type and terminal. Only lines that open an `<event>`
+ * are read, so a reply quoting one is counted in `events` but not in `count`.
+ * @param {string | null | undefined} text
+ * @returns {{ count: number, events: { type: string, terminal: string }[] }}
+ */
+export function eventSummary(text) {
+  const raw = String(text ?? "");
+  const events = [...raw.matchAll(/^<event type="([^"]*)" terminal="([^"]*)"/gm)].map((m) => ({ type: m[1], terminal: m[2] }));
+  const n = Number(/^<swarm-events count="(\d+)">/.exec(raw)?.[1]);
+  return { count: Number.isFinite(n) ? n : events.length, events };
 }
 
 /**

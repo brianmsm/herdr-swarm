@@ -1,7 +1,8 @@
 // The swarm board: every agent of the swarm as a tree (bridges, their
 // sub-agents and templated terminals) with counts by status, and per row the
 // actions a bridge takes over its socket (docs/bridge-protocol.md) or, for
-// anything else, through hc.
+// anything else, through hc. A shepherd's row is marked and opens its
+// console; the terminals it adopted sit under it.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
@@ -41,8 +42,10 @@ import { call } from "./bridge.js";
 /** @typedef {{ terminals?: Terminal[], hidden_finished?: number }} HcLs */
 /** `hc interrupt --json`. */
 /** @typedef {{ outcome?: string, key?: string }} HcInterrupt */
-/** A line of the tree: the terminal, its depth and how many children it has. */
-/** @typedef {{ t: Terminal, depth: number, kids: number }} Row */
+/** A line of the tree: the terminal, its depth, how many rows it has under it, and whether its shepherd adopted it. */
+/** @typedef {{ t: Terminal, depth: number, kids: number, adopted: boolean }} Row */
+/** Where each terminal sits in the tree: the address above it (null: none), and the adopted ones. */
+/** @typedef {{ parent: Map<string, string | null>, adopted: Set<string> }} Tree */
 /** What a `catch` holds: an Error, or whatever was thrown. */
 /** @typedef {{ message?: string }} Thrown */
 
@@ -62,6 +65,9 @@ const RETRY_MS = 5000;
 
 /** @param {Terminal | null | undefined} t */
 const isBridge = (t) => t?.labels?.["herdr.swarm"] === "acp";
+// A shepherd bridge labels its own terminal; one that has ended is no shepherd.
+/** @param {Terminal | null | undefined} t */
+const isShepherd = (t) => t?.state === "live" && t.labels?.["herdr.swarm.role"] === "shepherd";
 // `program` is Herdr's word for a live terminal, `agent` hc's guess for a finished one.
 /** @param {Terminal} t */
 const agentOf = (t) => t.labels?.["herdr.swarm.agent"] || t.template || t.report?.app || t.program?.name || t.agent || "";
@@ -76,12 +82,45 @@ const nameOf = (t) => t.name || t.labels?.where || t.address;
 const statusOf = (t) => (t.status === "error" ? "blocked" : /** @type {string | null} */ (t.status || null));
 
 /**
- * The swarm: bridges, templated terminals and every terminal whose parent
- * chain reaches one of those.
+ * The tree: a terminal sits under its hc parent, except one a shepherd
+ * adopted, which sits under that shepherd. Adoption is the label
+ * `herdr.swarm.shepherd=<address>`; it counts only while it names a live
+ * shepherd (a stale label is no shepherd). A shepherd's own child is not
+ * adopted, and a label that would put a terminal under its own descendant is
+ * left out, so the tree stays a tree.
  * @param {Terminal[]} all
+ * @returns {Tree}
+ */
+function treeOf(all) {
+  const byAddress = new Map(all.map((t) => [t.address, t]));
+  /** @type {Map<string, string | null>} */
+  const parent = new Map(all.map((t) => [t.address, t.parent ?? null]));
+  /** @type {Set<string>} */
+  const adopted = new Set();
+  for (const t of all) {
+    const shepherd = t.labels?.["herdr.swarm.shepherd"];
+    if (!shepherd || shepherd === t.address || shepherd === t.parent || !isShepherd(byAddress.get(shepherd))) continue;
+    const trail = new Set();
+    let up = /** @type {string | null} */ (shepherd);
+    while (up && up !== t.address && !trail.has(up)) {
+      trail.add(up);
+      up = parent.get(up) ?? null;
+    }
+    if (up === t.address) continue;
+    parent.set(t.address, shepherd);
+    adopted.add(t.address);
+  }
+  return { parent, adopted };
+}
+
+/**
+ * The swarm: bridges, templated terminals and every terminal whose chain of
+ * parents in the tree (so an adopted one's shepherd) reaches one of those.
+ * @param {Terminal[]} all
+ * @param {Tree} tree
  * @returns {Terminal[]}
  */
-function members(all) {
+function members(all, tree) {
   const byAddress = new Map(all.map((t) => [t.address, t]));
   /** @type {Map<string, boolean>} */
   const memo = new Map();
@@ -93,7 +132,8 @@ function members(all) {
   const member = (t, trail) => {
     if (memo.has(t.address)) return memo.get(t.address);
     trail.add(t.address);
-    const parent = t.parent && !trail.has(t.parent) ? byAddress.get(t.parent) : null;
+    const above = tree.parent.get(t.address);
+    const parent = above && !trail.has(above) ? byAddress.get(above) : null;
     const yes = isBridge(t) || Boolean(t.template) || (parent ? member(parent, trail) : false);
     memo.set(t.address, yes);
     return yes;
@@ -237,6 +277,17 @@ export default class Swarm extends View {
   open(t) {
     const space = t.labels?.["herdr.space"] || focused()?.space;
     run("tab.new", { name: `${agentOf(t)} ${nameOf(t)}`.trim().slice(0, 40), space, mod: "acp", props: { terminal: t.address } });
+  }
+
+  /**
+   * The shepherd mod attached to this shepherd, as a tab in its space. A tab,
+   * not a split: the board is often a docked block, where there is no
+   * focused pane to split.
+   * @param {Terminal} t
+   */
+  openShepherd(t) {
+    const space = t.labels?.["herdr.space"] || focused()?.space;
+    run("tab.new", { name: `shepherd ${nameOf(t)}`.slice(0, 40), space, mod: "shepherd", props: { terminal: t.address } });
   }
 
   /**
@@ -412,7 +463,9 @@ export default class Swarm extends View {
     return h_flex()
       .gap(4)
       .items_center()
+      .flex_wrap()
       .when(isBridge(k), (el) => el.child(this.button(`swarm-open-${k.address}`, "Open", t, () => this.open(k))))
+      .when(isShepherd(k), (el) => el.child(this.button(`swarm-shepherd-${k.address}`, "Open shepherd", t, () => this.openShepherd(k))))
       .child(this.button(`swarm-prompt-${k.address}`, "Prompt", t, (_e, cx) => this.togglePrompt(k, cx)))
       .child(this.button(`swarm-cancel-${k.address}`, "Cancel", t, (_e, cx) => this.cancel(k, cx)))
       .child(this.button(`swarm-kill-${k.address}`, armed ? "Sure?" : "Kill", t, (_e, cx) => this.kill(k, cx), "danger"));
@@ -494,6 +547,8 @@ export default class Swarm extends View {
           .child(dot)
           .child(div().flex_none().max_w(90).truncate().text_size(11).text_color(live ? t.muted : t.dim).child(agentOf(k)))
           .child(div().flex_1().min_w(0).truncate().text_color(live ? t.foreground : t.dim).child(nameOf(k)))
+          .when(isShepherd(k), (el) => el.child(div().flex_none().px(5).h(16).rounded(4).bg(`${t.accent}26`).text_size(10).font_semibold().text_color(t.accent).flex().items_center().child("shepherd")))
+          .when(r.adopted, (el) => el.child(div().flex_none().text_size(10).text_color(t.dim).child("adopted")))
           .when(Boolean(kind), (el) => el.child(div().flex_none().px(5).h(16).rounded(4).bg(`${t.blocked}26`).text_size(10).font_semibold().text_color(t.blocked).flex().items_center().child(`blocked: ${kind}`)))
           .when(Number(k.turn) > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`#${k.turn}`))),
       )
@@ -510,10 +565,12 @@ export default class Swarm extends View {
       const key = live.map((k) => k.address).join(" ");
       if (this.fetched !== key && !this.fetching && Date.now() - this.failedAt >= RETRY_MS) this.refreshFinished(cx, key);
     }
-    const shown = members(this.showFinished ? [...live, ...this.finished.values()] : live);
+    const every = this.showFinished ? [...live, ...this.finished.values()] : live;
+    const tree = treeOf(every);
+    const shown = members(every, tree);
     const counts = Object.fromEntries(COUNTED.map((s) => [s, 0]));
     for (const k of shown) if (k.state === "live" && counts[statusOf(k)] !== undefined) counts[statusOf(k)]++;
-    // Tree order: members whose parent isn't shown are roots; a folded row keeps its children out.
+    // Tree order: members with no shown row above them are roots; a folded row keeps its children out.
     const addresses = new Set(shown.map((k) => k.address));
     /** @type {Row[]} */
     const rows = [];
@@ -522,11 +579,11 @@ export default class Swarm extends View {
      * @param {number} depth
      */
     const walk = (k, depth) => {
-      const kids = shown.filter((c) => c.parent === k.address);
-      rows.push({ t: k, depth, kids: kids.length });
+      const kids = shown.filter((c) => tree.parent.get(c.address) === k.address);
+      rows.push({ t: k, depth, kids: kids.length, adopted: tree.adopted.has(k.address) });
       if (!this.folded.has(k.address)) for (const c of kids) walk(c, depth + 1);
     };
-    for (const k of shown) if (!k.parent || !addresses.has(k.parent)) walk(k, 0);
+    for (const k of shown) if (!addresses.has(tree.parent.get(k.address) ?? "")) walk(k, 0);
     const current = focused()?.terminal ?? null;
     return v_flex()
       .id("root")

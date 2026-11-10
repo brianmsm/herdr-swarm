@@ -39,7 +39,8 @@
 - `mock-bridge.test.ts`: `tools/mock-bridge.mjs` as a process in the
   sandbox home, with and without `--shepherd`, and the shepherd mod's
   `Model` (`mods/shepherd/bridge.js`, imported at run time) folded from
-  the mock's notifications against its `state`.
+  the mock's notifications against its `state`; the acp mod's `Model` and
+  `eventSummary` (`mods/acp/bridge.js`) on the mock's event turns.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`: unit suites.
 
 ## Conventions
