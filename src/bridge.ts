@@ -75,11 +75,13 @@ const MCP_ENV_KEYS = [
  * The `session/new` entry that starts `herdr-swarm mcp` from this same program.
  * `toolTimeoutSeconds` (the registry's `mcpToolTimeout`) tells the server how
  * long the agent lets a tool call run, so its `wait` answers before that.
+ * `shepherd` gives the server its shepherd mode (`HERDR_SWARM_SHEPHERD=1`).
  */
 export function swarmMcpServer(
   port: number,
   env: NodeJS.ProcessEnv = process.env,
   toolTimeoutSeconds?: number,
+  shepherd = false,
 ): McpServerStdio {
   const vars: { name: string; value: string }[] = [];
   for (const name of MCP_ENV_KEYS) {
@@ -90,6 +92,7 @@ export function swarmMcpServer(
   if (toolTimeoutSeconds !== undefined && toolTimeoutSeconds > 0) {
     vars.push({ name: "HERDR_SWARM_TOOL_TIMEOUT", value: String(toolTimeoutSeconds) });
   }
+  if (shepherd) vars.push({ name: "HERDR_SWARM_SHEPHERD", value: "1" });
   return {
     name: "herdr-swarm",
     command: process.execPath,
@@ -301,7 +304,7 @@ export class Bridge {
     const session = await conn.agent.request(methods.agent.session.new, {
       cwd: this.opts.cwd,
       mcpServers: this.swarmToolsEnabled()
-        ? [swarmMcpServer(this.port, process.env, this.entry.mcpToolTimeout)]
+        ? [swarmMcpServer(this.port, process.env, this.entry.mcpToolTimeout, this.shepherd)]
         : [],
     });
     if (session.modes) {

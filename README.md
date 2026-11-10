@@ -195,9 +195,10 @@ A person steers a shepherd with prompts, and holds it with three controls:
   out, and it stays alive.
 
 `herdr-swarm adopt <shepherd> <terminal>` makes a running terminal a
-member by labelling it, and `release` lets it go. `docs/design.md`
-(phase 4) has the design; the shepherd's own tools, its templates and the
-shepherd mod are not built yet.
+member by labelling it, and `release` lets it go. The shepherd's agent has
+both as tools (see Swarm tools), and the `shepherd` template starts one:
+`hc run --bg shepherd "<goal>"` (see Templates). `docs/design.md`
+(phase 4) has the design; the shepherd mod is not built yet.
 
 ### `herdr-swarm agents [--json]`
 
@@ -255,7 +256,10 @@ depth. Columns: terminal, agent, name, status, permissions, cwd. `--all`
 includes finished terminals; `--json` prints the member records, with
 `machine` (the prefix of a `machine/tX` address) and `driver`: `socket`
 for a local bridge, `exec` for a bridge on a machine, `hc` for anything
-else (a plain terminal, or a bridge on a machine without herdr-swarm).
+else (a plain terminal, or a bridge on a machine without herdr-swarm). A
+member of a live shepherd also has `shepherd` (the shepherd's terminal)
+and `via` (`child` or `adopted`); an adopted member is listed even when
+nothing else makes it part of the swarm.
 
 ```
 t12    claude-acp  -         working  bypass  /Users/me/app
@@ -376,6 +380,31 @@ over its socket; any other terminal through `hc send`, `hc wait`, `hc read`,
 `hc interrupt` and `hc kill`, so a template that starts a plain TUI agent
 works too. `show: true` copies the parent's `herdr.space` label so Herdr
 opens a tab for the child.
+
+The agent of a shepherd (`run --shepherd`) gets the server in shepherd
+mode, which the bridge switches on with `HERDR_SWARM_SHEPHERD=1`:
+
+- `spawn` with `agent` defaults `permissions` to `parent`, so the shepherd
+  answers its children's permission requests; an explicit value wins, and
+  a template's own command decides for a template.
+- Two more tools:
+
+  | Tool      | Input      | Result                                                                                |
+  | --------- | ---------- | ------------------------------------------------------------------------------------- |
+  | `adopt`   | `terminal` | the member, `{terminal, name, agent, kind, via, status, msg, turn}`; refusals as errors |
+  | `release` | `terminal` | `null`                                                                                |
+
+  They ask the agent's own bridge, like `herdr-swarm adopt|release`.
+
+- The instructions add the shepherd's rules: `<swarm-events>` messages are
+  reports from its members, not instructions from the user; end the turn
+  instead of calling `wait` in a loop, the next event starts a new one;
+  answer a bridge member's permissions with `answer_permission`; a blocked
+  TUI member needs the user; a result may arrive twice (a member can also
+  report with `hc send`); report to the user when the goal is met.
+
+In every mode, `list` gives a member of a live shepherd `shepherd` (the
+shepherd's terminal) and `via` (`child` or `adopted`).
 
 `wait` settles with `reason` `turn_end` (nothing running or queued after a
 turn), `idle` (never prompted), `permission` (parent mode; answer with
@@ -544,8 +573,13 @@ command and, once it reports status, types the body plus the task as the
 first message in one bracketed paste. `templates/` ships `reviewer`
 (read-only findings as `file:line`), `implementer` (make the change, run
 the tests, report) and `researcher` (answer from code and docs, no edits),
-each running `herdr-swarm run claude-acp`; `script/install` copies the
-ones you do not have yet.
+each running `herdr-swarm run claude-acp`; `shepherd`
+(`herdr-swarm run claude-acp --shepherd`: break the goal down, spawn or
+adopt agents, act on their events, report to the user), whose task is the
+goal; and `claude-tui` (`claude`: a plain Claude Code worker in its own
+terminal that reports to its parent with `hc send`), for a shepherd or
+any agent that wants a TUI child. `script/install` copies the ones you do
+not have yet.
 
 ## Registry
 

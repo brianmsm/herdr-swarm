@@ -80,12 +80,52 @@ export interface SwarmMember {
   driver: "socket" | "exec" | "hc";
   /** Nesting under the nearest listed ancestor; roots are 0. */
   depth: number;
+  /** The live shepherd this terminal is a member of; absent when it has none. */
+  shepherd?: string;
+  /** How it became that shepherd's member: started under it, or adopted by label. */
+  via?: "child" | "adopted";
+}
+
+/** The labels of src/shepherd.ts, which this file must not import code from. */
+const ROLE_LABEL = "herdr.swarm.role";
+const SHEPHERD_LABEL = "herdr.swarm.shepherd";
+
+/**
+ * Each live terminal's shepherd among `byAddress`: the parent when that is a
+ * live shepherd, else the terminal its `herdr.swarm.shepherd` label names. A
+ * label naming anything but a live shepherd is stale and counts for nothing.
+ * The label holds the address as the shepherd's own machine writes it.
+ */
+function shepherdsOf(
+  byAddress: Map<string, HcTerminal>,
+): Map<string, { shepherd: string; via: "child" | "adopted" }> {
+  const live = (address: string): boolean => {
+    const info = byAddress.get(address);
+    return (
+      info !== undefined && info.state !== "finished" && info.labels?.[ROLE_LABEL] === "shepherd"
+    );
+  };
+  const out = new Map<string, { shepherd: string; via: "child" | "adopted" }>();
+  for (const [address, info] of byAddress) {
+    if (info.state === "finished") continue;
+    if (info.parent && live(info.parent)) {
+      out.set(address, { shepherd: info.parent, via: "child" });
+      continue;
+    }
+    const label = info.labels?.[SHEPHERD_LABEL];
+    if (!label) continue;
+    const { machine } = splitAddress(address);
+    const named = machine && !isRemote(label) ? `${machine}/${label}` : label;
+    if (named !== address && live(named)) out.set(address, { shepherd: named, via: "adopted" });
+  }
+  return out;
 }
 
 /**
  * The swarm: terminals labelled `herdr.swarm`, terminals started from a
- * template, and every terminal whose parent chain reaches one of those or
- * the caller. Tree order, parents first.
+ * template, a shepherd's adopted members, and every terminal whose parent
+ * chain reaches one of those or the caller. Tree order, parents first. A
+ * member of a live shepherd carries `shepherd` and `via`.
  */
 export async function listSwarm(opts: { all?: boolean } = {}): Promise<SwarmMember[]> {
   const ls = await hcJson<{ terminals?: { address: string; state?: string }[] }>([
@@ -110,7 +150,8 @@ export async function listSwarm(opts: { all?: boolean } = {}): Promise<SwarmMemb
   });
 
   const me = whoami();
-  const members = new Set<string>();
+  const shepherds = shepherdsOf(byAddress);
+  const members = new Set<string>(shepherds.keys());
   for (const [address, info] of byAddress) {
     if (info.labels?.["herdr.swarm"] !== undefined || info.template) members.add(address);
   }
@@ -153,7 +194,7 @@ export async function listSwarm(opts: { all?: boolean } = {}): Promise<SwarmMemb
   );
   const out: SwarmMember[] = [];
   const visit = (address: string, depth: number): void => {
-    out.push(toMember(byAddress.get(address)!, depth, drivers));
+    out.push({ ...toMember(byAddress.get(address)!, depth, drivers), ...shepherds.get(address) });
     for (const child of children.get(address) ?? []) visit(child, depth + 1);
   };
   for (const root of roots) visit(root, 0);

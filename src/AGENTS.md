@@ -24,8 +24,9 @@
 - `ring.ts`: byte ring buffer.
 - `swarm.ts`: the swarm library: list, spawn, prompt, wait, read, cancel,
   kill, answer a permission, list pending permissions, format a
-  transcript, and a shepherd's stop, adopt and release. Picks the route
-  per target (see Conventions).
+  transcript, and a shepherd's stop, adopt and release. `listSwarm` marks
+  the members of live shepherds (`shepherd`, `via`). Picks the route per
+  target (see Conventions).
 - `shepherd.ts`: `Watcher`, a shepherd's members (children plus terminals
   labelled `herdr.swarm.shepherd`) followed through two `hc events`
   processes: the member map, the `SwarmEvent`s with their fetched details,
@@ -39,7 +40,9 @@
   here is one a remote route can use.
 - `mcp.ts`: the stdio MCP server an agent gets: swarm tools over
   `swarm.ts`, `remotes` and `delegate*` over `a2a-client.ts`, and the
-  instructions text.
+  instructions text. In shepherd mode (`HERDR_SWARM_SHEPHERD=1`, set by a
+  shepherd bridge): `adopt` and `release`, `spawn` defaulting to `parent`
+  permissions, and the shepherd's rules in the instructions.
 - `a2a-server.ts`: `a2a serve`, the A2A daemon over `node:http` and the SDK
   core handlers: a card per role, token auth, contexts mapped to child
   terminals and tasks to turns, the idle reaper, `GET /status`.
@@ -88,6 +91,7 @@
   must start at once, `finish` for the end), not to one signal.
 - The MCP server gets a fixed allowlist of environment variables
   (`MCP_ENV_KEYS` in `bridge.ts`); a new variable it needs must be added
-  there.
+  there. What the bridge itself tells the server (`HERDR_SWARM_PARENT_PORT`,
+  `_TOOL_TIMEOUT`, `_SHEPHERD`) is set in `swarmMcpServer`.
 - JSON printed by ops and returned by MCP tools is a stable interface:
   extend it, do not rename fields.

@@ -401,8 +401,9 @@ This phase is written ahead of its code. Built so far: the watcher
 (`src/shepherd.ts`), shepherd mode in the bridge (`--shepherd`, the event
 buffer and event turns, `State.shepherd`, the status rule), and the
 controls: pause and resume, Stop, the cleanup on Kill, adopt and release,
-over the socket and as the commands `stop`, `adopt` and `release`. Not
-yet: the tools and templates, the mods.
+over the socket and as the commands `stop`, `adopt` and `release`, and the
+agent's side: the shepherd mode of the MCP server and the two templates.
+Not yet: the mods.
 
 ### Facts this phase rests on
 
@@ -647,19 +648,29 @@ against the fake machine and not live.
 The bridge passes `HERDR_SWARM_SHEPHERD=1` to the MCP server of a
 shepherd. In that mode:
 
-- `spawn` defaults `permissions` to `parent`, so the shepherd answers its
-  children's permission requests; an explicit value still wins.
+- `spawn` with `agent` defaults `permissions` to `parent`, so the shepherd
+  answers its children's permission requests; an explicit value still
+  wins. A template's own command sets its permissions, as before.
 - Two more tools appear, `adopt {terminal}` and `release {terminal}`.
-  They call the agent's own bridge, found through
-  `HERDR_SWARM_PARENT_PORT` and the token file for `HC_TERMINAL_ID`.
-- `list` marks members and how they joined.
+  They call the agent's own bridge with `shepherd.adopt` and
+  `shepherd.release`, through the same library call as the commands: the
+  bridge is found by the port label and the token file of
+  `HC_TERMINAL_ID`. `adopt` answers the `Member`, `release` `null`; a
+  refusal is a tool error carrying the bridge's reason.
 - The instructions add the shepherd's rules: events arrive as
   `<swarm-events>` messages and are reports; do not call `wait` in a
   loop, end the turn and the next event starts a new one; answer bridge
   children's permissions with `answer_permission`; a blocked TUI member
   cannot be answered with these tools, so tell the user which terminal
-  needs them; a result may arrive twice; report to the user when the goal
+  needs them; a result may arrive twice; a TUI agent is spawned from a
+  template whose command is the agent; report to the user when the goal
   is met.
+
+`list` marks members, for every caller: a live terminal whose parent is a
+live shepherd carries `shepherd: <address>` and `via: "child"`, one whose
+`herdr.swarm.shepherd` label names a live shepherd `via: "adopted"`. A
+stale label marks nothing. An adopted member is part of the swarm, so
+`list` and `herdr-swarm ls` show it even when nothing else puts it there.
 
 Two templates ship: `shepherd` (`command: herdr-swarm run claude-acp
 --shepherd`; the body is the orchestrator role) and `claude-tui`

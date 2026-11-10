@@ -17,7 +17,8 @@ the swarm, and bridges it to A2A agents outside Herdr. One bundle:
 - `tools/mock-bridge.mjs`: speaks the bridge protocol without an agent, for
   mod development.
 - `templates/`: role templates for `hc run <name> "<task>"`; the body is the
-  role prompt.
+  role prompt. Every `*.md` here is installed as a template, so no index
+  file lives in it.
 - `script/`: `build`, `test`, `lint`, `install`, `dock-swarm`,
   `install-remote`.
 

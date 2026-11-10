@@ -335,6 +335,12 @@ describe("bridge", () => {
       { name: "HERDR_SWARM_TOOL_TIMEOUT", value: "60" },
     ]);
     expect(swarmMcpServer(1, { PATH: "/bin" }, 0).env).toHaveLength(2);
+    // A shepherd's server is told so.
+    expect(swarmMcpServer(1, { PATH: "/bin" }, undefined, true).env).toEqual([
+      { name: "PATH", value: "/bin" },
+      { name: "HERDR_SWARM_PARENT_PORT", value: "1" },
+      { name: "HERDR_SWARM_SHEPHERD", value: "1" },
+    ]);
   });
 
   it("tells the MCP server the agent's tool timeout from the registry entry", async () => {

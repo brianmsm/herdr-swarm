@@ -27,6 +27,9 @@
   and the event prompt's text.
 - `swarm.test.ts`: the swarm library and `ls` against the fake hc.
 - `mcp.test.ts`: the MCP server through an MCP client over stdio.
+  `mcp-shepherd.test.ts`: the same in shepherd mode, as the agent of a
+  real `--shepherd` bridge: the tool list, the instructions, the `spawn`
+  default, `adopt` and `release`, the member marks in `list`.
 - `ops.test.ts`: the CLI ops' JSON. `remote.test.ts`: driving a fake
   machine, a shepherd there included. `install-remote.test.ts`:
   `script/install-remote` against one.
