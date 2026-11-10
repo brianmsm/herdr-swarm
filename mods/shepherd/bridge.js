@@ -1,0 +1,319 @@
+// The socket to one `herdr-swarm run` bridge (docs/bridge-protocol.md): the
+// Connection from mods/acp/bridge.js, a one-shot `call` as in
+// mods/swarm/bridge.js, and the model the console draws from what a
+// shepherd's bridge says.
+
+import { connect } from "net";
+import { Buffer } from "buffer";
+
+// ---- the protocol's shapes (docs/bridge-protocol.md, src/state.ts) ------------
+
+/** The OSC 7501 report the bridge mirrors (`status` notifications, `State.status`). */
+/** @typedef {{ state: "idle" | "working" | "blocked" | "done" | "error", kind?: string, msg?: string }} Status */
+/** Where a turn's prompt came from; `event` is a shepherd's batch of events. */
+/** @typedef {"stdin" | "socket" | "task" | "event"} TurnSource */
+/** A transcript entry, as far as the console reads it. */
+/** @typedef {{ turn: number, role: string, text: string, source?: TurnSource }} Entry */
+/** A permission option: ACP's, or the summary a `blocked` event carries. */
+/** @typedef {{ optionId: string, name: string, kind: string }} PermissionOption */
+/** A `permission.request` notification, kept in `State.pendingPermissions` until answered. */
+/** @typedef {{ requestId: string, toolCall?: { title?: string | null, kind?: string | null }, options: PermissionOption[] }} PermissionRequest */
+/** A pending request as a `blocked` event lists it. */
+/** @typedef {{ requestId: string, title: string, options: PermissionOption[] }} EventPermission */
+/**
+ * A member of the shepherd: a direct child or an adopted terminal.
+ * @typedef {object} Member
+ * @property {string} terminal address: "t7" or "machine/t7"
+ * @property {string | null} name hc's name
+ * @property {string} agent
+ * @property {"bridge" | "tui"} kind
+ * @property {"child" | "adopted"} via
+ * @property {"idle" | "working" | "blocked" | "done" | "error" | null} status
+ * @property {string | null} msg
+ * @property {number} turn
+ */
+/**
+ * What happened to a member.
+ * @typedef {object} ShepherdEvent
+ * @property {number} id
+ * @property {number} at ms since the epoch
+ * @property {"joined" | "left" | "done" | "blocked" | "error" | "exit"} type
+ * @property {string} terminal
+ * @property {string | null} name
+ * @property {string} agent
+ * @property {"bridge" | "tui"} kind
+ * @property {"child" | "adopted"} via
+ * @property {number | null} batch the shepherd turn that delivered it; null while buffered
+ * @property {true} [dropped] cleared by shepherd.stop, never delivered
+ * @property {string} [msg]
+ * @property {number} [turn]
+ * @property {string} [reply]
+ * @property {true} [truncated]
+ * @property {string} [blocked] the OSC 7501 kind
+ * @property {EventPermission[]} [permissions]
+ * @property {string} [reason]
+ * @property {number | null} [exitCode]
+ * @property {string} [enrichError]
+ */
+/** `State.shepherd`. */
+/** @typedef {{ paused: boolean, members: Member[], pending: number, events: ShepherdEvent[] }} Shepherd */
+/**
+ * The bridge's snapshot, as far as the console reads it.
+ * @typedef {object} State
+ * @property {Status} status
+ * @property {number} turn the last turn number started
+ * @property {boolean} running a turn is in progress
+ * @property {number} queued turns waiting
+ * @property {Entry[]} transcript
+ * @property {PermissionRequest[]} pendingPermissions
+ * @property {string | null} error
+ * @property {Shepherd | null} [shepherd] null or missing when the bridge is not a shepherd
+ */
+/** What `hello` says about the bridge. */
+/** @typedef {{ version: string, protocol: "1", terminal: string | null, agent: string, cwd: string, permissions: "bypass" | "parent", pid: number, port: number, shepherd?: boolean }} Bridge */
+/** The result of `hello`. */
+/** @typedef {{ bridge: Bridge, state: State }} Hello */
+/** The result of `shepherd.stop`. */
+/** @typedef {{ interrupted: string[], failed: { terminal: string, error: string }[] }} Stopped */
+/** `exit`'s params. */
+/** @typedef {{ code: number, reason: string }} Exit */
+/** A notification as `Connection.read` hands it on; `method` says which shape `params` has. */
+/** @typedef {{ method: string, params: Record<string, unknown> }} Note */
+/** A request waiting for its response. */
+/** @typedef {{ resolve: (result: unknown) => void, reject: (error: Error) => void }} Pending */
+
+// One TCP connection: newline-delimited JSON-RPC. Requests resolve from the
+// read loop (`read()`), so the caller must keep reading while it waits.
+export class Connection {
+  constructor() {
+    /** @type {import("net").Socket | null} */
+    this.sock = null;
+    this.nextId = 1;
+    /** @type {Map<number, Pending>} */
+    this.pending = new Map();
+    this.rest = new Uint8Array(0);
+    this.closed = false;
+  }
+
+  /** @param {number} port */
+  async open(port) {
+    this.sock = await connect("127.0.0.1", port);
+  }
+
+  /**
+   * @param {string} method
+   * @param {Record<string, unknown>} [params]
+   * @returns {Promise<unknown>} the result; a JSON-RPC error rejects with its message
+   */
+  request(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      if (this.closed || !this.sock) return reject(new Error("not connected"));
+      this.pending.set(id, { resolve, reject });
+      this.sock.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n").catch((e) => {
+        this.pending.delete(id);
+        reject(e);
+      });
+    });
+  }
+
+  /**
+   * One read: resolves the responses it holds and returns its notifications.
+   * @returns {Promise<Note[] | null>} null once the peer closed the socket
+   */
+  async read() {
+    const bytes = await this.sock.read(65536);
+    if (bytes === null) return null;
+    let all = bytes;
+    if (this.rest.length) {
+      all = new Uint8Array(this.rest.length + bytes.length);
+      all.set(this.rest);
+      all.set(bytes, this.rest.length);
+    }
+    /** @type {Note[]} */
+    const notes = [];
+    let start = 0;
+    for (let i = 0; i < all.length; i++) {
+      if (all[i] !== 0x0a) continue;
+      const line = Buffer.from(all.subarray(start, i)).toString("utf8").trim();
+      start = i + 1;
+      if (!line) continue;
+      /** @type {any} */ // JSON.parse: the line's shape is checked field by field below.
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (msg && msg.id !== undefined && msg.id !== null && this.pending.has(msg.id)) {
+        const p = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) p.reject(new Error(msg.error.message ?? `error ${msg.error.code}`));
+        else p.resolve(msg.result);
+      } else if (msg && typeof msg.method === "string") {
+        notes.push({ method: msg.method, params: msg.params ?? {} });
+      }
+    }
+    this.rest = start < all.length ? all.slice(start) : new Uint8Array(0);
+    return notes;
+  }
+
+  close(reason = "connection closed") {
+    if (this.closed) return;
+    this.closed = true;
+    for (const p of this.pending.values()) p.reject(new Error(reason));
+    this.pending.clear();
+    try {
+      this.sock?.close();
+    } catch {}
+  }
+}
+
+/**
+ * Connects, says hello with the token, sends one request and hangs up.
+ * @param {number} port
+ * @param {string} token
+ * @param {string} method
+ * @param {Record<string, unknown>} [params]
+ * @returns {Promise<unknown>} the request's result; a JSON-RPC error rejects with its message
+ */
+export async function call(port, token, method, params = {}) {
+  const conn = new Connection();
+  await conn.open(port);
+  // Answers come through the read loop; it ends when either side hangs up.
+  void (async () => {
+    try {
+      while ((await conn.read()) !== null) {}
+    } catch {}
+    conn.close("the bridge closed the connection");
+  })();
+  try {
+    await conn.request("hello", { token, client: "herdr-shepherd" });
+    return await conn.request(method, params);
+  } finally {
+    conn.close();
+  }
+}
+
+// `Shepherd.events` holds the last 200; the feed keeps as many.
+const EVENTS_MAX = 200;
+
+/** @returns {State} */
+export function emptyState() {
+  return { status: { state: "idle" }, turn: 0, running: false, queued: 0, transcript: [], pendingPermissions: [], error: null, shepherd: null };
+}
+
+/**
+ * A shepherd bridge's State, folded from `hello` and the notifications, plus
+ * what the console keeps of the transcript: the goal (the first prompt that
+ * was not a batch of events) and the latest such prompt after it.
+ */
+export class Model {
+  constructor() {
+    this.reset(emptyState());
+  }
+
+  /** @param {Partial<State>} [state] the snapshot `hello` or `state` gave */
+  reset(state) {
+    /** @type {State} */
+    this.state = { ...emptyState(), ...state };
+    /** @type {Shepherd} */
+    this.shepherd = { paused: false, pending: 0, ...(this.state.shepherd ?? {}), members: [...(this.state.shepherd?.members ?? [])], events: [...(this.state.shepherd?.events ?? [])] };
+    /** @type {string | null} */
+    this.goal = null;
+    /** @type {string | null} */
+    this.latest = null;
+    this.ended = false;
+    /** @type {Exit | null} */
+    this.exit = null;
+    for (const e of this.state.transcript ?? []) if (e?.role === "user") this.human(e.text, e.source);
+    // The console never draws the transcript: let a long one go.
+    this.state.transcript = [];
+  }
+
+  /**
+   * A later `state` reply: everything but the goal, which the first snapshot
+   * gave. `shepherd.stop` needs it, since nothing announces the events it dropped.
+   * @param {Partial<State>} [state]
+   */
+  refresh(state) {
+    const { goal, latest } = this;
+    this.reset(state);
+    if (goal !== null && this.goal !== goal) {
+      this.latest = this.latest ?? this.goal ?? latest;
+      this.goal = goal;
+    } else this.latest = this.latest ?? latest;
+  }
+
+  /**
+   * A prompt: the goal when it is the first from a person, else their latest word.
+   * @param {string} text
+   * @param {TurnSource | undefined} source missing on an old bridge: a person's
+   */
+  human(text, source) {
+    if (source === "event" || !text) return;
+    if (this.goal === null) this.goal = text;
+    else this.latest = text;
+  }
+
+  /**
+   * A notification from the bridge. True when something shown may have changed.
+   * @param {string} method
+   * @param {Record<string, any>} [p] its params, by `method`
+   * @returns {boolean}
+   */
+  apply(method, p = {}) {
+    const s = this.state;
+    const sh = this.shepherd;
+    switch (method) {
+      case "turn.start":
+        s.turn = p.turn ?? s.turn + 1;
+        s.running = true;
+        this.human(p.text ?? "", p.source);
+        // An event turn takes the whole buffer with it.
+        if (p.source === "event") {
+          for (const e of sh.events) if (e.batch === null && !e.dropped) e.batch = s.turn;
+          sh.pending = 0;
+        }
+        return true;
+      case "turn.end":
+        s.running = false;
+        return true;
+      case "status":
+        s.status = { state: p.state ?? "idle", kind: p.kind, msg: p.msg };
+        return true;
+      case "queue":
+        if (typeof p.queued === "number") s.queued = p.queued;
+        return true;
+      case "permission.request":
+        s.pendingPermissions = [...s.pendingPermissions.filter((r) => r.requestId !== p.requestId), /** @type {PermissionRequest} */ (p)];
+        return true;
+      case "permission.answered":
+        s.pendingPermissions = s.pendingPermissions.filter((r) => r.requestId !== p.requestId);
+        return true;
+      case "shepherd.event": {
+        /** @type {ShepherdEvent | undefined} */
+        const e = p.event;
+        if (!e || sh.events.some((k) => k.id === e.id)) return false;
+        sh.events.push(e);
+        if (sh.events.length > EVENTS_MAX) sh.events.splice(0, sh.events.length - EVENTS_MAX);
+        if (e.batch === null && !e.dropped) sh.pending++;
+        return true;
+      }
+      case "shepherd.members":
+        sh.members = Array.isArray(p.members) ? p.members : [];
+        return true;
+      case "shepherd.paused":
+        sh.paused = Boolean(p.paused);
+        return true;
+      case "exit":
+        this.ended = true;
+        this.exit = /** @type {Exit} */ (p);
+        s.running = false;
+        s.pendingPermissions = [];
+        return true;
+      default:
+        return false;
+    }
+  }
+}

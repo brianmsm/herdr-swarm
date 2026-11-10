@@ -12,8 +12,8 @@ the swarm, and bridges it to A2A agents outside Herdr. One bundle:
   mapping. The contract.
 - `src/`: the CLI, bundled from `src/cli.ts`.
 - `test/`: vitest suites, a scripted ACP agent and a fake herdr-core.
-- `mods/`: Herdr mods (`acp`, `acp-new`, `swarm`): plain JS, clients of the
-  bridge socket.
+- `mods/`: Herdr mods (`acp`, `acp-new`, `swarm`, `shepherd`): plain JS,
+  clients of the bridge socket.
 - `tools/mock-bridge.mjs`: speaks the bridge protocol without an agent, for
   mod development.
 - `templates/`: role templates for `hc run <name> "<task>"`; the body is the

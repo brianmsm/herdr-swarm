@@ -141,12 +141,34 @@ support `agy` inside a third-party coding agent under consumer plans.
   `~/.config/herdr-app/layouts/main-swarm.json` to undo. In any layout,
   `herdr-app do pane.split --direction right --mod swarm` opens the board
   in the current tab.
+- `mods/shepherd`: the console of one shepherd (`run --shepherd`). Header
+  with status, Adopt, Pause or Resume, Stop and Kill (a second click
+  within 3 s confirms); the goal and your latest message; "Needs you":
+  the shepherd's own permission requests and every blocked or failed
+  member, with Open (a peek at the terminal) and, for a bridge member, the
+  permission's option buttons, answered on that member's bridge; the
+  members, each with the terminals it started under it, Open (an `acp`
+  tab for a bridge, a peek for a TUI agent) and Release for an adopted
+  one; the event feed, newest first, where a click shows an event's reply;
+  a prompt box. Adopt opens a popup of the running agents that are not
+  members yet: type to filter, click or Enter to adopt. Props:
+  `{ terminal: "t9" }` attaches to that shepherd; without props it shows
+  the only live shepherd, a picker when there are several, or a Start
+  shepherd button that opens the spawn dialog. Open it with
+  `herdr-app do pane.split --direction right --mod shepherd`.
 - Suggested keys for `keys.json` (not installed for you):
-  `"mod:acp": { "cmd-.": "acp.cancel", "cmd-shift-w": "acp.close", "cmd-l": "acp.focus" }`
-  and `"mod:swarm": { "ctrl-n": "swarm.new" }` (opens the spawn dialog).
+  `"mod:acp": { "cmd-.": "acp.cancel", "cmd-shift-w": "acp.close", "cmd-l": "acp.focus" }`,
+  `"mod:swarm": { "ctrl-n": "swarm.new" }` (opens the spawn dialog) and
+  `"mod:shepherd": { "cmd-l": "shepherd.focus", "cmd-shift-p": "shepherd.pause", "cmd-.": "shepherd.stop", "cmd-shift-k": "shepherd.kill" }`
+  (`pause` resumes a paused shepherd; `kill` needs a second press within
+  3 s).
 - `tools/mock-bridge.mjs` speaks the bridge protocol without an agent, for
   mod development; the dialog offers it as agent `mock`, run from the repo
-  `script/install` recorded in `~/.herdr/swarm/repo`.
+  `script/install` recorded in `~/.herdr/swarm/repo`. With `--shepherd` it
+  is a shepherd with three scripted members and a trickle of their events;
+  start that one by hand in a Herdr tab:
+  `hc run --bg --label herdr.space=<id> --label herdr.tab=<id> -- node tools/mock-bridge.mjs --shepherd`.
+  Its members are not terminals, so nothing is started or interrupted.
 
 The transcript shows the newest turn first. Herdr has no API yet to scroll
 a container from code; the request is
@@ -197,8 +219,9 @@ A person steers a shepherd with prompts, and holds it with three controls:
 `herdr-swarm adopt <shepherd> <terminal>` makes a running terminal a
 member by labelling it, and `release` lets it go. The shepherd's agent has
 both as tools (see Swarm tools), and the `shepherd` template starts one:
-`hc run --bg shepherd "<goal>"` (see Templates). `docs/design.md`
-(phase 4) has the design; the shepherd mod is not built yet.
+`hc run --bg shepherd "<goal>"` (see Templates). The `shepherd` mod is
+its console in Herdr (see Herdr mods). `docs/design.md` (phase 4) has the
+design.
 
 ### `herdr-swarm agents [--json]`
 

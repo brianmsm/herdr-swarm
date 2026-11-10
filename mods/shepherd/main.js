@@ -1,0 +1,1138 @@
+// The shepherd console: one person's view of one shepherd (a
+// `herdr-swarm run --shepherd` bridge) over one connection to its socket
+// (docs/bridge-protocol.md). Top to bottom: status with Adopt, Pause or
+// Resume, Stop and Kill; the goal and the person's latest message; who needs
+// the person; the members; the event feed; a prompt box.
+//
+// Props:
+//   { terminal: "t9" }   attach to the shepherd in that terminal
+//   none                 the only live shepherd, else a picker, else a way to start one
+//   { adopt: "t9" }      the Adopt popup for that shepherd (the console opens it itself)
+
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { terminals, focused, theme, props, run, hc, home, readTextFile, notify, nextCommand, openOverlay, closeOverlay, settings } from "herdr";
+import { Connection, Model, call } from "./bridge.js";
+
+/** @typedef {import("gpui-kit").Context} Context */
+/** @typedef {import("gpui-kit").AsyncContext} AsyncContext */
+/** @typedef {import("gpui-kit").ClickEvent} ClickEvent */
+/** @typedef {import("gpui-kit").KeyEvent} KeyEvent */
+/** @typedef {import("./bridge.js").State} State */
+/** @typedef {import("./bridge.js").Bridge} Bridge */
+/** @typedef {import("./bridge.js").Hello} Hello */
+/** @typedef {import("./bridge.js").Member} Member */
+/** @typedef {import("./bridge.js").ShepherdEvent} ShepherdEvent */
+/** @typedef {import("./bridge.js").EventPermission} EventPermission */
+/** @typedef {import("./bridge.js").PermissionOption} PermissionOption */
+/** @typedef {import("./bridge.js").Stopped} Stopped */
+/** Theme colours are hex, which the colour setters want; `theme()` only says `string`. */
+/** @typedef {Record<string, import("gpui-kit").Color>} Theme */
+/** An agent's OSC 7501 report, as hc keeps it. */
+/** @typedef {{ state?: string, app?: string, kind?: string, msg?: string }} Report */
+/**
+ * A row of `terminals()` (`hc ls --json`'s record with `status` a plain word,
+ * the report in `report` and `program` from programs.json): what the console reads.
+ * @typedef {object} Terminal
+ * @property {string} address
+ * @property {Record<string, string>} [labels]
+ * @property {string | null} [status]
+ * @property {string} [state] `live`, else how it ended
+ * @property {string | null} [parent]
+ * @property {string | null} [name]
+ * @property {string | null} [template]
+ * @property {number} [turn]
+ * @property {Report | null} [report]
+ * @property {import("herdr").Program | null} [program]
+ */
+/** @typedef {{ terminal?: string, adopt?: string, overlay?: string }} Props */
+/** @typedef {"idle" | "waiting" | "connecting" | "reconnecting" | "connected" | "ended" | "error"} Phase */
+/**
+ * A line of the members tree: a member, or a terminal started under one
+ * (`via` null: the shepherd does not watch it).
+ * @typedef {object} Row
+ * @property {string} terminal
+ * @property {string} name
+ * @property {string} agent
+ * @property {boolean} bridge
+ * @property {"child" | "adopted" | null} via
+ * @property {string | null} status
+ * @property {string | null} msg
+ * @property {number} turn
+ * @property {number} depth
+ */
+/** What a `catch` holds: an Error, or whatever was thrown. */
+/** @typedef {{ message?: string }} Thrown */
+
+// Where bridges write their tokens: ~/.herdr/swarm/<terminal>.token.
+/** @param {string} h */
+const TOKENS = (h) => `${h}/.herdr/swarm`;
+const BACKOFF = [1000, 2000, 5000, 10000];
+// A second click on Kill within this long does it.
+const ARM_MS = 3000;
+const INDENT = 14;
+// Lines of a reply an open event shows.
+const REPLY_LINES = 60;
+// The goal and the latest message are cut to this many characters.
+const GOAL_CHARS = 320;
+const LATEST_CHARS = 160;
+/** @type {Record<string, string>} */
+const WORD = { working: "working", blocked: "needs you", done: "done", idle: "idle", error: "error" };
+
+/** @param {Terminal | null | undefined} t */
+const isBridge = (t) => t?.labels?.["herdr.swarm"] === "acp";
+/** @param {Terminal | null | undefined} t */
+const isShepherd = (t) => t?.state === "live" && t.labels?.["herdr.swarm.role"] === "shepherd";
+/** @param {Terminal} t */
+const agentOf = (t) => t.labels?.["herdr.swarm.agent"] || t.template || t.report?.app || t.program?.name || "";
+/** @param {Terminal} t */
+const nameOf = (t) => t.name || t.labels?.where || t.address;
+/** @returns {Terminal[]} */
+const all = () => /** @type {Terminal[]} */ (terminals());
+/** @param {number} n */
+const two = (n) => String(n).padStart(2, "0");
+/** @param {number} at ms since the epoch */
+const clock = (at) => {
+  const d = new Date(at);
+  return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+};
+/** @param {string | null | undefined} text */
+const firstLine = (text) =>
+  String(text ?? "")
+    .split("\n")
+    .find((l) => l.trim())
+    ?.trim() ?? "";
+
+/**
+ * Text on one run of lines, cut to `max` characters.
+ * @param {string} text
+ * @param {number} max
+ */
+const cut = (text, max) => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+};
+
+/**
+ * An event in one line.
+ * @param {ShepherdEvent} e
+ */
+function summary(e) {
+  if (e.type === "joined") return e.via === "adopted" ? "adopted" : "started";
+  if (e.type === "left") return "released";
+  if (e.type === "done") return firstLine(e.reply) || e.msg || e.enrichError || "";
+  if (e.type === "blocked") return [e.blocked, e.msg].filter(Boolean).join(": ");
+  if (e.type === "error") return e.msg ?? "";
+  return `${e.reason ?? "ended"}${e.exitCode != null ? ` (${e.exitCode})` : ""}`;
+}
+
+export default class Shepherd extends View {
+  /**
+   * @param {import("gpui-shell").Props | undefined} _props
+   * @param {AsyncContext} cx
+   */
+  init(_props, cx) {
+    /** @type {Props} */
+    const p = props() ?? {};
+    /** @type {string | null} */
+    this.adopting = typeof p.adopt === "string" && p.adopt ? p.adopt : null; // the popup: whose
+    this.model = new Model();
+    /** @type {Connection | null} */
+    this.conn = null;
+    /** @type {Bridge | null} */
+    this.bridge = null;
+    /** @type {Phase} */
+    this.phase = "idle";
+    /** @type {string | null} */
+    this.error = null; // the console's own trouble; the bridge's is model.state.error
+    /** @type {string | null} */
+    this.address = null; // the shepherd attached to
+    /** @type {string | null} */
+    this.picked = null; // the picker's choice, while it is a live shepherd
+    this.gen = 0; // bumps on every attach and on close so an older connect loop stops
+    this.closing = false;
+    this.arm = 0; // not 0: Kill was clicked once; the number tells the timers apart
+    this.arms = 0;
+    /** @type {Set<number>} */
+    this.open = new Set(); // events shown in full
+    /** @type {Map<string, EventPermission[]>} */
+    this.perms = new Map(); // member -> its bridge's pending permissions, as last fetched
+    /** @type {Map<string, string>} */
+    this.permsFor = new Map(); // member -> the blocked report they were fetched for
+    /** @type {Set<string>} */
+    this.answered = new Set(); // "<member> <requestId>" the person answered here
+    this.typing = false;
+    this.filter = "";
+    this.handle = cx.focus_handle();
+    this.input = InputState.new({ placeholder: this.adopting ? "Filter agents…" : "Message the shepherd…" });
+    this.input.on("focus", (_e, cx) => {
+      this.typing = true;
+      cx.notify();
+    });
+    this.input.on("blur", (_e, cx) => {
+      this.typing = false;
+      cx.notify();
+    });
+    if (this.adopting) {
+      this.input.on("change", (_e, cx) => {
+        this.filter = this.input.value().trim().toLowerCase();
+        cx.notify();
+      });
+      // Enter takes the first one that can be taken.
+      this.input.on("submit", (_e, cx) => {
+        const first = this.candidates().find((c) => !c.with);
+        if (first) this.adopt(first.t, cx);
+      });
+      this.input.focus();
+      return;
+    }
+    this.input.on("submit", (_e, cx) => this.submit(cx));
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "focus") this.input.focus();
+        else if (c === "stop") this.stop(cx);
+        else if (c === "kill") this.kill(cx);
+        else if (c === "pause") this.pause(cx);
+        cx.notify();
+      }
+    });
+  }
+
+  async close() {
+    this.closing = true;
+    this.gen++;
+    this.conn?.close("console closed");
+  }
+
+  /** @returns {Terminal | null} */
+  term() {
+    return this.address ? (all().find((k) => k.address === this.address) ?? null) : null;
+  }
+
+  // ---- getting to a shepherd ------------------------------------------------
+
+  /**
+   * Which shepherd to show: the one in the props, else the picker's choice,
+   * else the only one there is.
+   * @param {Terminal[]} shepherds the live ones
+   * @returns {string | null}
+   */
+  target(shepherds) {
+    /** @type {Props} */
+    const p = props() ?? {};
+    if (p.terminal) return p.terminal;
+    if (this.picked && !shepherds.some((k) => k.address === this.picked)) this.picked = null;
+    return this.picked ?? (shepherds.length === 1 ? shepherds[0].address : null);
+  }
+
+  /**
+   * Drops the connection there is and starts one to `address` (null: none).
+   * Called from `render`, so it must not notify.
+   * @param {string | null} address
+   * @param {Context} cx
+   */
+  attach(address, cx) {
+    this.gen++;
+    this.conn?.close("switched");
+    this.conn = null;
+    this.bridge = null;
+    this.model = new Model();
+    this.error = null;
+    this.arm = 0;
+    this.open.clear();
+    this.perms.clear();
+    this.permsFor.clear();
+    this.answered.clear();
+    this.address = address;
+    this.phase = address ? "waiting" : "idle";
+    if (address) cx.spawn(async (cx) => this.connectLoop(cx));
+  }
+
+  /** @param {AsyncContext} cx */
+  async connectLoop(cx) {
+    const gen = this.gen;
+    let tries = 0;
+    let missing = 0;
+    let seen = false;
+    for (;;) {
+      if (this.closing || gen !== this.gen) return;
+      const t = this.term();
+      // A terminal named in the props may not be listed yet; one that was and is gone has ended.
+      if (!t && !seen && ++missing <= 20) {
+        await cx.sleep(500);
+        continue;
+      }
+      if (!t || t.state !== "live" || this.model.ended) {
+        this.phase = t || seen ? "ended" : "error";
+        if (this.phase === "error") this.error = `Terminal ${this.address} is not there.`;
+        cx.notify();
+        return;
+      }
+      seen = true;
+      // The port label appears a moment after the terminal starts.
+      const port = Number(t.labels?.["herdr.swarm.port"]);
+      const token = port ? (await readTextFile(`${TOKENS(home())}/${this.address}.token`))?.trim() : null;
+      if (gen !== this.gen) return;
+      if (port && token) {
+        this.phase = tries ? "reconnecting" : "connecting";
+        cx.notify();
+        const conn = new Connection();
+        try {
+          await conn.open(port);
+          if (gen !== this.gen) throw new Error("switched");
+          this.conn = conn;
+          const hello = /** @type {Promise<Hello>} */ (conn.request("hello", { token, client: "herdr-shepherd" }));
+          const reading = this.pump(conn, cx, gen).catch(() => {});
+          const r = await hello;
+          if (gen !== this.gen) throw new Error("switched");
+          this.bridge = r?.bridge ?? null;
+          if (!this.bridge?.shepherd) {
+            conn.close();
+            this.conn = null;
+            this.phase = "error";
+            this.error = `${this.address} is not a shepherd: start one with \`herdr-swarm spawn <agent> --shepherd\`.`;
+            cx.notify();
+            return;
+          }
+          this.model.reset(r?.state ?? {});
+          this.syncPerms(cx);
+          this.phase = "connected";
+          this.error = null;
+          tries = 0;
+          cx.notify();
+          await reading;
+        } catch (e) {
+          this.error = `bridge: ${/** @type {Thrown} */ (e)?.message ?? e}`;
+        }
+        conn.close();
+        if (this.conn === conn) this.conn = null;
+        if (gen !== this.gen) return;
+        if (this.closing || this.model.ended) {
+          this.phase = "ended";
+          cx.notify();
+          return;
+        }
+        this.phase = "reconnecting";
+        cx.notify();
+      } else if (!port) {
+        this.phase = "waiting";
+      } else {
+        this.error = `No token at ${TOKENS("~")}/${this.address}.token yet.`;
+        cx.notify();
+      }
+      await cx.sleep(BACKOFF[Math.min(tries++, BACKOFF.length - 1)]);
+    }
+  }
+
+  /**
+   * Reads until the socket closes; one notify per read, however many lines it held.
+   * @param {Connection} conn
+   * @param {AsyncContext} cx
+   * @param {number} gen
+   */
+  async pump(conn, cx, gen) {
+    try {
+      for (;;) {
+        const notes = await conn.read();
+        if (notes === null || gen !== this.gen) return;
+        let changed = false;
+        for (const n of notes) changed = this.model.apply(n.method, n.params) || changed;
+        if (changed) {
+          this.syncPerms(cx);
+          cx.notify();
+        }
+      }
+    } finally {
+      conn.close();
+    }
+  }
+
+  // ---- talking to it ---------------------------------------------------------
+
+  /**
+   * One request to the shepherd's bridge, over the console's connection.
+   * @param {string} method
+   * @param {Record<string, unknown>} [params]
+   * @returns {Promise<unknown>}
+   */
+  request(method, params = {}) {
+    const conn = this.conn;
+    if (!conn || this.phase !== "connected") return Promise.reject(new Error(`Not connected (${this.phase}).`));
+    return conn.request(method, params);
+  }
+
+  /**
+   * Runs an action; what it throws becomes a toast.
+   * @param {Context} cx
+   * @param {string} title
+   * @param {() => Promise<unknown>} work
+   */
+  act(cx, title, work) {
+    cx.spawn(async (cx) => {
+      try {
+        await work();
+      } catch (e) {
+        notify({ title, body: String(/** @type {Thrown} */ (e)?.message ?? e), level: "error" });
+      }
+      cx.notify();
+    });
+  }
+
+  /**
+   * One request to another bridge's socket: a member's, or from the popup the shepherd's.
+   * @param {string} address
+   * @param {string} method
+   * @param {Record<string, unknown>} [params]
+   * @returns {Promise<unknown>}
+   */
+  async bridgeCall(address, method, params = {}) {
+    const t = all().find((k) => k.address === address);
+    const port = Number(t?.labels?.["herdr.swarm.port"]);
+    if (!port) throw new Error(`${address} has no bridge port here.`);
+    const token = (await readTextFile(`${TOKENS(home())}/${address}.token`))?.trim();
+    if (!token) throw new Error(`No token at ${TOKENS("~")}/${address}.token.`);
+    return call(port, token, method, params);
+  }
+
+  /** @param {Context} cx */
+  submit(cx) {
+    const text = this.input.value().trim();
+    if (!text) return;
+    this.act(cx, "Prompt", async () => {
+      await this.request("prompt", { text });
+      // Kept until it was taken: there may have been nothing to send it to.
+      if (this.input.value().trim() === text) this.input.set_value("");
+    });
+  }
+
+  /**
+   * Pause, or Resume when it is paused.
+   * @param {Context} cx
+   */
+  pause(cx) {
+    const paused = this.model.shepherd.paused;
+    this.act(cx, paused ? "Resume" : "Pause", () => this.request(paused ? "shepherd.resume" : "shepherd.pause"));
+  }
+
+  /**
+   * The soft killswitch. Nothing announces the events it dropped, so the
+   * state is read again.
+   * @param {Context} cx
+   */
+  stop(cx) {
+    this.act(cx, "Stop", async () => {
+      const r = /** @type {Stopped} */ (await this.request("shepherd.stop"));
+      this.model.refresh(/** @type {State} */ (await this.request("state")));
+      if (r?.failed?.length) notify({ title: "Stop", body: r.failed.map((f) => `${f.terminal}: ${f.error}`).join("\n"), level: "warning" });
+    });
+  }
+
+  /**
+   * The hard killswitch. The first click (or key) arms it for ARM_MS; the second one kills.
+   * @param {Context} cx
+   */
+  kill(cx) {
+    const address = this.address;
+    if (!address || this.phase === "ended") return;
+    if (!this.arm) {
+      const arm = (this.arm = ++this.arms);
+      cx.timer.after(ARM_MS, (cx) => {
+        if (this.arm !== arm) return;
+        this.arm = 0;
+        cx.notify();
+      });
+      return cx.notify();
+    }
+    this.arm = 0;
+    this.act(cx, `Kill ${address}`, async () => {
+      if (this.conn && this.phase === "connected") return this.request("kill");
+      const r = await hc(["kill", address]);
+      if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `hc kill exited ${r.code}`);
+    });
+  }
+
+  /**
+   * @param {string} terminal
+   * @param {Context} cx
+   */
+  release(terminal, cx) {
+    this.act(cx, `Release ${terminal}`, () => this.request("shepherd.release", { terminal }));
+  }
+
+  /**
+   * A member's pane: an acp tab for a bridge here, else a peek at the terminal.
+   * @param {Row} r
+   */
+  openMember(r) {
+    const t = all().find((k) => k.address === r.terminal);
+    if (!t || !isBridge(t)) return run("terminal.peek", { terminal: r.terminal });
+    const space = t.labels?.["herdr.space"] || focused()?.space;
+    run("tab.new", { name: `${r.agent} ${r.name}`.trim().slice(0, 40), space, mod: "acp", props: { terminal: r.terminal } });
+  }
+
+  // ---- permissions of members -------------------------------------------------
+
+  /**
+   * A blocked bridge member holds its requests on its own bridge: fetch them
+   * once per blocked report, and forget them when it is no longer blocked.
+   * @param {Context} cx
+   */
+  syncPerms(cx) {
+    const blocked = new Map(this.model.shepherd.members.filter((m) => m.kind === "bridge" && m.status === "blocked").map((m) => [m.terminal, `${m.turn} ${m.msg ?? ""}`]));
+    for (const terminal of [...this.permsFor.keys()]) {
+      if (blocked.has(terminal)) continue;
+      this.permsFor.delete(terminal);
+      this.perms.delete(terminal);
+    }
+    for (const [terminal, report] of blocked) {
+      if (this.permsFor.get(terminal) === report) continue;
+      this.permsFor.set(terminal, report);
+      this.fetchPerms(terminal, cx);
+    }
+  }
+
+  /**
+   * @param {string} terminal
+   * @param {Context} cx
+   */
+  fetchPerms(terminal, cx) {
+    const gen = this.gen;
+    cx.spawn(async (cx) => {
+      /** @type {EventPermission[] | null} */
+      let list = null;
+      try {
+        const s = /** @type {State} */ (await this.bridgeCall(terminal, "state"));
+        list = (s?.pendingPermissions ?? []).map((r) => ({ requestId: r.requestId, title: r.toolCall?.title ?? "permission", options: r.options ?? [] }));
+      } catch {
+        // Not reachable from here (another machine, no port yet): the event's list stands.
+      }
+      if (gen !== this.gen || !this.permsFor.has(terminal)) return;
+      if (list) this.perms.set(terminal, list);
+      else this.perms.delete(terminal);
+      cx.notify();
+    });
+  }
+
+  /**
+   * A member's latest `blocked` event.
+   * @param {string} terminal
+   * @returns {ShepherdEvent | undefined}
+   */
+  lastBlocked(terminal) {
+    return [...this.model.shepherd.events].reverse().find((e) => e.terminal === terminal && e.type === "blocked");
+  }
+
+  /**
+   * What a member is waiting on: its bridge's list, else what its last
+   * `blocked` event said, less what was answered here.
+   * @param {Member} m
+   * @returns {EventPermission[]}
+   */
+  permsOf(m) {
+    if (m.kind !== "bridge" || m.status !== "blocked") return [];
+    const list = this.perms.get(m.terminal) ?? this.lastBlocked(m.terminal)?.permissions ?? [];
+    return list.filter((r) => !this.answered.has(`${m.terminal} ${r.requestId}`));
+  }
+
+  /**
+   * Answers on the member's own bridge, which is where the request is held.
+   * @param {Member} m
+   * @param {string} requestId
+   * @param {string} optionId
+   * @param {Context} cx
+   */
+  answerMember(m, requestId, optionId, cx) {
+    const key = `${m.terminal} ${requestId}`;
+    this.answered.add(key);
+    cx.spawn(async (cx) => {
+      try {
+        await this.bridgeCall(m.terminal, "answer_permission", { requestId, optionId });
+      } catch (e) {
+        this.answered.delete(key);
+        notify({ title: `Answer ${m.terminal}`, body: String(/** @type {Thrown} */ (e)?.message ?? e), level: "error" });
+        if (this.permsFor.has(m.terminal)) this.fetchPerms(m.terminal, cx);
+      }
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  /**
+   * Answers a request of the shepherd's own agent.
+   * @param {string} requestId
+   * @param {string} optionId
+   * @param {Context} cx
+   */
+  answerOwn(requestId, optionId, cx) {
+    this.act(cx, "Answer", async () => {
+      await this.request("answer_permission", { requestId, optionId });
+      this.model.apply("permission.answered", { requestId });
+    });
+  }
+
+  /**
+   * @param {KeyEvent} e
+   * @param {Context} cx
+   */
+  key(e, cx) {
+    if (e.key !== "escape") return;
+    if (this.adopting) closeOverlay(props()?.overlay);
+    else if (this.arm) this.arm = 0;
+    else return;
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  // ---- drawing ------------------------------------------------------------------
+
+  /**
+   * @param {string} id
+   * @param {string} label
+   * @param {Theme} t
+   * @param {(e: ClickEvent, cx: Context) => void} onClick
+   * @param {string} [kind] "primary", "danger" or plain
+   */
+  button(id, label, t, onClick, kind = "") {
+    const primary = kind === "primary";
+    const danger = kind === "danger";
+    return h_flex()
+      .id(id)
+      .h(20)
+      .px(7)
+      .flex_none()
+      .items_center()
+      .rounded(5)
+      .border_1()
+      .border_color(primary ? t.solid : danger ? t.ansi1 : t.input)
+      .bg(primary ? t.solid : danger ? `${t.ansi1}22` : t.raised)
+      .text_color(primary ? t.solid_foreground : danger ? t.ansi1 : t.foreground)
+      .text_size(10.5)
+      .cursor_pointer()
+      .hover((h) => h.opacity(0.85))
+      .on_click((e, cx) => {
+        cx.stop_propagation();
+        onClick(e, cx);
+      })
+      .child(label);
+  }
+
+  /**
+   * @param {Theme} t
+   * @param {string | null} status
+   * @param {boolean} [live]
+   */
+  dot(t, status, live = true) {
+    if (live && status === "working") return svg("mods/shepherd/spinner.svg").size(11).flex_none().text_color(t.working).spin(900);
+    const color = !live ? t.dim : status === "error" ? t.ansi1 : (t[status] ?? t.unknown ?? t.dim);
+    return div().size(8).rounded(4).flex_none().bg(color);
+  }
+
+  /**
+   * @param {Theme} t
+   * @param {string} text
+   * @param {string} [note]
+   */
+  title(t, text, note = "") {
+    return h_flex()
+      .flex_none()
+      .px(10)
+      .pt(8)
+      .pb(3)
+      .gap(6)
+      .items_center()
+      .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(text.toUpperCase()))
+      .when(Boolean(note), (el) => el.child(div().text_size(10.5).text_color(t.dim).child(note)));
+  }
+
+  /**
+   * @param {Theme} t
+   * @param {string} st the status word, or "ended"
+   * @param {boolean} ended
+   * @param {boolean} several there are other shepherds to switch to
+   */
+  header(t, st, ended, several) {
+    const s = this.model.state;
+    const sh = this.model.shepherd;
+    const term = this.term();
+    const connected = this.phase === "connected" && !ended;
+    const name = [this.bridge?.agent ?? (term ? agentOf(term) : ""), term ? nameOf(term) : this.address].filter(Boolean).join(" ");
+    const color = st === "error" ? t.ansi1 : st === "ended" ? t.dim : (t[st] ?? t.dim);
+    const word = ended ? "ended" : this.phase === "connected" ? (WORD[st] ?? st) : `${this.phase}…`;
+    return h_flex()
+      .h(36)
+      .flex_none()
+      .px(10)
+      .gap(8)
+      .items_center()
+      .border_b(1)
+      .border_color(t.border)
+      .child(this.dot(t, st, !ended))
+      .child(div().flex_none().max_w(200).font_semibold().truncate().text_color(t.foreground).child(name || "Shepherd"))
+      .child(div().flex_none().text_size(11.5).text_color(color).child(word))
+      .when(connected && Boolean(s.status?.msg), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(s.status.msg)))
+      .when(connected && sh.paused, (el) => el.child(div().flex_none().px(5).h(16).rounded(4).bg(`${t.blocked}26`).text_size(10).font_semibold().text_color(t.blocked).flex().items_center().child("paused")))
+      .when(connected && sh.pending > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`${sh.pending} held`)))
+      .when(connected && s.queued > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`queued: ${s.queued}`)))
+      .child(div().flex_1())
+      .when(several, (el) =>
+        el.child(
+          this.button("shepherd-switch", "Switch", t, (_e, cx) => {
+            this.picked = null;
+            this.attach(null, cx);
+            cx.notify();
+          }),
+        ),
+      )
+      .when(connected, (el) =>
+        el
+          .child(this.button("shepherd-adopt", "Adopt", t, () => openOverlay({ mod: "shepherd", kind: "popup", width: 380, height: 360, props: { adopt: this.address } })))
+          .child(this.button("shepherd-pause", sh.paused ? "Resume" : "Pause", t, (_e, cx) => this.pause(cx), sh.paused ? "primary" : ""))
+          .child(this.button("shepherd-stop", "Stop", t, (_e, cx) => this.stop(cx))),
+      )
+      .when(!ended && Boolean(this.address), (el) => el.child(this.button("shepherd-kill", this.arm ? "Sure?" : "Kill", t, (_e, cx) => this.kill(cx), "danger")));
+  }
+
+  /** @param {Theme} t */
+  goal(t) {
+    const { goal, latest } = this.model;
+    return v_flex()
+      .flex_none()
+      .child(this.title(t, "Goal"))
+      .child(
+        div()
+          .px(10)
+          .text_color(goal ? t.foreground : t.dim)
+          .child(goal ? cut(goal, GOAL_CHARS) : "No goal yet: say what to do below."),
+      )
+      .when(Boolean(latest), (el) =>
+        el.child(
+          h_flex()
+            .px(10)
+            .pt(3)
+            .gap(6)
+            .items_start()
+            .text_size(11.5)
+            .child(div().flex_none().text_color(t.dim).child("latest"))
+            .child(div().flex_1().min_w(0).text_color(t.muted).child(cut(latest ?? "", LATEST_CHARS))),
+        ),
+      );
+  }
+
+  /**
+   * One permission request with its option buttons.
+   * @param {Theme} t
+   * @param {string} id
+   * @param {string} text
+   * @param {PermissionOption[]} options
+   * @param {(optionId: string, cx: Context) => void} answer
+   */
+  permission(t, id, text, options, answer) {
+    return v_flex()
+      .id(id)
+      .gap(4)
+      .child(div().text_size(11.5).text_color(t.foreground).child(text))
+      .child(
+        h_flex()
+          .gap(4)
+          .flex_wrap()
+          .children(
+            (options ?? []).map((o) =>
+              this.button(`${id}-${o.optionId}`, o.name ?? o.kind ?? o.optionId, t, (_e, cx) => answer(o.optionId, cx), String(o.kind ?? "").startsWith("allow") ? "primary" : String(o.kind ?? "").startsWith("reject") ? "danger" : ""),
+            ),
+          ),
+      );
+  }
+
+  /**
+   * Who is waiting for the person: the shepherd's own requests, then every
+   * blocked or failed member.
+   * @param {Theme} t
+   * @param {Member[]} waiting
+   */
+  needs(t, waiting) {
+    const own = this.model.state.pendingPermissions ?? [];
+    /** @param {string} id */
+    const card = (id) => v_flex().id(id).flex_none().mx(8).mb(4).px(8).py(6).gap(6).rounded(6).border_1().border_color(t.blocked).bg(t.surface);
+    return v_flex()
+      .flex_none()
+      .child(this.title(t, "Needs you", String(own.length + waiting.length)))
+      .children(own.map((r) => card(`shepherd-own-${r.requestId}`).child(this.permission(t, `shepherd-own-${r.requestId}-p`, r.toolCall?.title ?? "The shepherd wants to run a tool.", r.options, (optionId, cx) => this.answerOwn(r.requestId, optionId, cx)))))
+      .children(
+        waiting.map((m) => {
+          const kind = all().find((k) => k.address === m.terminal)?.report?.kind ?? this.lastBlocked(m.terminal)?.blocked;
+          const perms = this.permsOf(m);
+          return card(`shepherd-need-${m.terminal}`)
+            .child(
+              h_flex()
+                .gap(6)
+                .items_center()
+                .child(this.dot(t, m.status))
+                .child(div().flex_none().max_w(90).truncate().text_size(11).text_color(t.muted).child(m.agent))
+                .child(div().flex_none().max_w(140).truncate().text_color(t.foreground).child(m.name ?? m.terminal))
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .truncate()
+                    .text_size(11)
+                    .text_color(m.status === "error" ? t.ansi1 : t.blocked)
+                    .child(m.status === "error" ? `error${m.msg ? `: ${m.msg}` : ""}` : [`blocked${kind ? `: ${kind}` : ""}`, perms.length ? "" : m.msg].filter(Boolean).join(" · ")),
+                )
+                .child(this.button(`shepherd-need-open-${m.terminal}`, "Open", t, () => run("terminal.peek", { terminal: m.terminal }))),
+            )
+            .children(perms.map((r) => this.permission(t, `shepherd-need-${m.terminal}-${r.requestId}`, r.title, r.options, (optionId, cx) => this.answerMember(m, r.requestId, optionId, cx))));
+        }),
+      );
+  }
+
+  /**
+   * The members, each followed by the terminals started under it: those are
+   * not the shepherd's to watch, but they are part of what it set going.
+   * @returns {Row[]}
+   */
+  rows() {
+    const live = all().filter((k) => k.state === "live");
+    const members = this.model.shepherd.members;
+    const taken = new Set([this.address, ...members.map((m) => m.terminal)]);
+    /** @type {Row[]} */
+    const rows = [];
+    /**
+     * @param {string} parent
+     * @param {number} depth
+     */
+    const under = (parent, depth) => {
+      for (const k of live) {
+        if (k.parent !== parent || taken.has(k.address)) continue;
+        taken.add(k.address);
+        rows.push({ terminal: k.address, name: nameOf(k), agent: agentOf(k), bridge: isBridge(k), via: null, status: k.status ?? null, msg: k.report?.msg ?? null, turn: Number(k.turn) || 0, depth });
+        under(k.address, depth + 1);
+      }
+    };
+    for (const m of members) {
+      rows.push({ terminal: m.terminal, name: m.name ?? m.terminal, agent: m.agent, bridge: m.kind === "bridge", via: m.via, status: m.status, msg: m.msg, turn: m.turn, depth: 0 });
+      under(m.terminal, 1);
+    }
+    return rows;
+  }
+
+  /**
+   * @param {Theme} t
+   * @param {Row} r
+   */
+  member(t, r) {
+    const own = r.via !== null;
+    return h_flex()
+      .id(`shepherd-member-${r.terminal}`)
+      .h(24)
+      .flex_none()
+      .mx(4)
+      .px(6)
+      .pl(6 + r.depth * INDENT)
+      .gap(6)
+      .items_center()
+      .rounded(6)
+      .hover((h) => h.bg(t.hover))
+      .child(this.dot(t, r.status))
+      .child(div().flex_none().max_w(90).truncate().text_size(11).text_color(own ? t.muted : t.dim).child(r.agent))
+      .child(div().flex_none().max_w(160).truncate().text_color(own ? t.foreground : t.muted).child(r.name))
+      .when(r.via === "adopted", (el) => el.child(div().flex_none().px(5).h(16).rounded(4).bg(`${t.accent}26`).text_size(10).text_color(t.accent).flex().items_center().child("adopted")))
+      .when(r.via === "child", (el) => el.child(div().flex_none().text_size(10).text_color(t.dim).child("child")))
+      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(r.msg ?? ""))
+      .when(r.turn > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`#${r.turn}`)))
+      .child(this.button(`shepherd-open-${r.terminal}`, "Open", t, () => this.openMember(r)))
+      .when(r.via === "adopted", (el) => el.child(this.button(`shepherd-release-${r.terminal}`, "Release", t, (_e, cx) => this.release(r.terminal, cx))));
+  }
+
+  /**
+   * @param {Theme} t
+   * @param {ShepherdEvent} e
+   */
+  event(t, e) {
+    const open = this.open.has(e.id);
+    const color = e.type === "done" ? t.done : e.type === "blocked" ? t.blocked : e.type === "error" ? t.ansi1 : t.muted;
+    const where = e.dropped ? "dropped" : e.batch === null ? "held" : `#${e.batch}`;
+    const lines = String(e.reply ?? "")
+      .replace(/\n+$/, "")
+      .split("\n");
+    const hasReply = lines.length > 0 && lines[0] !== "";
+    return v_flex()
+      .id(`shepherd-event-${e.id}`)
+      .flex_none()
+      .mx(4)
+      .px(6)
+      .rounded(6)
+      .cursor_pointer()
+      .hover((h) => h.bg(t.hover))
+      .on_click((_e, cx) => {
+        open ? this.open.delete(e.id) : this.open.add(e.id);
+        cx.notify();
+      })
+      .child(
+        h_flex()
+          .h(22)
+          .gap(6)
+          .items_center()
+          .child(div().w(10).flex_none().text_size(10).text_color(t.dim).child(open ? "▾" : "▸"))
+          .child(div().flex_none().text_size(10.5).text_color(t.dim).child(clock(e.at)))
+          .child(div().w(46).flex_none().text_size(11).font_semibold().text_color(color).child(e.type))
+          .child(div().flex_none().max_w(130).truncate().text_color(t.foreground).child(e.name ?? e.terminal))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(summary(e)))
+          .child(div().flex_none().text_size(10.5).text_color(e.dropped ? t.blocked : t.dim).child(where)),
+      )
+      .when(open, (el) =>
+        el.child(
+          v_flex()
+            .pl(16)
+            .pb(6)
+            .gap(3)
+            .text_size(11.5)
+            .child(div().text_color(t.dim).child([e.terminal, e.agent, e.kind, e.via, e.turn ? `turn ${e.turn}` : "", e.truncated ? "reply cut to its last 4000 characters" : ""].filter(Boolean).join(" · ")))
+            .when(Boolean(e.msg), (el) => el.child(div().text_color(t.muted).child(e.msg)))
+            .when(Boolean(e.enrichError), (el) => el.child(div().text_color(t.ansi1).child(`details failed: ${e.enrichError}`)))
+            .children((e.permissions ?? []).map((r) => div().text_color(t.blocked).child(`${r.title} (${(r.options ?? []).map((o) => o.name).join(", ")})`)))
+            .when(hasReply, (el) =>
+              el.child(
+                v_flex()
+                  .px(8)
+                  .py(5)
+                  .rounded(6)
+                  .bg(t.surface)
+                  .font_family(/** @type {string} */ (settings().font_family) ?? "JetBrains Mono")
+                  .text_size(11)
+                  .text_color(t.muted)
+                  // The end of a reply says the most: a TUI member's is the tail of its screen.
+                  .when(lines.length > REPLY_LINES, (el) => el.child(div().text_color(t.dim).child(`… ${lines.length - REPLY_LINES} earlier lines`)))
+                  .children(lines.slice(-REPLY_LINES).map((l) => div().truncate().child(l || " "))),
+              ),
+            ),
+        ),
+      );
+  }
+
+  /** @param {Theme} t */
+  composer(t) {
+    return h_flex()
+      .flex_none()
+      .p(8)
+      .gap(8)
+      .items_center()
+      .border_t(1)
+      .border_color(t.border)
+      .child(
+        div()
+          .id("shepherd-input")
+          .flex_1()
+          .min_w(0)
+          .h(28)
+          .px(10)
+          .flex()
+          .items_center()
+          .rounded(7)
+          .border_1()
+          .border_color(this.typing ? t.accent : t.input)
+          .bg(t.background)
+          .cursor_text()
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .child(Input.new(this.input).h_full().w_full().text_size(12.5).text_color(t.foreground)),
+      )
+      .child(this.button("shepherd-send", "Send", t, (_e, cx) => this.submit(cx), "primary"));
+  }
+
+  /**
+   * Nothing attached: the picker when there are several shepherds, else how to start one.
+   * @param {Theme} t
+   * @param {Terminal[]} shepherds
+   */
+  picker(t, shepherds) {
+    if (!shepherds.length) {
+      return v_flex()
+        .flex_1()
+        .min_h(0)
+        .p(14)
+        .gap(10)
+        .items_start()
+        .child(div().text_color(t.foreground).child("No shepherd is running."))
+        .child(div().text_size(11.5).text_color(t.dim).child("A shepherd is an agent that runs other agents toward a goal. Start one from the spawn dialog, or run `herdr-swarm spawn <agent> --shepherd --task \"<goal>\"` in a terminal."))
+        .child(this.button("shepherd-start", "Start shepherd", t, () => run("mod.open", { name: "acp-new" }), "primary"));
+    }
+    return v_flex()
+      .id("shepherd-picker")
+      .flex_1()
+      .min_h(0)
+      .py(4)
+      .overflow_y_scrollbar()
+      .child(this.title(t, "Shepherds", String(shepherds.length)))
+      .children(
+        shepherds.map((k) =>
+          h_flex()
+            .id(`shepherd-pick-${k.address}`)
+            .h(26)
+            .flex_none()
+            .mx(4)
+            .px(6)
+            .gap(6)
+            .items_center()
+            .rounded(6)
+            .cursor_pointer()
+            .hover((h) => h.bg(t.hover))
+            .on_click((_e, cx) => {
+              this.picked = k.address;
+              cx.notify();
+            })
+            .child(this.dot(t, k.status ?? null))
+            .child(div().flex_none().max_w(90).truncate().text_size(11).text_color(t.muted).child(agentOf(k)))
+            .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(nameOf(k)))
+            .child(div().flex_none().text_size(11).text_color(t.dim).child(k.address)),
+        ),
+      );
+  }
+
+  // ---- the Adopt popup ----------------------------------------------------------
+
+  /**
+   * Live agents the shepherd could take: not itself, not a shepherd, not
+   * already its member. One that belongs to another live shepherd is listed
+   * but cannot be taken; a label naming a shepherd that is gone counts for nothing.
+   * @returns {{ t: Terminal, with: string | null }[]}
+   */
+  candidates() {
+    const live = all().filter((k) => k.state === "live");
+    const shepherds = new Set(live.filter(isShepherd).map((k) => k.address));
+    const q = this.filter;
+    return live
+      .filter((k) => k.address !== this.adopting && !shepherds.has(k.address) && (isBridge(k) || Boolean(k.status)))
+      .map((k) => ({ t: k, label: k.labels?.["herdr.swarm.shepherd"] }))
+      .map(({ t, label }) => ({ t, with: label && shepherds.has(label) ? label : null }))
+      .filter(({ t, with: owner }) => t.parent !== this.adopting && owner !== this.adopting)
+      .filter(({ t }) => !q || `${agentOf(t)} ${nameOf(t)} ${t.address}`.toLowerCase().includes(q));
+  }
+
+  /**
+   * @param {Terminal} k
+   * @param {Context} cx
+   */
+  adopt(k, cx) {
+    const shepherd = this.adopting;
+    cx.spawn(async (cx) => {
+      try {
+        await this.bridgeCall(shepherd, "shepherd.adopt", { terminal: k.address });
+        closeOverlay(props()?.overlay);
+      } catch (e) {
+        this.error = String(/** @type {Thrown} */ (e)?.message ?? e);
+      }
+      cx.notify();
+    });
+  }
+
+  /** @param {Theme} t */
+  adoptView(t) {
+    const list = this.candidates();
+    return v_flex()
+      .id("root")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => this.key(e, cx))
+      .size_full()
+      .min_h(0)
+      .p(10)
+      .gap(8)
+      .bg(t.popover)
+      .text_color(t.foreground)
+      .text_size(12.5)
+      .child(h_flex().items_center().child(div().flex_1().font_semibold().child(`Adopt into ${this.adopting}`)).child(div().text_size(11).text_color(t.dim).child("Esc")))
+      .child(
+        div()
+          .id("shepherd-filter")
+          .h(26)
+          .flex_none()
+          .px(8)
+          .flex()
+          .items_center()
+          .rounded(6)
+          .border_1()
+          .border_color(this.typing ? t.accent : t.input)
+          .bg(t.background)
+          .cursor_text()
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .child(Input.new(this.input).h_full().w_full().text_size(12).text_color(t.foreground)),
+      )
+      .when(Boolean(this.error), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.ansi1).child(this.error)))
+      .when(!list.length, (el) => el.child(div().px(4).text_size(11.5).text_color(t.dim).child(this.filter ? "No agent matches." : "No other agent is running.")))
+      .child(
+        v_flex()
+          .id("shepherd-candidates")
+          .flex_1()
+          .min_h(0)
+          .gap(1)
+          .overflow_y_scrollbar()
+          .children(
+            list.map(({ t: k, with: owner }) =>
+              h_flex()
+                .id(`shepherd-candidate-${k.address}`)
+                .h(26)
+                .flex_none()
+                .px(6)
+                .gap(6)
+                .items_center()
+                .rounded(6)
+                .when(!owner, (el) => el.cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.adopt(k, cx)))
+                .child(this.dot(t, k.status ?? null))
+                .child(div().flex_none().max_w(90).truncate().text_size(11).text_color(t.muted).child(agentOf(k)))
+                .child(div().flex_1().min_w(0).truncate().text_color(owner ? t.dim : t.foreground).child(nameOf(k)))
+                .child(div().flex_none().text_size(11).text_color(t.dim).child(owner ? `with ${owner}` : k.address)),
+            ),
+          ),
+      );
+  }
+
+  /** @param {Context} cx */
+  render(cx) {
+    const t = /** @type {Theme} */ (theme());
+    if (this.adopting) return this.adoptView(t);
+    const shepherds = all().filter(isShepherd);
+    const target = this.target(shepherds);
+    if (target !== this.address) this.attach(target, cx);
+    const s = this.model.state;
+    const sh = this.model.shepherd;
+    const term = this.term();
+    const ended = this.phase === "ended" || this.model.ended || (Boolean(term) && term.state !== "live");
+    const st = ended ? "ended" : this.phase === "connected" ? (s.status?.state ?? "idle") : "idle";
+    const trouble = this.error || s.error || (this.model.exit ? `bridge exited: ${this.model.exit.reason ?? this.model.exit.code}` : null);
+    const waiting = ended ? [] : sh.members.filter((m) => m.status === "blocked" || m.status === "error");
+    const needs = !ended && (waiting.length > 0 || s.pendingPermissions?.length > 0);
+    const rows = ended ? [] : this.rows();
+    const events = [...sh.events].reverse();
+    const root = v_flex()
+      .id("root")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => this.key(e, cx))
+      .size_full()
+      .min_h(0)
+      .bg(t.chrome)
+      .text_color(t.foreground)
+      .text_size(12.5);
+    if (!this.address) {
+      return root.child(h_flex().h(36).flex_none().px(10).items_center().border_b(1).border_color(t.border).child(div().font_semibold().child("Shepherd"))).child(this.picker(t, shepherds));
+    }
+    return root
+      .child(this.header(t, st, ended, !props()?.terminal && shepherds.length > 1))
+      .when(Boolean(trouble), (el) => el.child(div().flex_none().px(10).py(4).text_size(11.5).bg(`${t.ansi1}22`).text_color(t.ansi1).truncate().child(trouble)))
+      .child(
+        v_flex()
+          .id("shepherd-body")
+          .flex_1()
+          .min_h(0)
+          .pb(6)
+          .overflow_y_scrollbar()
+          .child(this.goal(t))
+          .when(needs, (el) => el.child(this.needs(t, waiting)))
+          .child(this.title(t, "Members", String(sh.members.length)))
+          .when(!rows.length, (el) => el.child(div().px(10).text_size(11.5).text_color(t.dim).child(ended ? "This shepherd has ended." : "None yet. The shepherd starts its own; Adopt hands it one that is already running.")))
+          .children(rows.map((r) => this.member(t, r)))
+          .child(this.title(t, "Events", events.length ? String(events.length) : ""))
+          .when(!events.length, (el) => el.child(div().px(10).text_size(11.5).text_color(t.dim).child("Nothing has happened yet.")))
+          .children(events.map((e) => this.event(t, e))),
+      )
+      .when(!ended, (el) => el.child(this.composer(t)));
+  }
+}

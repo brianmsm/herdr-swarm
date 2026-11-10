@@ -402,8 +402,9 @@ This phase is written ahead of its code. Built so far: the watcher
 buffer and event turns, `State.shepherd`, the status rule), and the
 controls: pause and resume, Stop, the cleanup on Kill, adopt and release,
 over the socket and as the commands `stop`, `adopt` and `release`, and the
-agent's side: the shepherd mode of the MCP server and the two templates.
-Not yet: the mods.
+agent's side: the shepherd mode of the MCP server and the two templates,
+and the console (`mods/shepherd`). Not yet: what the `acp` pane, the spawn
+dialog and the swarm board show of a shepherd.
 
 ### Facts this phase rests on
 
@@ -706,6 +707,34 @@ permissions); the members; the event feed; a prompt box; Adopt. It
 renders from `State.shepherd` and the `shepherd.*` notifications. The
 `acp` pane draws an event turn as a collapsed card, and the swarm board
 marks shepherds and shows adopted members under them.
+
+With props `{ terminal }` it attaches to that shepherd. Without, it
+attaches to the only live shepherd (a terminal labelled
+`herdr.swarm.role=shepherd`), shows a picker when there are several, and
+offers the spawn dialog when there is none.
+
+What it does beyond that one connection:
+
+- A permission is held by the bridge of the member that asked, so the
+  console answers it there: for a blocked bridge member it reads the
+  member's `state` once per blocked report and sends `answer_permission`
+  over the member's own socket. When that bridge cannot be reached from
+  the window (another machine), it shows what the `blocked` event listed.
+  A blocked TUI member only gets Open, a peek at its terminal.
+- After Stop it reads `state` again, because nothing announces the events
+  Stop dropped.
+- Kill is `kill` on the socket, armed by a first click; without a
+  connection it is `hc kill`.
+- Adopt opens the mod again as a popup, which lists the live agents that
+  are neither shepherds nor members of this one and sends
+  `shepherd.adopt` with one request of its own. An agent that belongs to
+  another live shepherd is listed and cannot be chosen; a stale label
+  counts for nothing.
+- Under each member it lists the terminals that member started, read from
+  Herdr's `terminals()`. They are not members and have no events.
+
+`tools/mock-bridge.mjs --shepherd` serves a shepherd with scripted members
+and a trickle of events, for working on the console without agents.
 
 ### Not in phase 4
 
