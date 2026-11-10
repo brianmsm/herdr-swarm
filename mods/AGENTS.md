@@ -1,0 +1,44 @@
+# mods
+
+Herdr mods: JavaScript that describes native GPUI elements. The mod contract
+(elements, the `herdr` module, rules) is `~/.config/herdr-app/AGENTS.md`,
+with `gpui-kit.d.ts` and `herdr.d.ts` beside it; Herdr rewrites them on
+every start, so read them there.
+
+## Layout
+
+- `acp/`: the agent pane over one bridge. `main.js` is the UI; `bridge.js`
+  is the socket `Connection` and the `Model` that folds notifications into
+  a transcript. Props `{ terminal }` attach, `{ spawn: {...} }` starts a
+  bridge in the pane's tab.
+- `acp-new/`: the spawn dialog; opens an `acp` tab with `spawn` props.
+- `swarm/`: the swarm board, built on Herdr's live `terminals()`;
+  `bridge.js` is a one-shot `call` per action.
+- Each folder: `main.js`, `mod.json`, `jsconfig.json` (committed),
+  `gpui-kit.d.ts` (written by Herdr, ignored).
+
+## Conventions
+
+- A mod folder is self-contained: `script/install` copies each folder to
+  `~/.config/herdr-app/mods/<name>/`, so a mod cannot import from another
+  folder or from `src/`. Shared code (`Connection`, `spinner.svg`) is
+  copied; keep the copies in step.
+- The repo is the source. Edit here, then `script/install`; Herdr does not
+  hot-reload symlinked folders, and edits in the installed copy are lost.
+- Mods find a bridge by the `herdr.swarm.port` label on its terminal and
+  read its token from `~/.herdr/swarm/<terminal>.token`. They speak
+  `docs/bridge-protocol.md`; a protocol change updates every `bridge.js`
+  and `tools/mock-bridge.mjs`.
+- Plain JS with JSDoc types under a strict `jsconfig.json`; not linted or
+  formatted by eslint or prettier.
+- To check a mod without touching the live setup, copy it to a scratch
+  folder, run `herdr-app check <copy>` (loads it once and writes
+  `gpui-kit.d.ts` there), then `tsc -p <copy>/jsconfig.json`. `script/lint`
+  type-checks a mod only when its `gpui-kit.d.ts` is present in the repo
+  folder.
+- `herdr-app check` renders the initial state only. Try the mod in Herdr
+  too, against `tools/mock-bridge.mjs` (agent `mock` in the spawn dialog)
+  when no real agent is needed.
+- All mods use `"place": "none"`: Herdr 0.1.14 does not dock a mod from its
+  `mod.json` into shipped layouts. They are opened as panes, tabs or
+  dialogs, or docked by a personal layout (`script/dock-swarm`).

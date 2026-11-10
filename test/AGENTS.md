@@ -1,0 +1,38 @@
+# test
+
+## Layout
+
+- `helpers.ts`: `makeSandbox` (temp `HOME`, work dir, a registry file whose
+  agent `fake` is the fake agent, every `HC_*` variable removed),
+  `startBridge` and `connectBridge` (a real `herdr-swarm run` process and a
+  socket client), `TestClient`.
+- `fake-agent.ts`: a scripted ACP agent over stdio. Its behaviour is set by
+  `FAKE_*` environment variables, listed in its header comment.
+- `fake-hc.ts`: `startFakeHc`: an in-process fake herdr-core plus the `hc`
+  shim it writes into the sandbox's `bin/`. Simulates terminals, labels,
+  templates and machines (`--on`, `machine/tX`, `exec`, `file write`,
+  `machine ls`), with and without herdr-swarm installed there.
+- `bridge.test.ts`: the bridge end to end over its socket and PTY.
+- `swarm.test.ts`: the swarm library and `ls` against the fake hc.
+- `mcp.test.ts`: the MCP server through an MCP client over stdio.
+- `ops.test.ts`: the CLI ops' JSON. `remote.test.ts`: driving a fake
+  machine. `install-remote.test.ts`: `script/install-remote` against one.
+- `a2a-server.test.ts` (in-process daemon, SDK client over a real port),
+  `a2a-client.test.ts` (against a scripted SDK server), `a2a-cli.test.ts`
+  (`start`/`status`/`stop` under the fake hc).
+- `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`: unit suites.
+
+## Conventions
+
+- Tests never touch the real `hc`, `~/.herdr` or `~/.config`: build the
+  environment from `makeSandbox().env` and pass it to `startFakeHc` and to
+  every child process.
+- The fake hc records every command line it dispatched
+  (`fake.state.commands`, `fake.machine(name).commands`): assert on those
+  to check which route was taken.
+- A new `hc` command or flag used by `src/` needs the fake to implement it
+  first; an unknown command fails the test, by design.
+- Suites start real processes; the vitest timeout is 30 s per test and
+  hook.
+- New fake-agent behaviour is a new `FAKE_*` variable, documented in the
+  header comment.
