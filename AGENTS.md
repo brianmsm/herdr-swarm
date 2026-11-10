@@ -68,7 +68,7 @@ the swarm, and bridges it to A2A agents outside Herdr. One bundle:
   and model). `mods/acp-new/`: the spawn dialog. `tools/mock-bridge.mjs`:
   a protocol mock for mod development. `script/install` copies the mods
   into `~/.config/herdr-app/mods/` (Herdr does not hot-reload symlinks).
-- `script/`: `build`, `test`, `lint`, `install`, `install-remote`.
+- `script/`: `build`, `test`, `lint`, `install`, `dock-swarm`, `install-remote`.
 
 ## Commands
 

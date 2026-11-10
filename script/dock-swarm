@@ -1,0 +1,57 @@
+#!/usr/bin/env node
+// Dock the Swarm board on the right of the Herdr window.
+//
+// Herdr 0.1.14 does not act on `place` in a mod's mod.json for its shipped
+// layouts: a new mod folder docks nothing, at start or while Herdr runs, and
+// a shipped layout's structure cannot change. The documented way is a
+// personal layout. This copies `main` to `layouts/main-swarm.json` (through
+// `layout.clone` when Herdr runs, so the person's clicks come along and the
+// clone shows at once; else a file copy, picked up at the next start) and
+// adds a 320 px column on the right that holds the swarm mod.
+//
+// Idempotent: an existing main-swarm.json is the person's and is left alone.
+// Undo: delete that file; `ctrl-shift-l` switches layouts meanwhile.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+
+const NAME = "main-swarm";
+const WIDTH = 320;
+const home = process.env.HERDR_APP_HOME || path.join(os.homedir(), ".config", "herdr-app");
+const layouts = path.join(home, "layouts");
+const file = path.join(layouts, `${NAME}.json`);
+
+if (fs.existsSync(file)) {
+  console.log(`layout ${NAME} already there: ${file}`);
+  process.exit(0);
+}
+
+const running = (() => {
+  try {
+    execFileSync("herdr-app", ["status"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+if (running) {
+  const out = execFileSync("herdr-app", ["do", "layout.clone", "--name", "main", "--as", NAME], { encoding: "utf8" });
+  if (!fs.existsSync(file)) throw new Error(`layout.clone did not write ${file}: ${out.trim()}`);
+} else {
+  const main = path.join(layouts, "main.json");
+  if (!fs.existsSync(main)) {
+    console.log(`no ${main} yet: start Herdr once, then run script/dock-swarm`);
+    process.exit(0);
+  }
+  fs.copyFileSync(main, file);
+}
+
+const layout = JSON.parse(fs.readFileSync(file, "utf8"));
+if (layout.type !== "row" || !Array.isArray(layout.children)) throw new Error(`${file}: the root is not a row; add the swarm block by hand`);
+// A plain block: a layout block has no title bar of its own, the board draws its header.
+layout.children.push({ id: "swarm", type: "block", size: { px: WIDTH }, min: 240, max: 640, background: "chrome", content: { mod: "swarm" } });
+fs.writeFileSync(file, JSON.stringify(layout, null, 2) + "\n");
+console.log(`docked swarm on the right of layout ${NAME}: ${file}${running ? " (shown now)" : " (shows at the next start)"}`);
