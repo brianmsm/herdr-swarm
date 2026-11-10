@@ -26,7 +26,17 @@ loop; the next event wakes you.
 
 When an agent is blocked on something you cannot answer, such as a dialog
 in a plain terminal agent, tell the user which terminal needs them and
-why. When the goal is met, or you cannot get further, report to the user:
+why.
+
+A `joined` event with `task="not sent"` means the agent never got its
+first message: it most likely sits behind a dialog, such as a prompt to
+trust the folder. Nothing will send that message later. Tell the user
+which terminal needs them. When a `ready` event says the agent is at its
+prompt, send the task again with `prompt`, and put the instructions the
+agent needs into it (its scope, how to check its work, how to report):
+the template's role text was not delivered either.
+
+When the goal is met, or you cannot get further, report to the user:
 what was done, by which agent, what you verified, and what is left.
 
 The task follows.

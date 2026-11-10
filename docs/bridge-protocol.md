@@ -278,7 +278,7 @@ Member = {
 Event = {
   id: number,                       // counts up from 1 per bridge
   at: number,                       // ms since the epoch
-  type: "joined"|"left"|"done"|"blocked"|"error"|"exit",
+  type: "joined"|"left"|"ready"|"done"|"blocked"|"error"|"exit",
   terminal, name, agent, kind, via, // the member, as in Member
   batch: number|null,               // the shepherd turn that delivered it;
                                     // null while buffered
@@ -291,8 +291,11 @@ Event = {
   permissions?: { requestId: string, title: string,
                   options: { optionId: string, name: string, kind: string }[] }[],
                                     // blocked, kind permission, bridge member
+  task?: "not sent",                // joined, ready: hc could not send the member
+                                    // its first message (template body and task)
   reason?: string,                  // exit: hc's reason ("exited", "killed", ...)
                                     //       or "removed"
+                                    // joined with task: why hc did not send
   exitCode?: number|null,           // exit
   enrichError?: string              // fetching reply or permissions failed
 }
@@ -300,9 +303,20 @@ Event = {
 
 `reply` is the agent text of the member's last turn for a bridge and the
 tail of the screen for a TUI member. A member whose status becomes
-`working` or `idle` changes `members` and produces no event. The
-shepherd's own terminal is never a member and never the subject of an
-event.
+`working` or `idle` changes `members` and produces no event, with one
+exception, `ready`. The shepherd's own terminal is never a member and
+never the subject of an event.
+
+A member started from a template gets the template's body and its task as
+one first message, typed by hc once the program reports a status. A
+program that reports none (a TUI behind a dialog) never gets it: hc gives
+up after 60 s, records `first_message: {sent: false, reason}` on the
+terminal and does not try again. The `joined` event of such a member
+carries `task: "not sent"` and hc's `reason`. When the member then reports
+its first status and that status is `idle`, one `ready` event follows,
+also with `task: "not sent"`: the member is at its prompt and has no
+task. A first status of `working` or `done` means the task arrived some
+other way, and nothing follows. `ready` has no other use.
 
 ### Delivery
 
@@ -333,6 +347,14 @@ All 119 tests pass.
 </swarm-events>
 ```
 
+A member whose first message hc could not send, and the same member once
+it is at its prompt:
+
+```
+<event type="joined" terminal="t15" name="ui" agent="claude-tui" kind="tui" via="child" task="not sent" reason="it never reported its status, so it may be showing a dialog; check its screen (hc read t15), then hc send t15"/>
+<event type="ready" terminal="t15" name="ui" agent="claude" kind="tui" via="child" task="not sent"/>
+```
+
 Rules:
 
 - One `<swarm-events count="N">` block, N the number of events, events in
@@ -340,7 +362,7 @@ Rules:
   trailing newline after `</swarm-events>`.
 - Every `<event>` has `type`, `terminal`, `agent`, `kind` and `via`, in
   that order with `name` after `terminal` when the member has one. Then,
-  when present, in this order: `turn`, `blocked`, `msg`, `reason`, `code`
+  when present, in this order: `turn`, `blocked`, `msg`, `task`, `reason`, `code`
   (`exitCode`; left out when null), `truncated="true"`, `enrich-error`.
   On a `done` event `msg` is left out.
 - An event with no body is self-closing, with no space before `/>`. The

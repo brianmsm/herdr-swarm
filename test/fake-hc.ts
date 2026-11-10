@@ -7,6 +7,12 @@
  * mimic hc 0.1.18 (the event stream: 0.1.19) so `src/` never special-cases
  * tests.
  *
+ * Templates: `hc run <template> "<task>"` waits for the program's first status
+ * report and pastes the template body plus the task. A program that reports
+ * none within `fake.settings.statusWaitMs` gets `first_message: {sent: false,
+ * reason}` on its record, and the message is never sent, as with hc and a
+ * program behind a dialog.
+ *
  * Events: `hc events [--json] [--terminal t] [--children-of t] [--label k=v]...`
  * prints a snapshot line `{channel: null, seq, terminals}` and then one
  * `{"jsonrpc": "2.0", "method": "event", "params": {type, terminal, seq, data}}`
@@ -146,7 +152,18 @@ export interface FakeHc {
   eventStreams(): string[][];
   /** End every open `hc events` stream at once, as a core restart does; terminals stay. */
   endEventStreams(): void;
+  /**
+   * How long a template launch waits for the program's first status report
+   * before it gives up on the first message (default 5 s; hc: up to 60 s). A
+   * launch that gives up records `first_message: {sent: false, reason}` on the
+   * terminal, as hc does for a program behind a dialog, and never sends it.
+   */
+  settings: FakeSettings;
   close(): Promise<void>;
+}
+
+export interface FakeSettings {
+  statusWaitMs: number;
 }
 
 class FakeError extends Error {
@@ -416,6 +433,7 @@ class Core {
   private readonly socketPath: string;
   private readonly cores: Map<string, Core>;
   private readonly hub: EventHub;
+  private readonly settings: FakeSettings;
 
   constructor(
     name: string,
@@ -425,7 +443,9 @@ class Core {
     socketPath: string,
     cores: Map<string, Core>,
     hub: EventHub,
+    settings: FakeSettings,
   ) {
+    this.settings = settings;
     this.name = name;
     this.home = home;
     this.env = env;
@@ -692,10 +712,12 @@ class Core {
     const reported = await this.until(
       t,
       () => t.status !== null || t.state === "finished",
-      STATUS_WAIT_MS,
+      this.settings.statusWaitMs,
     );
     if (!reported || t.state === "finished") {
-      return { sent: false, reason: t.state === "finished" ? "exited" : "no status report" };
+      // hc 0.1.19's words for a program that never reported.
+      const silent = `it never reported its status, so it may be showing a dialog; check its screen (hc read ${t.address}), then hc send ${t.address}`;
+      return { sent: false, reason: t.state === "finished" ? "exited" : silent };
     }
     const from = caller ?? "hc";
     const text = `<hc from="${from}" reach="hc send ${from} when done or stuck">${template.body}\n\n${task}</hc>`;
@@ -1232,6 +1254,7 @@ export async function startFakeHc(
 
   const cores = new Map<string, Core>();
   const hub = new EventHub();
+  const settings: FakeSettings = { statusWaitMs: STATUS_WAIT_MS };
   const local = new Core(
     "",
     home,
@@ -1240,6 +1263,7 @@ export async function startFakeHc(
     socketPath,
     cores,
     hub,
+    settings,
   );
   cores.set("", local);
   for (const [name, machine] of Object.entries(opts.machines ?? {})) {
@@ -1278,6 +1302,7 @@ export async function startFakeHc(
         socketPath,
         cores,
         hub,
+        settings,
       ),
     );
   }
@@ -1353,6 +1378,7 @@ export async function startFakeHc(
     },
     eventStreams: () => [...hub.streams].map((s) => [...s.args]),
     endEventStreams: () => hub.endAll(),
+    settings,
     close: async () => {
       hub.endAll();
       await Promise.all([...cores.values()].map((c) => c.close()));

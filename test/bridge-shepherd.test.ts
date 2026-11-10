@@ -3,7 +3,7 @@
  * hc terminal, with probe programs (TUI members) and real bridges under it.
  */
 import { execFile, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -335,6 +335,61 @@ describe("shepherd bridge", () => {
       text: "how is it going?",
       source: "socket",
     });
+  });
+
+  it("tells the agent that a template member's task was not sent, and when it is ready", async () => {
+    // A template whose program reports nothing until told, as a TUI behind a dialog.
+    const program = path.join(sb.dir, "silent-probe.cjs");
+    writeFileSync(program, PROBE);
+    const templates = path.join(fake.home, ".config", "herdr-core", "templates");
+    mkdirSync(templates, { recursive: true });
+    writeFileSync(
+      path.join(templates, "dialog.md"),
+      `---\nname: dialog\ncommand: "${process.execPath}" "${program}"\n---\nYou are a TUI.\n`,
+    );
+    const s = await shepherd();
+    fake.settings.statusWaitMs = 300;
+    let ui: string;
+    try {
+      const started = await fake.run(["dialog", "fix it"], ["--no-notify", "--name", "ui"], s.me);
+      ui = started.address as string;
+    } finally {
+      fake.settings.statusWaitMs = 5000;
+    }
+    const reason = `it never reported its status, so it may be showing a dialog; check its screen (hc read ${ui}), then hc send ${ui}`;
+    await s.ended(1);
+    expect(s.starts()[0]!.text).toBe(
+      [
+        '<swarm-events count="1">',
+        `<event type="joined" terminal="${ui}" name="ui" agent="dialog" kind="tui" via="child" task="not sent" reason="${reason}"/>`,
+        "</swarm-events>",
+      ].join("\n"),
+    );
+    await s.status("done");
+
+    // The dialog is cleared: `idle`, which is silent for any other member, wakes the shepherd.
+    tell(ui, "idle");
+    await s.ended(2);
+    expect(s.starts()[1]).toMatchObject({ turn: 2, source: "event" });
+    expect(s.starts()[1]!.text.split("\n")[1]).toBe(
+      `<event type="ready" terminal="${ui}" name="ui" agent="probe" kind="tui" via="child" task="not sent"/>`,
+    );
+    const state = await delivered(s, 2);
+    expect(state.shepherd!.events).toMatchObject([
+      { type: "joined", terminal: ui, task: "not sent", reason, batch: 1 },
+      { type: "ready", terminal: ui, task: "not sent", batch: 2 },
+    ]);
+    const notified = s.c.received
+      .filter((m) => m.method === "shepherd.event")
+      .map((m) => (m.params as { event: ShepherdEvent }).event);
+    expect(notified.map((e) => [e.type, e.task])).toEqual([
+      ["joined", "not sent"],
+      ["ready", "not sent"],
+    ]);
+    // Once.
+    tell(ui, "idle");
+    await sleep(300);
+    expect((await s.state()).shepherd!.events).toHaveLength(2);
   });
 
   it("runs queued prompts first, then five finished children as one turn", async () => {

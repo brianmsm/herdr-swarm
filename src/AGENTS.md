@@ -32,7 +32,8 @@
   labelled `herdr.swarm.shepherd`) followed through two `hc events`
   processes: the member map, the `SwarmEvent`s with their fetched details,
   restart and reconciliation, adopt (and what it refuses), release,
-  interrupt. Also
+  interrupt, and hc's `first_message` of a template member (`joined` with
+  `task`, then `ready`). Also
   `formatEventPrompt`, the text of an event turn.
 - `remote.ts`: driving a bridge on another machine by running
   `herdr-swarm <op> tX --json` there with `hc exec --on`.

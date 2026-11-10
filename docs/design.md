@@ -434,6 +434,14 @@ finished_ms, reason, signal}`), `removed`. The underlying
   A finished terminal's record has `status: null` and a `reason` of
   `exited` or `killed`.
 - `hc label <t> key=` removes a label.
+- A template launch (`hc run <template> "<task>"`) types its first message
+  once the program reports a status, and waits up to 60 s for that. A
+  Claude Code TUI that starts behind its "trust this folder" dialog
+  reports none: `hc run` returns `first_message: {sent: false, reason}`,
+  `hc get` keeps it, `status` stays absent, and hc never sends the message
+  later. Once a person clears the dialog the program reports `idle`, at
+  an empty prompt. Whether hc emits an event when it records
+  `first_message` was not checked; the watcher reads it with `hc get`.
 - hc sets `parent` once, at start. A running terminal cannot be given a
   new parent.
 - Not verified: members on another machine. Whether events and the kill
@@ -507,13 +515,15 @@ an event.
 
 ### Events
 
-The watcher turns hc events into six kinds. `working` and `idle` are
-tracked on the member and produce nothing.
+The watcher turns hc events into seven kinds. `working` and `idle` are
+tracked on the member and produce nothing, except for the one `idle`
+that is `ready`.
 
 | Event     | When                                              | Carries                                                  |
 | --------- | ------------------------------------------------- | -------------------------------------------------------- |
-| `joined`  | a child is created, or a terminal gains the label | the member                                               |
+| `joined`  | a child is created, or a terminal gains the label | the member; `task: "not sent"` and hc's reason, see below |
 | `left`    | an adopted member loses the label                 | the member                                               |
+| `ready`   | a member whose task was not sent reports `idle`   | `task: "not sent"`                                       |
 | `done`    | a member's status becomes `done`                  | status msg, turn, the reply                              |
 | `blocked` | a member's status becomes `blocked`               | kind, status msg, a bridge's pending permission requests |
 | `error`   | a member's status becomes `error`                 | status msg                                               |
@@ -526,6 +536,29 @@ its agent and kind. hc repeats status reports; `done` is an event only
 when the status becomes `done`, `blocked` and `error` when the status or
 its message changes. An `exit` whose terminal was removed without a
 `finished` event has the reason `removed`.
+
+A template child that reports no status may be behind a dialog, and hc
+then gives up on its first message (see the facts above). hc says so only
+on the terminal's record, up to 60 s after the start, so the `joined` of
+a template member without a status waits longer: after the settle time
+the watcher reads `hc get` every 3 s until `first_message` is there, the
+member reports a status, or the terminal is 70 s old. When hc could not send,
+`joined` carries `task: "not sent"` and hc's reason. The shepherd's own
+`spawn` call returns at about the same time, since it waits for `hc run`,
+so the wait delays no turn. A watcher that finds such a member in a
+snapshot reads the same from the record.
+
+`idle` is otherwise silent, which left such a member stranded: the person
+clears the dialog, the member reports `idle` at an empty prompt, and
+nothing woke the shepherd. So the first status of a member whose task was
+not sent, when it is `idle`, is the `ready` event, once. The watcher
+looks the record up at that moment too, in case hc gave up after the last
+look. A first status of `working` or `done` means the task arrived (a
+person typed it, or an agent sent it), and nothing is added. The
+shepherd's instructions say what to do: name the terminal to the user at
+`joined`, and at `ready` send the task again with `prompt`, with the
+instructions the member needs, because the template's body was not
+delivered either.
 
 Details are fetched before the event is handed on, one event at a time,
 so events keep their order:
@@ -709,7 +742,10 @@ events, its reply is the screen tail, and prompts reach it through
 `hc send`. What the shepherd cannot do is answer its permission dialog:
 there is no tool that presses keys. A blocked TUI member is escalated to
 the person, by the agent in its reply and by the shepherd mod's "Needs
-you" list.
+you" list. A dialog at startup is not even a `blocked` status: the member
+reports nothing, and the shepherd learns of it from `joined` with
+`task: "not sent"` and of its end from `ready` (see "Events"). Such a
+member is not in the "Needs you" list, which goes by status.
 
 ### Nested shepherds
 

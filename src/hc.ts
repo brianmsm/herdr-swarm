@@ -19,7 +19,12 @@ export interface HcTerminal {
   exit_code?: number | null;
   reason?: string | null;
   turn?: number;
-  first_message?: Record<string, unknown>;
+  /**
+   * A template launch with a task, once hc sent the first message or gave up
+   * (up to 60 s after the start): `{sent: false, reason}` means the task was
+   * not delivered, and hc does not try again.
+   */
+  first_message?: { sent?: boolean; reason?: string; [key: string]: unknown };
   [key: string]: unknown;
 }
 

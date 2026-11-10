@@ -3,7 +3,7 @@
  * programs (TUI) and real bridges, as children and adopted.
  */
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -81,6 +81,40 @@ async function probe(caller?: string, flags: string[] = []): Promise<string> {
     caller,
   );
   return started.address as string;
+}
+
+/**
+ * A program for a template: the probe, except that hc's first message (a
+ * line holding `<hc`) makes it report `working`, as a TUI that got its task,
+ * and that it ignores what is no state. With the argument `ready` it reports
+ * `idle` at once; without, nothing until told, as a TUI behind a dialog.
+ */
+const TUI = `
+const STATES = ["idle", "working", "blocked", "done", "error"];
+const report = (state) => process.stdout.write("\\x1b]7501;state=" + state + ":app=probe\\x1b\\\\");
+if (process.argv[2] === "ready") report("idle");
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const word = line.trim();
+  if (line.includes("<hc")) report("working");
+  else if (STATES.includes(word)) report(word);
+});
+`;
+
+/** Write the templates `dialog` (silent) and `tui` (ready at once); hc reads them at each launch. */
+function tuiTemplates(): void {
+  const program = path.join(sb.dir, "tui-probe.cjs");
+  writeFileSync(program, TUI);
+  const dir = path.join(fake.home, ".config", "herdr-core", "templates");
+  mkdirSync(dir, { recursive: true });
+  for (const [name, arg] of [
+    ["dialog", ""],
+    ["tui", " ready"],
+  ]) {
+    writeFileSync(
+      path.join(dir, `${name}.md`),
+      `---\nname: ${name}\ncommand: "${process.execPath}" "${program}"${arg}\n---\nYou are a TUI.\n`,
+    );
+  }
 }
 
 /** Type a line into a terminal's program. */
@@ -295,6 +329,107 @@ describe("shepherd watcher", () => {
     tell(child, "exit 0");
     await w.next("exit", child);
     expect(await settled(w)).toEqual([`joined ${child}`, `exit ${child}`]);
+  });
+
+  it("says in joined that hc could not send a template member's task, and ready on its first idle", async () => {
+    tuiTemplates();
+    fake.settings.statusWaitMs = 600;
+    try {
+      const w = await watch({ joinSettleMs: 100, firstMessagePollMs: 50 });
+      const launch = fake.run(["dialog", "fix the bug"], ["--no-notify", "--name", "ui"], w.me);
+      await until(() => w.watcher.members().length === 1, "the member");
+      // Past the settle time, hc is still trying: `joined` waits for its verdict.
+      await sleep(300);
+      expect(w.events).toEqual([]);
+      expect(w.watcher.settling()).toBe(true);
+      const started = await launch;
+      const child = started.address as string;
+      const reason = `it never reported its status, so it may be showing a dialog; check its screen (hc read ${child}), then hc send ${child}`;
+      expect(started.first_message).toEqual({ sent: false, reason });
+      expect((await hcGet(child)).first_message).toEqual({ sent: false, reason });
+
+      const joined = await w.next("joined", child);
+      expect(joined).toMatchObject({
+        terminal: child,
+        name: "ui",
+        agent: "dialog",
+        kind: "tui",
+        via: "child",
+        task: "not sent",
+        reason,
+      });
+      expect(w.watcher.settling()).toBe(false);
+
+      // A watcher that starts now reads the same from its snapshot.
+      const late = await watch({}, w.me);
+      expect(await late.next("joined", child)).toMatchObject({ task: "not sent", reason });
+
+      // The dialog is gone: the member is at its prompt, without a task.
+      tell(child, "idle");
+      const ready = await w.next("ready", child);
+      expect(ready).toMatchObject({ terminal: child, name: "ui", kind: "tui", task: "not sent" });
+      expect(ready.reason).toBeUndefined();
+      await late.next("ready", child);
+
+      // Once: neither a repeated report nor a later turn's end is another.
+      tell(child, "idle");
+      tell(child, "working");
+      tell(child, "idle");
+      await until(() => w.watcher.members()[0]?.turn === 1, "the turn");
+      expect(await settled(w)).toEqual([`joined ${child}`, `ready ${child}`]);
+      expect(await settled(late)).toEqual([`joined ${child}`, `ready ${child}`]);
+    } finally {
+      fake.settings.statusWaitMs = 5000;
+    }
+  });
+
+  it("has nothing to add when the task arrived after all, or was sent", async () => {
+    tuiTemplates();
+    fake.settings.statusWaitMs = 300;
+    try {
+      const w = await watch({ joinSettleMs: 100, firstMessagePollMs: 50 });
+      const silent = (await fake.run(["dialog", "fix it"], ["--no-notify"], w.me))
+        .address as string;
+      expect(await w.next("joined", silent)).toMatchObject({ task: "not sent" });
+      // Its first status is `working`: someone gave it the task.
+      tell(silent, "working");
+      await until(() => w.watcher.working() === 1, "working");
+      tell(silent, "idle");
+      await until(() => w.watcher.members()[0]?.status === "idle", "idle");
+
+      // hc sent this one its first message.
+      const started = await fake.run(["tui", "fix it"], ["--no-notify"], w.me);
+      const fine = started.address as string;
+      expect(started.first_message).toMatchObject({ sent: true });
+      const joined = await w.next("joined", fine);
+      expect(joined.task).toBeUndefined();
+      expect(joined.reason).toBeUndefined();
+      await until(() => w.watcher.working() === 1, "the task at work");
+      tell(fine, "idle");
+      await until(() => w.watcher.working() === 0, "idle");
+      expect(await settled(w)).toEqual([`joined ${silent}`, `joined ${fine}`]);
+    } finally {
+      fake.settings.statusWaitMs = 5000;
+    }
+  });
+
+  it("reports ready when hc gave up after joined went out", async () => {
+    tuiTemplates();
+    fake.settings.statusWaitMs = 500;
+    try {
+      const w = await watch({ joinSettleMs: 50, firstMessagePollMs: 20, firstMessageWaitMs: 150 });
+      const launch = fake.run(["dialog", "fix it"], ["--no-notify"], w.me);
+      await until(() => w.events.length === 1, "joined");
+      // The watcher stopped waiting before hc did: a plain `joined`.
+      expect(w.events[0]).toMatchObject({ type: "joined" });
+      expect(w.events[0]!.task).toBeUndefined();
+      const child = (await launch).address as string;
+      tell(child, "idle");
+      expect(await w.next("ready", child)).toMatchObject({ task: "not sent" });
+      expect(await settled(w)).toEqual([`joined ${child}`, `ready ${child}`]);
+    } finally {
+      fake.settings.statusWaitMs = 5000;
+    }
   });
 
   it("fetches a bridge member's reply and its pending permissions", async () => {
