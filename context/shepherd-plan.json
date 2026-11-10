@@ -69,7 +69,7 @@
     {
       "id": "bridge-shepherd-mode",
       "name": "Shepherd mode in the bridge: batching, sources, status rule",
-      "status": "pending",
+      "status": "complete",
       "priority": 4,
       "blocked_by": "shepherd-watch",
       "output_file": "src/bridge.ts",
