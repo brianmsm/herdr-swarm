@@ -203,7 +203,10 @@ details were fetched.
 ### `shepherd.members {members}`
 
 Shepherd only. The full `Member[]`, sent when a member joins or leaves or
-a member's `status`, `msg` or `turn` changes.
+any field of a member changes: `status`, `msg` and `turn`, and also
+`name`, `agent`, `kind` and `via` (a bridge started from a template
+labels itself only once it runs, so a member can turn from `tui` to
+`bridge`).
 
 ### `shepherd.paused {paused}`
 
@@ -264,7 +267,8 @@ Member = {
   terminal: string,                 // address: "t7" or "machine/t7"
   name: string|null,                // hc name
   agent: string,                    // herdr.swarm.agent label, else status app,
-                                    // else template, else program name
+                                    // else template, else program name,
+                                    // else "unknown"
   kind: "bridge"|"tui",             // bridge: the terminal carries herdr.swarm=acp
   via: "child"|"adopted",
   status: "idle"|"working"|"blocked"|"done"|"error"|null,   // null: none reported

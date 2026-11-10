@@ -398,7 +398,7 @@ Without a shepherd, an orchestrating agent has to call `wait` in a loop,
 which holds its turn open and hides it from the person. With one, the
 agent ends its turn and the next event starts a new one.
 
-This phase is written ahead of its code. Built so far: the watcher
+Everything in this phase is built: the watcher
 (`src/shepherd.ts`), shepherd mode in the bridge (`--shepherd`, the event
 buffer and event turns, `State.shepherd`, the status rule), and the
 controls: pause and resume, Stop, the cleanup on Kill, adopt and release,
@@ -457,7 +457,7 @@ shepherd's own terminal is never a member.
 A member is a bridge (`kind: "bridge"`, its terminal carries
 `herdr.swarm=acp`) or any other terminal (`kind: "tui"`). Its `agent` is
 the label `herdr.swarm.agent`, else the status `app`, else the template,
-else the program name.
+else the program name, else `unknown`.
 
 A shepherd bridge sets `herdr.swarm.role=shepherd` on its own terminal.
 A `herdr.swarm.shepherd` label is stale when the terminal it names is not
@@ -536,8 +536,8 @@ so events keep their order:
 - `blocked` with kind `permission` on a bridge: its pending permission
   requests (request id, title, options), so the agent can call
   `answer_permission` straight from the event.
-- A fetch that fails does not drop the event: it goes out with the status
-  message and the failure in `enrichError`.
+- A fetch that fails, or takes longer than 15 s, does not drop the event:
+  it goes out with the status message and the failure in `enrichError`.
 
 A bridge with queued prompts reports `done` only when its queue empties,
 so a member that runs a burst of turns produces one `done`.

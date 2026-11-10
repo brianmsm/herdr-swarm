@@ -11,8 +11,9 @@
   paths, and the MCP server it injects into the session. With
   `--shepherd`: the `Watcher`, the event buffer and its flush as one
   `event` turn, `State.shepherd`, the waiting status rule, the
-  `shepherd.*` requests (pause, resume, stop, adopt, release), and the
-  interrupt and release of adopted members when it exits (`beginClose`).
+  `shepherd.*` requests (pause, resume, stop, adopt, release), and, when
+  it exits, the interrupt and release of adopted members and the removal
+  of its own role label (`leave`, started by `beginClose`).
 - `rpc-server.ts`: the bridge's TCP line-JSON-RPC server: token auth,
   broadcast.
 - `state.ts`: the merged session snapshot (`State`, `Entry`, `Shepherd`)
@@ -30,7 +31,8 @@
 - `shepherd.ts`: `Watcher`, a shepherd's members (children plus terminals
   labelled `herdr.swarm.shepherd`) followed through two `hc events`
   processes: the member map, the `SwarmEvent`s with their fetched details,
-  restart and reconciliation, adopt, release, interrupt. Also
+  restart and reconciliation, adopt (and what it refuses), release,
+  interrupt. Also
   `formatEventPrompt`, the text of an event turn.
 - `remote.ts`: driving a bridge on another machine by running
   `herdr-swarm <op> tX --json` there with `hc exec --on`.
@@ -66,11 +68,12 @@
 - Dependency direction: `cli.ts` at the top; `mcp.ts`, `ops.ts` and the
   A2A files reach terminals through `swarm.ts`; `swarm.ts` uses `hc.ts`,
   `ctl.ts`, `remote.ts` and `spawn.ts`; `shepherd.ts` uses `hc.ts` and
-  `swarm.ts`. `osc.ts`, `paths.ts`, `ring.ts`,
+  `swarm.ts` (and `util.ts`). `osc.ts`, `paths.ts`, `ring.ts`,
   `stdin.ts`, `rpc-server.ts`, `handlers.ts`, `util.ts` and `version.ts`
   import nothing local. `bridge.ts` reaches `swarm.ts` only through
-  `shepherd.ts`, for its members; `swarm.ts` takes types from `bridge.ts`
-  and `state.ts`, never code.
+  `shepherd.ts`, for its members; `swarm.ts` takes types only from `bridge.ts`
+  and `shepherd.ts`, and from `state.ts` types and the pure `toolCallLine`;
+  `state.ts` takes types from `shepherd.ts`.
 - Three routes to a target, chosen in `swarm.ts`: a terminal labelled
   `herdr.swarm=acp` is a bridge and is driven over its socket; a bridge on
   another machine through `remote.ts`, falling back to hc when herdr-swarm
