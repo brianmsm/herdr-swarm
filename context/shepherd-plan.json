@@ -46,7 +46,7 @@
     {
       "id": "shepherd-watch",
       "name": "The membership and event watcher (src/shepherd.ts)",
-      "status": "pending",
+      "status": "complete",
       "priority": 3,
       "blocked_by": "fake-hc-events",
       "output_file": "src/shepherd.ts",
