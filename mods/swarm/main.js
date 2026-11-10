@@ -352,6 +352,8 @@ export default class Swarm extends View {
       .items_center()
       .border_b(1)
       .border_color(t.border)
+      // A docked layout block has no title bar, so the board names itself.
+      .child(div().flex_none().font_semibold().text_size(12.5).text_color(t.foreground).child("Swarm"))
       .children(
         COUNTED.map((st) =>
           h_flex()

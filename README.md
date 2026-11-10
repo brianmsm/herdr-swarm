@@ -64,15 +64,18 @@ support `agy` inside a third-party coding agent under consumer plans.
 
 - `mods/acp-new`: the spawn dialog (agent, task, permissions, folder).
   Open it with `herdr-app do mod.open --name acp-new`, or bind a key.
-- `mods/swarm`: the swarm board, a sidebar (`place: right`) built on
-  Herdr's live `terminals()`: the swarm as a tree (bridges, their
-  sub-agents, template runs), counts by status, and per row Open (an
-  `acp` tab attached to the bridge), Prompt, Cancel and Kill; a "show
-  finished" toggle lists ended terminals. Herdr docks a new sidebar mod
-  into the shown layout the first time it sees the folder; until then,
-  `herdr-app do pane.split --direction right --mod swarm` opens it.
-  Suggested key: `"mod:swarm": { "ctrl-n": "swarm.new" }` (opens the
-  spawn dialog).
+- `mods/swarm`: the swarm board, a side panel built on Herdr's live
+  `terminals()`: the swarm as a tree (bridges, their sub-agents, template
+  runs), counts by status, and per row Open (an `acp` tab attached to the
+  bridge), Prompt, Cancel and Kill; a "show finished" toggle lists ended
+  terminals. Herdr 0.1.14 ignores a mod's `place` for its shipped layouts,
+  so `script/install` runs `script/dock-swarm` once: it clones the `main`
+  layout to `main-swarm` with a 320 px Swarm panel on the right and shows
+  it. `ctrl-shift-l` cycles layouts; delete
+  `~/.config/herdr-app/layouts/main-swarm.json` to undo. In any layout,
+  `herdr-app do pane.split --direction right --mod swarm` opens the board
+  in the current tab. Suggested key: `"mod:swarm": { "ctrl-n": "swarm.new" }`
+  (opens the spawn dialog).
 - Suggested keys for `keys.json` (not installed for you):
   `"mod:acp": { "cmd-.": "acp.cancel", "cmd-shift-w": "acp.close", "cmd-l": "acp.focus" }`.
 - `tools/mock-bridge.mjs` speaks the bridge protocol without an agent, for
