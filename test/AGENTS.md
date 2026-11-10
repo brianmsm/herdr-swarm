@@ -22,11 +22,14 @@
 - `bridge.test.ts`: the bridge end to end over its socket and PTY.
 - `bridge-shepherd.test.ts`: a `--shepherd` bridge in a fake hc terminal
   with probe and bridge members: event turns, batching, the status rule,
-  `wait` on a shepherd; and the event prompt's text.
+  `wait` on a shepherd; pause and resume, Stop, every exit path's cleanup,
+  adopt and release over the socket, the `stop|adopt|release` commands;
+  and the event prompt's text.
 - `swarm.test.ts`: the swarm library and `ls` against the fake hc.
 - `mcp.test.ts`: the MCP server through an MCP client over stdio.
 - `ops.test.ts`: the CLI ops' JSON. `remote.test.ts`: driving a fake
-  machine. `install-remote.test.ts`: `script/install-remote` against one.
+  machine, a shepherd there included. `install-remote.test.ts`:
+  `script/install-remote` against one.
 - `a2a-server.test.ts` (in-process daemon, SDK client over a real port),
   `a2a-client.test.ts` (against a scripted SDK server), `a2a-cli.test.ts`
   (`start`/`status`/`stop` under the fake hc).

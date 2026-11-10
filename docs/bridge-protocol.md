@@ -105,7 +105,9 @@ cascade.
 ### Shepherd requests
 
 On a bridge that is not a shepherd each of these fails with `-32602`
-(`not a shepherd`).
+(`not a shepherd`). `shepherd.stop`, `shepherd.adopt` and
+`shepherd.release` need the session (`-32003 no_session` before it is
+ready and once the bridge is closing); pause and resume do not.
 
 #### `shepherd.pause` / `shepherd.resume`
 
@@ -128,6 +130,15 @@ killed. Result:
 A member whose interrupt fails is listed in `failed`; the request still
 succeeds. `shepherd.resume` restarts delivery afterwards.
 
+The cleared events stay in `Shepherd.events` with `dropped: true` and
+`batch: null`, and `Shepherd.pending` goes to 0; no notification says so,
+a client reads `state`. An event that arrives after the clear (an
+interrupted member reporting `done`, say) is buffered as usual and waits
+for the resume. The `stopped` report goes out once: after the members
+were interrupted, or at the end of the cancelled turn when that comes
+later. A prompt still runs while the shepherd is stopped; when one has
+started a turn before the report was due, there is no `stopped` report.
+
 #### `shepherd.adopt {terminal}`
 
 Sets `herdr.swarm.shepherd=<this shepherd>` on the terminal and makes it
@@ -135,7 +146,8 @@ a member. Result: its `Member`. Buffers a `joined` event. Error `-32602`
 with the reason when the terminal is the shepherd itself, is finished or
 unknown, or carries the label of another live shepherd. Adopting a
 terminal that is already a member answers its `Member` and changes
-nothing.
+nothing. A missing or empty `terminal` is `-32602` too, here and for
+`shepherd.release`.
 
 #### `shepherd.release {terminal}`
 

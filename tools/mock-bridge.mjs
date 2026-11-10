@@ -355,6 +355,12 @@ function handle(sock, line) {
     case "kill":
       reply(null);
       return exit(1, "kill");
+    case "shepherd.pause":
+    case "shepherd.resume":
+    case "shepherd.stop":
+    case "shepherd.adopt":
+    case "shepherd.release":
+      return fail(-32602, "not a shepherd");
     default:
       return fail(-32601, "unknown method");
   }

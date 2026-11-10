@@ -23,6 +23,7 @@ import {
   remoteTemplates,
   waitChunkSeconds,
 } from "./remote.ts";
+import type { Member } from "./shepherd.ts";
 import { buildSpawnArgs, buildTemplateArgs, type HcRunOptions } from "./spawn.ts";
 import { toolCallLine, type PermissionRequest, type State } from "./state.ts";
 import { sleep } from "./util.ts";
@@ -569,6 +570,91 @@ export async function pendingPermissions(terminal: string): Promise<PermissionRe
     }),
   );
   return remote === NO_SWARM ? [] : remote.pendingPermissions;
+}
+
+// ---- a shepherd's controls ------------------------------------------------------------
+
+/**
+ * One `shepherd.*` request to the shepherd bridge in `shepherd`: over its
+ * socket here, through `herdr-swarm <op>` on its machine there. There is no
+ * way through hc: only the bridge holds the buffer and the members.
+ */
+async function shepherdRequest<T>(
+  shepherd: string,
+  op: "stop" | "adopt" | "release",
+  terminal?: string,
+): Promise<T> {
+  const info = await hcGet(shepherd);
+  if (!isBridge(info)) throw new Error(`${shepherd} is not a shepherd`);
+  if (isRemote(shepherd))
+    return remoteOp<T>(shepherd, op, terminal === undefined ? [] : [terminal]);
+  try {
+    return (await withBridge(info, (c) =>
+      c.request(`shepherd.${op}`, terminal === undefined ? undefined : { terminal }),
+    )) as T;
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("not a shepherd")) {
+      throw new Error(`${shepherd} is not a shepherd`, { cause: err });
+    }
+    throw err;
+  }
+}
+
+/**
+ * `terminal` as the shepherd's machine names it. A shepherd on a machine is
+ * reached through an exec there, where only that machine's terminals have a
+ * name.
+ */
+function memberAddress(shepherd: string, terminal: string): string {
+  const { machine } = splitAddress(shepherd);
+  if (machine === null) return terminal;
+  const member = splitAddress(terminal);
+  if (member.machine !== machine) {
+    throw new Error(
+      `${terminal} is not on ${machine}: the shepherd ${shepherd} takes terminals of its own machine (${machine}/tX)`,
+    );
+  }
+  return member.terminal;
+}
+
+/** An address the shepherd's machine gave, as it is written here. */
+function fromShepherd(shepherd: string, terminal: string): string {
+  const { machine } = splitAddress(shepherd);
+  return machine === null || isRemote(terminal) ? terminal : `${machine}/${terminal}`;
+}
+
+/** `shepherd.stop`: the members that were interrupted and those that could not be. */
+export interface StopResult {
+  interrupted: string[];
+  failed: { terminal: string; error: string }[];
+}
+
+/**
+ * The soft killswitch of a shepherd: its delivery is paused, its turn and
+ * queue cancelled, its buffered events dropped and every member interrupted.
+ * Nothing is killed.
+ */
+export async function stopShepherd(shepherd: string): Promise<StopResult> {
+  const result = await shepherdRequest<StopResult>(shepherd, "stop");
+  return {
+    interrupted: result.interrupted.map((t) => fromShepherd(shepherd, t)),
+    failed: result.failed.map((f) => ({ ...f, terminal: fromShepherd(shepherd, f.terminal) })),
+  };
+}
+
+/** Make the running `terminal` a member of `shepherd`; the answer is its member record. */
+export async function adopt(shepherd: string, terminal: string): Promise<Member> {
+  const member = await shepherdRequest<Member>(
+    shepherd,
+    "adopt",
+    memberAddress(shepherd, terminal),
+  );
+  return { ...member, terminal: fromShepherd(shepherd, member.terminal) };
+}
+
+/** Let an adopted member of `shepherd` go; nothing happens for a child or a non-member. */
+export async function release(shepherd: string, terminal: string): Promise<void> {
+  await shepherdRequest<null>(shepherd, "release", memberAddress(shepherd, terminal));
 }
 
 // ---- wait -------------------------------------------------------------------------

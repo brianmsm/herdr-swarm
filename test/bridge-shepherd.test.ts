@@ -2,13 +2,19 @@
  * Shepherd mode end to end: a real `herdr-swarm run fake --shepherd` in a fake
  * hc terminal, with probe programs (TUI members) and real bridges under it.
  */
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { formatEventPrompt, type Member, type SwarmEvent } from "../src/shepherd.ts";
+import {
+  formatEventPrompt,
+  SHEPHERD_LABEL,
+  type Member,
+  type SwarmEvent,
+} from "../src/shepherd.ts";
 import type { ShepherdEvent, State } from "../src/state.ts";
 import { prompt, wait } from "../src/swarm.ts";
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
@@ -74,7 +80,7 @@ async function until(cond: () => boolean, what: string, ms = 15_000): Promise<vo
   }
 }
 
-async function probe(caller: string, flags: string[] = []): Promise<string> {
+async function probe(caller?: string, flags: string[] = []): Promise<string> {
   const started = await fake.run(
     [process.execPath, "-e", PROBE],
     ["--no-notify", ...flags],
@@ -100,17 +106,28 @@ interface Shepherd {
   status(state: string, msg?: string, from?: number): Promise<unknown>;
 }
 
-/** A shepherd bridge in its own terminal, and a client on its socket. */
-async function shepherd(env: Record<string, string> = {}): Promise<Shepherd> {
+/** A bridge around the fake agent, which sees `env`, in a terminal of its own under `parent`. */
+async function bridge(
+  env: Record<string, string> = {},
+  flags = "",
+  parent?: string,
+): Promise<string> {
   const assignments = Object.entries(env)
     .map(([k, v]) => `${k}=${v} `)
     .join("");
   const started = await fake.run(
-    ["sh", "-c", `${assignments}exec herdr-swarm run fake --shepherd`],
+    ["sh", "-c", `${assignments}exec herdr-swarm run fake ${flags}`],
     ["--no-notify", "--cwd", sb.work],
+    parent,
   );
   const me = started.address as string;
   await until(() => fake.get(me)?.status?.state === "idle", `${me} to be ready`);
+  return me;
+}
+
+/** A shepherd bridge in its own terminal (a plain one with `flags` ""), and a client on its socket. */
+async function shepherd(env: Record<string, string> = {}, flags = "--shepherd"): Promise<Shepherd> {
+  const me = await bridge(env, flags);
   const port = Number(fake.get(me)!.labels["herdr.swarm.port"]);
   const token = readFileSync(path.join(fake.home, ".herdr", "swarm", `${me}.token`), "utf8");
   const c = new TestClient();
@@ -399,6 +416,344 @@ describe("shepherd bridge", () => {
     const queued = (s.c.notifications("queue") as { queued: number }[]).map((q) => q.queued);
     expect(Math.max(...queued)).toBe(1);
     expect(await wait([s.me], 5)).toMatchObject([{ settled: true, reason: "turn_end" }]);
+  });
+});
+
+/** Poll the shepherd's state until `cond` holds. */
+async function stateUntil(
+  s: Shepherd,
+  cond: (state: State) => boolean,
+  what: string,
+): Promise<State> {
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    const state = await s.state();
+    if (cond(state)) return state;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await sleep(25);
+  }
+}
+
+/** The terminals `hc interrupt` was run on, oldest first. */
+function interrupts(): string[] {
+  return fake.state.commands.filter((c) => c[0] === "interrupt").map((c) => c[1]!);
+}
+
+const execFileAsync = promisify(execFile);
+
+/** `herdr-swarm <args>` from source, under the fake hc: what it printed. */
+async function cli(...args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync(process.execPath, [CLI, ...args], {
+    env: process.env,
+    cwd: sb.work,
+  });
+  return stdout;
+}
+
+describe("shepherd controls", () => {
+  it("holds events while paused and delivers them as one turn on resume", async () => {
+    const s = await shepherd();
+    const kids = [await probe(s.me, ["--name", "a"]), await probe(s.me, ["--name", "b"])];
+    for (const kid of kids) tell(kid, "working");
+    await delivered(s, 2);
+    await s.status("working", "waiting on 2 agents");
+
+    expect(await s.c.call("shepherd.pause")).toBeNull();
+    expect(await s.c.call("shepherd.pause")).toBeNull();
+    expect(s.c.notifications("shepherd.paused")).toEqual([{ paused: true }]);
+    const from = s.c.received.length;
+    tell(kids[0]!, "done one");
+    tell(kids[1]!, "done two");
+    const held = await stateUntil(s, (state) => state.shepherd!.pending === 2, "two held events");
+    expect(held.shepherd!.paused).toBe(true);
+    expect(held.running).toBe(false);
+    await sleep(300);
+    expect(s.starts(from)).toEqual([]);
+
+    // A prompt still runs; at its end the held events keep the shepherd from being done.
+    const { turn } = (await s.c.call("prompt", { text: "anything new?" })) as { turn: number };
+    await s.ended(turn);
+    await s.status("working", "waiting on 0 agents", from);
+    await sleep(200);
+    expect(s.starts(from).map((t) => t.source)).toEqual(["socket"]);
+    expect((await s.state()).shepherd!.pending).toBe(2);
+
+    expect(await s.c.call("shepherd.resume")).toBeNull();
+    expect(await s.c.call("shepherd.resume")).toBeNull();
+    expect(s.c.notifications("shepherd.paused")).toEqual([{ paused: true }, { paused: false }]);
+    await s.ended(turn + 1);
+    await s.status("done", undefined, from);
+    const batch = s.starts(from)[1]!;
+    expect(batch).toMatchObject({ turn: turn + 1, source: "event" });
+    expect(batch.text.split("\n")[0]).toBe('<swarm-events count="2">');
+    for (const kid of kids) expect(batch.text).toContain(`<event type="done" terminal="${kid}"`);
+    const state = await s.state();
+    expect(state.shepherd).toMatchObject({ paused: false, pending: 0 });
+    expect(state.shepherd!.events.filter((e) => e.type === "done").map((e) => e.batch)).toEqual([
+      turn + 1,
+      turn + 1,
+    ]);
+  });
+
+  it("stops: cancels its turns, drops the buffer and interrupts every member, all left alive", async () => {
+    const s = await shepherd({ FAKE_DELAY_MS: "2000" });
+    // Paused, so that the members' `joined` events stay in the buffer.
+    await s.c.call("shepherd.pause");
+    const tui = await probe(s.me, ["--name", "tui"]);
+    const loner = await probe();
+    const slow = await bridge({ FAKE_DELAY_MS: "20000" }, "", s.me);
+    for (const t of [tui, loner]) tell(t, "working");
+    expect(await s.c.call("shepherd.adopt", { terminal: loner })).toMatchObject({
+      terminal: loner,
+      kind: "tui",
+      via: "adopted",
+    });
+    await prompt(slow, "take your time");
+    await stateUntil(
+      s,
+      ({ shepherd: sh }) =>
+        sh!.pending === 3 && sh!.members.filter((m) => m.status === "working").length === 3,
+      "three working members and their joined events",
+    );
+
+    const from = s.c.received.length;
+    const first = (await s.c.call("prompt", { text: "long one" })) as { turn: number };
+    await s.c.notification("turn.start", (p: TurnStart) => p.turn === first.turn);
+    const second = (await s.c.call("prompt", { text: "never runs" })) as { turn: number };
+    const before = interrupts().length;
+
+    const result = (await s.c.call("shepherd.stop")) as {
+      interrupted: string[];
+      failed: unknown[];
+    };
+    expect(result.interrupted.sort()).toEqual([tui, loner, slow].sort());
+    expect(result.failed).toEqual([]);
+    await s.status("idle", "stopped", from);
+    const ends = (s.c.notifications("turn.end") as { turn: number; stopReason: string }[]).filter(
+      (e) => e.turn >= first.turn,
+    );
+    expect(ends).toEqual([
+      { turn: second.turn, stopReason: "cancelled" },
+      { turn: first.turn, stopReason: "cancelled" },
+    ]);
+    // A bridge is interrupted over its socket, anything else through hc.
+    expect(interrupts().slice(before).sort()).toEqual([tui, loner].sort());
+    await until(() => fake.get(slow)?.status?.state === "done", "the slow bridge's cancelled turn");
+    // What the interrupt leads to is news again, held like any other while paused.
+    const state = await stateUntil(s, (st) => st.shepherd!.pending === 1, "the held done event");
+    expect(state).toMatchObject({ running: false, queued: 0, status: { state: "idle" } });
+    expect(state.status.msg).toBe("stopped");
+    expect(state.shepherd!.paused).toBe(true);
+    expect(state.shepherd!.events.map((e) => [e.type, e.batch, e.dropped])).toEqual([
+      ["joined", null, true],
+      ["joined", null, true],
+      ["joined", null, true],
+      ["done", null, undefined],
+    ]);
+    await sleep(300);
+    expect(s.starts(from)).toEqual([{ turn: first.turn, text: "long one", source: "socket" }]);
+    expect(s.statuses(from)).toEqual([{ state: "working" }, { state: "idle", msg: "stopped" }]);
+    expect(fake.get(s.me)!.status).toMatchObject({ state: "idle", msg: "stopped" });
+    for (const t of [s.me, tui, loner, slow]) expect(fake.get(t)!.state).toBe("live");
+    expect(fake.get(loner)!.labels[SHEPHERD_LABEL]).toBe(s.me);
+
+    // A prompt still runs while it is stopped, and its end goes by the usual rule.
+    const mark = s.c.received.length;
+    const third = (await s.c.call("prompt", { text: "still here?" })) as { turn: number };
+    await s.ended(third.turn);
+    await s.status("working", "waiting on 2 agents", mark);
+    expect(s.starts(mark)).toEqual([{ turn: third.turn, text: "still here?", source: "socket" }]);
+
+    // Resume restarts delivery: the events held since the stop, none of the dropped ones.
+    expect(await s.c.call("shepherd.resume")).toBeNull();
+    const batch = (
+      await s.c.notification("turn.start", (p: TurnStart) => p.source === "event", mark)
+    ).params as TurnStart;
+    expect(batch.text.split("\n")[0]).toBe('<swarm-events count="1">');
+    expect(batch.text).toContain(`<event type="done" terminal="${slow}"`);
+    await s.c.call("cancel");
+  });
+
+  const exits: [string, Record<string, string>, (s: Shepherd) => Promise<unknown>][] = [
+    ["the kill request", {}, (s) => s.c.call("kill")],
+    ["the close request", {}, (s) => s.c.call("close")],
+    ["hc kill", {}, (s) => fake.cli(["kill", s.me])],
+    ["its agent's exit", { FAKE_EXIT_ON: "die" }, (s) => s.c.call("prompt", { text: "die" })],
+  ];
+  for (const [how, env, end] of exits) {
+    it(`ends through ${how}: children and grandchildren finish, an adopted member is let go`, async () => {
+      const s = await shepherd(env);
+      const child = await probe(s.me);
+      const grandchild = await probe(child);
+      const loner = await probe();
+      for (const t of [child, grandchild, loner]) tell(t, "working");
+      await s.c.call("shepherd.adopt", { terminal: loner });
+      const state = await stateUntil(s, (st) => st.shepherd!.members.length === 2, "two members");
+      // A grandchild is not a member.
+      expect(state.shepherd!.members.map((m) => m.terminal).sort()).toEqual([child, loner].sort());
+      expect(fake.get(loner)!.labels[SHEPHERD_LABEL]).toBe(s.me);
+      const before = interrupts().length;
+
+      await end(s);
+      await until(() => fake.get(s.me)!.state === "finished", "the shepherd to end");
+      await until(
+        () => fake.get(child)!.state === "finished" && fake.get(grandchild)!.state === "finished",
+        "the cascade",
+      );
+      // Not a child: interrupted and released, never killed.
+      expect(fake.get(loner)!.state).toBe("live");
+      expect(fake.get(loner)!.labels[SHEPHERD_LABEL]).toBeUndefined();
+      expect(interrupts().slice(before)).toEqual([loner]);
+    });
+  }
+
+  it("answers adopt and release by the watcher's rules, and refuses all of it on a plain bridge", async () => {
+    const plain = await shepherd({}, "");
+    expect(plain.hello.bridge.shepherd).toBe(false);
+    for (const method of ["pause", "resume", "stop", "adopt", "release"]) {
+      await expect(plain.c.call(`shepherd.${method}`, { terminal: "t1" })).rejects.toMatchObject({
+        code: -32602,
+        message: "not a shepherd",
+      });
+    }
+    await expect(plain.c.call("shepherd.nothing")).rejects.toMatchObject({ code: -32601 });
+
+    const s = await shepherd();
+    const other = await shepherd();
+    const kid = await probe(s.me);
+    const taken = await probe();
+    const dead = await probe();
+    const stray = await probe(undefined, ["--name", "stray"]);
+    for (const t of [kid, taken, stray]) tell(t, "working");
+    tell(dead, "exit 0");
+    await until(() => fake.get(dead)!.state === "finished", "the dead one");
+    await other.c.call("shepherd.adopt", { terminal: taken });
+
+    const refused: [unknown, RegExp][] = [
+      [{ terminal: s.me }, /is the shepherd itself/],
+      [{ terminal: "t9999" }, /no terminal t9999/],
+      [{ terminal: dead }, /has finished/],
+      [{ terminal: taken }, new RegExp(`already belongs to the shepherd ${other.me}`)],
+      [{}, /terminal must be an address/],
+      [{ terminal: 7 }, /terminal must be an address/],
+    ];
+    for (const [params, message] of refused) {
+      await expect(s.c.call("shepherd.adopt", params)).rejects.toMatchObject({
+        code: -32602,
+        message: expect.stringMatching(message),
+      });
+    }
+    await expect(s.c.call("shepherd.release", {})).rejects.toMatchObject({ code: -32602 });
+
+    const member = await s.c.call("shepherd.adopt", { terminal: stray });
+    expect(member).toEqual({
+      terminal: stray,
+      name: "stray",
+      agent: "probe",
+      kind: "tui",
+      via: "adopted",
+      status: "working",
+      msg: null,
+      turn: expect.any(Number),
+    });
+    expect(fake.get(stray)!.labels[SHEPHERD_LABEL]).toBe(s.me);
+    // The agent learns about its new member: a `joined` event, delivered as a turn.
+    const joined = (
+      await s.c.notification(
+        "shepherd.event",
+        (p: { event: ShepherdEvent }) => p.event.terminal === stray,
+      )
+    ).params as { event: ShepherdEvent };
+    expect(joined.event).toMatchObject({ type: "joined", via: "adopted", name: "stray" });
+    await s.c.notification("turn.start", (p: TurnStart) =>
+      p.text.includes(`<event type="joined" terminal="${stray}" name="stray"`),
+    );
+    // Already a member: the same answer, nothing new.
+    expect(await s.c.call("shepherd.adopt", { terminal: stray })).toEqual(member);
+    expect(await s.c.call("shepherd.adopt", { terminal: kid })).toMatchObject({ via: "child" });
+
+    // Release: nothing for a child or a stranger; an adopted member leaves.
+    expect(await s.c.call("shepherd.release", { terminal: kid })).toBeNull();
+    expect(await s.c.call("shepherd.release", { terminal: "t9999" })).toBeNull();
+    expect(fake.get(kid)!.labels[SHEPHERD_LABEL]).toBeUndefined();
+    expect(await s.c.call("shepherd.release", { terminal: stray })).toBeNull();
+    expect(fake.get(stray)!.labels[SHEPHERD_LABEL]).toBeUndefined();
+    await s.c.notification(
+      "shepherd.event",
+      (p: { event: ShepherdEvent }) => p.event.type === "left" && p.event.terminal === stray,
+    );
+    const state = await s.state();
+    expect(state.shepherd!.members.map((m) => m.terminal)).toEqual([kid]);
+    // The other shepherd's member was never touched.
+    expect(fake.get(taken)!.labels[SHEPHERD_LABEL]).toBe(other.me);
+  });
+
+  it("has stop, adopt and release as commands, and pause and resume through ctl", async () => {
+    const s = await shepherd();
+    const plain = await bridge();
+    const kid = await probe(s.me);
+    const loner = await probe();
+    for (const t of [kid, loner]) tell(t, "working");
+
+    expect(JSON.parse(await cli("adopt", s.me, loner, "--json"))).toEqual({
+      terminal: loner,
+      name: null,
+      agent: "probe",
+      kind: "tui",
+      via: "adopted",
+      status: "working",
+      msg: null,
+      turn: expect.any(Number),
+    });
+    expect(await cli("adopt", s.me, loner)).toBe(`${loner} probe adopted\n`);
+    await delivered(s, 2);
+
+    expect(await cli("ctl", s.me, "shepherd.pause")).toBe("null\n");
+    expect((await s.state()).shepherd!.paused).toBe(true);
+    expect(await cli("ctl", s.me, "shepherd.resume")).toBe("null\n");
+    expect((await s.state()).shepherd!.paused).toBe(false);
+
+    const from = s.c.received.length;
+    const stopped = JSON.parse(await cli("stop", s.me, "--json")) as {
+      interrupted: string[];
+      failed: unknown[];
+    };
+    expect(Object.keys(stopped).sort()).toEqual(["failed", "interrupted"]);
+    expect(stopped.interrupted.sort()).toEqual([kid, loner].sort());
+    expect(stopped.failed).toEqual([]);
+    // Stop pauses on its own.
+    await s.c.notification("shepherd.paused", (p: { paused: boolean }) => p.paused, from);
+    expect(await s.state()).toMatchObject({
+      status: { state: "idle", msg: "stopped" },
+      shepherd: { paused: true },
+    });
+    const text = (await cli("stop", s.me)).split("\n");
+    expect(text[0]).toBe(`stopped ${s.me}`);
+    expect(text[1]!.split(" ").sort()).toEqual(["interrupted", kid, loner].sort());
+
+    expect(JSON.parse(await cli("release", s.me, loner, "--json"))).toBeNull();
+    expect(fake.get(loner)!.labels[SHEPHERD_LABEL]).toBeUndefined();
+    expect(await cli("release", s.me, kid)).toBe("");
+    for (const t of [kid, loner]) expect(fake.get(t)!.state).toBe("live");
+
+    const fails: [string[], string][] = [
+      [["stop", plain], `${plain} is not a shepherd`],
+      [["stop", kid], `${kid} is not a shepherd`],
+      [["adopt", plain, kid], `${plain} is not a shepherd`],
+      [["release", kid, loner], `${kid} is not a shepherd`],
+      [["adopt", s.me, s.me], "is the shepherd itself"],
+      [["stop"], "usage:"],
+      [["stop", s.me, kid], "usage:"],
+      [["adopt", s.me], "usage:"],
+      [["release", s.me], "usage:"],
+    ];
+    for (const [args, message] of fails) {
+      await expect(cli(...args)).rejects.toMatchObject({
+        code: 1,
+        stderr: expect.stringContaining(message),
+      });
+    }
+    expect(await cli("stop", "--help")).toContain("herdr-swarm adopt <shepherd> <terminal>");
   });
 });
 

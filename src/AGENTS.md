@@ -3,12 +3,16 @@
 ## Layout
 
 - `cli.ts`: the only entry point; dispatches `run`, `agents`, `ctl`,
-  `spawn`, `ls`, `mcp`, `a2a` and the ops.
+  `spawn`, `ls`, `mcp`, `a2a` and the ops (`prompt`, `wait`, `read`,
+  `cancel`, `kill`, `answer`, and a shepherd's `stop`, `adopt`,
+  `release`).
 - `bridge.ts`: `run`, one process per agent: spawns the adapter, the ACP
   client, the turn queue, permissions, PTY stdin/stdout, signals, exit
   paths, and the MCP server it injects into the session. With
   `--shepherd`: the `Watcher`, the event buffer and its flush as one
-  `event` turn, `State.shepherd`, the waiting status rule.
+  `event` turn, `State.shepherd`, the waiting status rule, the
+  `shepherd.*` requests (pause, resume, stop, adopt, release), and the
+  interrupt and release of adopted members when it exits (`beginClose`).
 - `rpc-server.ts`: the bridge's TCP line-JSON-RPC server: token auth,
   broadcast.
 - `state.ts`: the merged session snapshot (`State`, `Entry`, `Shepherd`)
@@ -20,7 +24,8 @@
 - `ring.ts`: byte ring buffer.
 - `swarm.ts`: the swarm library: list, spawn, prompt, wait, read, cancel,
   kill, answer a permission, list pending permissions, format a
-  transcript. Picks the route per target (see Conventions).
+  transcript, and a shepherd's stop, adopt and release. Picks the route
+  per target (see Conventions).
 - `shepherd.ts`: `Watcher`, a shepherd's members (children plus terminals
   labelled `herdr.swarm.shepherd`) followed through two `hc events`
   processes: the member map, the `SwarmEvent`s with their fetched details,
@@ -28,8 +33,10 @@
   `formatEventPrompt`, the text of an event turn.
 - `remote.ts`: driving a bridge on another machine by running
   `herdr-swarm <op> tX --json` there with `hc exec --on`.
-- `ops.ts`: the CLI ops `prompt|wait|read|cancel|kill|answer` with stable
-  JSON; the MCP tools return the same shapes.
+- `ops.ts`: the CLI ops `prompt|wait|read|cancel|kill|answer` and a
+  shepherd's `stop|adopt|release` with stable JSON; the MCP tools return
+  the same shapes. `remote.ts` runs these on a machine, so an op added
+  here is one a remote route can use.
 - `mcp.ts`: the stdio MCP server an agent gets: swarm tools over
   `swarm.ts`, `remotes` and `delegate*` over `a2a-client.ts`, and the
   instructions text.
@@ -66,7 +73,8 @@
   another machine through `remote.ts`, falling back to hc when herdr-swarm
   is not installed there (`NoSwarmThere`); any other terminal through hc
   (`hc send`, `wait`, `read`, `interrupt`, `kill`). A new operation needs
-  all three.
+  all three. The shepherd's controls have the first two only: nothing but
+  its bridge holds the buffer and the members.
 - The bridge publishes itself through labels on its own terminal
   (`herdr.swarm.port`, `.agent`, `.session`, `.permissions`, `.role`);
   clients find it there, never by scanning ports.
@@ -76,7 +84,8 @@
   the `status` notification). Agent text is stripped of control characters
   before it reaches the PTY so an agent cannot forge a report.
 - Every exit path of the bridge removes its token file and clears its
-  status; add new cleanup to the shared close path, not to one signal.
+  status; add new cleanup to the shared close path (`beginClose` for what
+  must start at once, `finish` for the end), not to one signal.
 - The MCP server gets a fixed allowlist of environment variables
   (`MCP_ENV_KEYS` in `bridge.ts`); a new variable it needs must be added
   there.

@@ -131,6 +131,14 @@ interface Stream {
   synced: boolean;
 }
 
+/** `Watcher.adopt` said no: the terminal cannot be this shepherd's member. */
+export class AdoptRefused extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "AdoptRefused";
+  }
+}
+
 /** Whether `address` is a live terminal running a shepherd: what makes a `herdr.swarm.shepherd` label current. */
 export async function isLiveShepherd(address: string): Promise<boolean> {
   try {
@@ -232,7 +240,7 @@ export class Watcher {
    */
   async adopt(address: string): Promise<Member> {
     if (this.closed) throw new Error("the shepherd is closing");
-    if (address === this.me) throw new Error(`${address} is the shepherd itself`);
+    if (address === this.me) throw new AdoptRefused(`${address} is the shepherd itself`);
     const existing = this.tracked.get(address);
     if (existing) return { ...existing.member };
     let info: HcTerminal;
@@ -240,14 +248,14 @@ export class Watcher {
       info = { ...(await hcGet(address)), address };
     } catch (err) {
       if (err instanceof HcError && err.kind === "not_found") {
-        throw new Error(`no terminal ${address}`, { cause: err });
+        throw new AdoptRefused(`no terminal ${address}`, { cause: err });
       }
       throw err;
     }
-    if (info.state === "finished") throw new Error(`${address} has finished`);
+    if (info.state === "finished") throw new AdoptRefused(`${address} has finished`);
     const owner = info.labels?.[SHEPHERD_LABEL];
     if (owner && owner !== this.me && (await isLiveShepherd(owner))) {
-      throw new Error(`${address} already belongs to the shepherd ${owner}`);
+      throw new AdoptRefused(`${address} already belongs to the shepherd ${owner}`);
     }
     if (owner !== this.me) {
       const err = await hcLabel(address, { [SHEPHERD_LABEL]: this.me });

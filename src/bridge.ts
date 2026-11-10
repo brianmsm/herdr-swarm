@@ -26,10 +26,12 @@ import { findCommand, resolveAgent, type AgentEntry } from "./registry.ts";
 import { RingBuffer } from "./ring.ts";
 import { ERR, RpcError, RpcServer } from "./rpc-server.ts";
 import {
+  AdoptRefused,
   formatEventPrompt,
   ROLE_LABEL,
   SHEPHERD_ROLE,
   Watcher,
+  type InterruptResult,
   type Member,
   type SwarmEvent,
 } from "./shepherd.ts";
@@ -116,6 +118,8 @@ interface PromptParams {
 }
 
 const CLOSE_GRACE_MS = 3000;
+/** What a shepherd reports after `shepherd.stop`, until its next turn starts. */
+const STOPPED: Status = { state: "idle", msg: "stopped" };
 const STDERR_CAP = 64 * 1024;
 
 /** One `herdr-swarm run` process: an ACP client for one agent plus the control socket. */
@@ -154,6 +158,14 @@ export class Bridge {
   /** Shepherd: the standing report is `waiting on N agents`. */
   private waiting = false;
   private recheckQueued = false;
+  /** Shepherd: `shepherd.stop` ran and no turn has started since. */
+  private stopped = false;
+  /** Shepherd: `shepherd.stop` requests still at work; the last one makes the report. */
+  private stopping = 0;
+  /** When the exit under way must be over. */
+  private closeDeadline = 0;
+  /** Shepherd: the adopted members being interrupted and released on the way out. */
+  private cleanup: Promise<void> = Promise.resolve();
 
   private readonly opts: RunOptions;
 
@@ -421,6 +433,7 @@ export class Bridge {
     this.store.state.running = true;
     this.store.state.error = null;
     this.waiting = false;
+    this.stopped = false;
     this.store.addUserTurn(turn.turn, turn.text, turn.source);
     if (turn.source !== "stdin") this.line(`> ${turn.text}`);
     this.report({ state: "working" });
@@ -460,6 +473,9 @@ export class Bridge {
         : { state: "done" };
     if (this.queue.length > 0) {
       if (failed) this.report(end);
+    } else if (this.stopped) {
+      // The turn `shepherd.stop` cancelled: a stop still at work reports when it is through.
+      if (this.stopping === 0) this.report(STOPPED);
     } else if (this.shepherd) this.reportShepherdTurnEnd(end);
     else this.report(end);
     this.pump();
@@ -595,6 +611,59 @@ export class Bridge {
     if (status.msg !== this.store.state.status.msg) this.report(status);
   }
 
+  /** Hold or restart the delivery of events; resuming lets the buffer flush. */
+  private setPaused(paused: boolean): void {
+    const shepherd = this.store.state.shepherd;
+    if (!shepherd || shepherd.paused === paused) return;
+    shepherd.paused = paused;
+    this.server.broadcast("shepherd.paused", { paused });
+    if (!paused) this.pump();
+  }
+
+  /**
+   * The soft killswitch: pause, cancel the turn and the queue, clear the
+   * buffer, interrupt every member, report `idle`, `stopped`. Nothing ends.
+   */
+  private async stop(): Promise<InterruptResult> {
+    this.stopping++;
+    try {
+      this.stopped = true;
+      this.setPaused(true);
+      try {
+        await this.cancel();
+      } catch {
+        /* an agent that cannot be told must not keep the members from being stopped */
+      }
+      this.waiting = false;
+      this.endReport = null;
+      for (const event of this.buffer) event.dropped = true;
+      this.buffer = [];
+      const shepherd = this.store.state.shepherd;
+      if (shepherd) shepherd.pending = 0;
+      return this.watcher ? await this.watcher.interruptAll() : { interrupted: [], failed: [] };
+    } finally {
+      this.stopping--;
+      // A turn still running is the cancelled one, whose end makes this report;
+      // a turn started since (a prompt runs while stopped) has taken it over.
+      if (this.stopped && !this.running && !this.closing) this.report(STOPPED);
+    }
+  }
+
+  /** On the way out: adopted members are not hc children, so nothing else ends or frees them. */
+  private async releaseAdopted(): Promise<void> {
+    const watcher = this.watcher;
+    if (!watcher) return;
+    // Both take their list of members now, so the release does not hide them from the interrupt.
+    await Promise.allSettled([watcher.interruptAll("adopted"), watcher.releaseAll()]);
+  }
+
+  /** Every exit path starts here: no more turns or events, and the cleanup that must fit the budget. */
+  private beginClose(): void {
+    this.closing = true;
+    this.closeDeadline = Date.now() + CLOSE_GRACE_MS;
+    this.cleanup = this.releaseAdopted();
+  }
+
   // ---- control socket -----------------------------------------------------
 
   private async handle(method: string, params: unknown): Promise<unknown> {
@@ -649,6 +718,30 @@ export class Bridge {
       case "kill":
         setImmediate(() => void this.kill("kill requested"));
         return null;
+      case "shepherd.pause":
+      case "shepherd.resume":
+        this.requireShepherd();
+        this.setPaused(method === "shepherd.pause");
+        return null;
+      case "shepherd.stop":
+        this.requireShepherd();
+        this.requireSession();
+        return this.stop();
+      case "shepherd.adopt": {
+        const watcher = this.requireWatcher();
+        const terminal = terminalParam(p);
+        try {
+          return await watcher.adopt(terminal);
+        } catch (err) {
+          if (err instanceof AdoptRefused) throw new RpcError(ERR.invalidParams, err.message);
+          throw err;
+        }
+      }
+      case "shepherd.release": {
+        const watcher = this.requireWatcher();
+        await watcher.release(terminalParam(p));
+        return null;
+      }
       default:
         throw new RpcError(ERR.methodNotFound, `unknown method: ${method}`);
     }
@@ -656,6 +749,18 @@ export class Bridge {
 
   private requireSession(): void {
     if (!this.sessionId || this.closing) throw new RpcError(ERR.noSession, "no_session");
+  }
+
+  private requireShepherd(): void {
+    if (!this.shepherd) throw new RpcError(ERR.invalidParams, "not a shepherd");
+  }
+
+  /** The watcher, which exists once the session accepts prompts. */
+  private requireWatcher(): Watcher {
+    this.requireShepherd();
+    this.requireSession();
+    if (!this.watcher) throw new RpcError(ERR.noSession, "no_session");
+    return this.watcher;
   }
 
   private bridgeInfo(): Record<string, unknown> {
@@ -769,7 +874,7 @@ export class Bridge {
   /** Unexpected agent death or protocol error: report, let the turn settle, exit 1. */
   private async fail(reason: string): Promise<void> {
     if (this.closing) return;
-    this.closing = true;
+    this.beginClose();
     this.store.state.error = reason;
     this.cancelPending();
     this.conn?.close(new Error(reason));
@@ -783,8 +888,8 @@ export class Bridge {
   /** Graceful shutdown: cancel, session/close, end the agent, exit 0. */
   private async close(reason: string): Promise<void> {
     if (this.closing) return;
-    this.closing = true;
-    const deadline = Date.now() + CLOSE_GRACE_MS;
+    this.beginClose();
+    const deadline = this.closeDeadline;
     try {
       await withTimeout(this.cancel(), 500);
     } catch {
@@ -807,7 +912,7 @@ export class Bridge {
 
   private async kill(reason: string): Promise<void> {
     if (this.closing) return;
-    this.closing = true;
+    this.beginClose();
     this.cancelPending();
     this.conn?.close();
     this.child?.kill("SIGKILL");
@@ -846,6 +951,11 @@ export class Bridge {
   }
 
   private async finish(code: number, reason: string): Promise<void> {
+    // A shepherd's adopted members, interrupted and released since the exit began:
+    // what is left of the close budget is theirs.
+    await withTimeout(this.cleanup, Math.max(0, this.closeDeadline - Date.now())).catch(
+      () => undefined,
+    );
     // Ends the `hc events` processes; nothing of the members is announced any more.
     this.watcher?.close();
     this.terminals.killAll();
@@ -872,6 +982,13 @@ function pickBypassOption(options: PermissionOption[]): PermissionOption | undef
   return (
     options.find((o) => o.kind === "allow_always") ?? options.find((o) => o.kind === "allow_once")
   );
+}
+
+function terminalParam(p: Record<string, unknown>): string {
+  if (typeof p.terminal !== "string" || p.terminal === "") {
+    throw new RpcError(ERR.invalidParams, "terminal must be an address");
+  }
+  return p.terminal;
 }
 
 function isImageList(value: unknown): boolean {

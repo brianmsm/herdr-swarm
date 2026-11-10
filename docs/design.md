@@ -398,10 +398,11 @@ which holds its turn open and hides it from the person. With one, the
 agent ends its turn and the next event starts a new one.
 
 This phase is written ahead of its code. Built so far: the watcher
-(`src/shepherd.ts`) and shepherd mode in the bridge (`--shepherd`, the
-event buffer and event turns, `State.shepherd`, the status rule). Not yet:
-pause, Stop, the cleanup on Kill, adopt and release over the socket, the
-tools and templates, the mods.
+(`src/shepherd.ts`), shepherd mode in the bridge (`--shepherd`, the event
+buffer and event turns, `State.shepherd`, the status rule), and the
+controls: pause and resume, Stop, the cleanup on Kill, adopt and release,
+over the socket and as the commands `stop`, `adopt` and `release`. Not
+yet: the tools and templates, the mods.
 
 ### Facts this phase rests on
 
@@ -604,13 +605,22 @@ gets `hc interrupt`; failures are collected, not thrown), report `idle`
 with the message `stopped`. Every terminal stays alive. Resume restarts
 delivery; a prompt to the shepherd still runs while it is stopped.
 
+The cleared events stay in `State.shepherd.events`, marked `dropped`. A
+member that was interrupted reports again (a cancelled bridge turn ends
+`done`), and that is a new event: it is held, since Stop paused delivery,
+and resume delivers it. The `stopped` report is made once, when the
+cancelled turn has ended and the members have been interrupted; a prompt
+that started a turn in the meantime takes its place.
+
 Kill is the hard killswitch: end the shepherd (`kill`, `close`,
 `hc kill`). hc's die-with-parent cascade ends the children and their
 descendants. Adopted members are not children, so the cascade does not
 reach them: on every exit path the bridge can run (the `kill` and `close`
 requests, SIGTERM, SIGINT, agent exit, protocol error) it interrupts them
 and removes their `herdr.swarm.shepherd` label, within the existing close
-budget. SIGKILL cannot clean up; it leaves stale labels, which readers
+budget: the cleanup starts when the exit does, runs beside the agent's
+shutdown, and the bridge waits for it no longer than the 3 s an exit may
+take. SIGKILL cannot clean up; it leaves stale labels, which readers
 ignore.
 
 ### Adoption and release
@@ -626,6 +636,11 @@ agent learns about its new member.
 <shepherd> <terminal>`, the MCP tool `release`, the mod's Release button)
 and produces `left`. It does nothing for a child: a child leaves by
 ending.
+
+The commands reach a shepherd on another machine by running there
+(`src/remote.ts`), so such a shepherd is handed terminals of its own
+machine only. Like every remote path of this phase, that is tested
+against the fake machine and not live.
 
 ### Tools and templates
 

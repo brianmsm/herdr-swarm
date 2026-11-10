@@ -179,7 +179,24 @@ terminal `herdr.swarm.role=shepherd` and reports `working`
 (`waiting on N agents`) between its turns until its members are quiet, so
 `wait` on a shepherd returns once the whole group is done. It needs a
 herdr-core terminal, so start it with `spawn --shepherd` or `hc run`.
-`docs/design.md` (phase 4) has the design; pause, Stop, adopt and the
+
+A person steers a shepherd with prompts, and holds it with three controls:
+
+- Pause and resume (`ctl <shepherd> shepherd.pause`, `shepherd.resume`):
+  while paused, events are collected and not delivered; resume runs them
+  as one prompt. Prompts still run.
+- Stop (`herdr-swarm stop <shepherd>`): pauses, cancels the shepherd's
+  turn and queued prompts, drops the collected events and interrupts every
+  member. Nothing is killed; the shepherd reports `idle` (`stopped`), and
+  resume restarts delivery.
+- Kill (`herdr-swarm kill <shepherd>`, or `hc kill`): ends the shepherd.
+  herdr-core ends its children and theirs with it. A member it adopted is
+  not a child: the bridge interrupts it and removes its label on the way
+  out, and it stays alive.
+
+`herdr-swarm adopt <shepherd> <terminal>` makes a running terminal a
+member by labelling it, and `release` lets it go. `docs/design.md`
+(phase 4) has the design; the shepherd's own tools, its templates and the
 shepherd mod are not built yet.
 
 ### `herdr-swarm agents [--json]`
@@ -206,10 +223,14 @@ herdr-swarm ctl t7 answer_permission '{"requestId":"1","optionId":"allow"}'
 herdr-swarm ctl t7 set_mode '{"modeId":"plan"}'
 herdr-swarm ctl t7 cancel
 herdr-swarm ctl t7 close
+herdr-swarm ctl t7 shepherd.pause
+herdr-swarm ctl t7 shepherd.resume
 ```
 
 Methods: `state`, `prompt`, `cancel`, `answer_permission`, `set_mode`,
-`close`, `kill`.
+`close`, `kill`, and on a shepherd `shepherd.pause`, `shepherd.resume`,
+`shepherd.stop`, `shepherd.adopt`, `shepherd.release`
+(`docs/bridge-protocol.md`).
 
 ### `herdr-swarm spawn <agent> [options]`
 
@@ -260,6 +281,29 @@ terminals: `{results}`). Without it, `wait` prints the reply and a
 `read --agent` is the last turn's agent text alone. These are what the
 library runs on another machine through `hc exec --on` to drive a bridge
 there.
+
+### `herdr-swarm stop|adopt|release <shepherd> ...`
+
+A shepherd's controls as commands, for a shepherd here or on a machine:
+
+```sh
+herdr-swarm stop t7
+herdr-swarm adopt t7 t9
+herdr-swarm release t7 t9
+```
+
+`stop` is the soft killswitch described under `run --shepherd`; with
+`--json` it prints `{"interrupted": [addresses], "failed": [{"terminal",
+"error"}]}`, a member whose interrupt failed being listed and not an
+error. `adopt` labels the running terminal `t9` as a member of `t7` and
+prints its member record (`--json`: `{terminal, name, agent, kind, via,
+status, msg, turn}`); it is refused for the shepherd itself, a finished
+or unknown terminal, and a terminal that belongs to another live
+shepherd. `release` removes the label (`--json`: `null`) and does nothing
+for a child or a terminal that is not a member. Each fails with
+`<terminal> is not a shepherd` on anything else. A shepherd on a machine
+takes terminals of that machine only (`lab/t9` for `lab/t7`). Pause and
+resume go through `ctl`.
 
 ### `herdr-swarm mcp`
 
