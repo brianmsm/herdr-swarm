@@ -170,6 +170,8 @@ export class Watcher {
   private closed = false;
   private maxSeq = 0;
   private membersJson = "[]";
+  /** Events whose details are being fetched. */
+  private fetching = 0;
 
   constructor(me: string, opts: WatcherOptions = {}) {
     this.me = me;
@@ -210,6 +212,16 @@ export class Watcher {
     let n = 0;
     for (const t of this.tracked.values()) if (t.member.status === "working") n++;
     return n;
+  }
+
+  /**
+   * An event is on its way that the member list does not show yet: one whose
+   * details are being fetched, or a new child's `joined` that is held back.
+   */
+  settling(): boolean {
+    if (this.fetching > 0) return true;
+    for (const t of this.tracked.values()) if (t.joinTimer) return true;
+    return false;
   }
 
   /**
@@ -624,6 +636,7 @@ export class Watcher {
   private async emitDone(t: Tracked): Promise<void> {
     const extra: Partial<SwarmEvent> = { turn: t.member.turn };
     if (t.member.msg) extra.msg = t.member.msg;
+    this.fetching++;
     try {
       const text = await within(lastAgentText(t.member.terminal), this.enrichTimeout());
       if (text.length > EVENT_REPLY_CAP) {
@@ -632,6 +645,8 @@ export class Watcher {
       } else extra.reply = text;
     } catch (err) {
       extra.enrichError = errorMessage(err);
+    } finally {
+      this.fetching--;
     }
     this.emit(t, "done", extra);
   }
@@ -642,6 +657,7 @@ export class Watcher {
     if (t.blocked && BLOCKED_KINDS.includes(t.blocked)) extra.blocked = t.blocked as OscKind;
     if (t.member.msg) extra.msg = t.member.msg;
     if (t.blocked === "permission" && t.member.kind === "bridge") {
+      this.fetching++;
       try {
         const pending = await within(pendingPermissions(t.member.terminal), this.enrichTimeout());
         extra.permissions = pending.map((request) => ({
@@ -655,6 +671,8 @@ export class Watcher {
         }));
       } catch (err) {
         extra.enrichError = errorMessage(err);
+      } finally {
+        this.fetching--;
       }
     }
     this.emit(t, "blocked", extra);
@@ -681,4 +699,66 @@ export class Watcher {
 function stateOf(status: HcStatus | null): MemberStatus | null {
   const state = status?.state;
   return state !== undefined && STATES.includes(state) ? (state as MemberStatus) : null;
+}
+
+// ---- the event prompt ---------------------------------------------------------------
+
+/** An attribute value, or an option's name: escaped, and a line break with its whitespace is one space. */
+function attr(value: string): string {
+  return value
+    .replace(/\s*[\r\n]\s*/g, " ")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/** A reply as it is, except that it cannot close the element or the block around it. */
+function replyBody(reply: string): string {
+  return reply.replace(/<\/(event|swarm-events)/g, "&lt;/$1");
+}
+
+/**
+ * The text of an event turn: the `<swarm-events>` block that
+ * docs/bridge-protocol.md ("Event prompt") defines, one `<event>` per event
+ * in the order given.
+ */
+export function formatEventPrompt(events: SwarmEvent[]): string {
+  const lines = [`<swarm-events count="${events.length}">`];
+  for (const e of events) {
+    const attrs: [string, string][] = [
+      ["type", e.type],
+      ["terminal", e.terminal],
+    ];
+    if (e.name) attrs.push(["name", e.name]);
+    attrs.push(["agent", e.agent], ["kind", e.kind], ["via", e.via]);
+    if (e.turn !== undefined) attrs.push(["turn", String(e.turn)]);
+    if (e.blocked) attrs.push(["blocked", e.blocked]);
+    if (e.msg && e.type !== "done") attrs.push(["msg", e.msg]);
+    if (e.reason) attrs.push(["reason", e.reason]);
+    if (e.exitCode !== undefined && e.exitCode !== null) attrs.push(["code", String(e.exitCode)]);
+    if (e.truncated) attrs.push(["truncated", "true"]);
+    if (e.enrichError) attrs.push(["enrich-error", e.enrichError]);
+    const open = `<event ${attrs.map(([k, v]) => `${k}="${attr(v)}"`).join(" ")}`;
+
+    const body: string[] = [];
+    if (e.type === "done" && e.reply) body.push(replyBody(e.reply));
+    if (e.type === "blocked") {
+      for (const request of e.permissions ?? []) {
+        body.push(
+          `<permission requestId="${attr(request.requestId)}" title="${attr(request.title)}">`,
+        );
+        for (const o of request.options) {
+          body.push(
+            `<option id="${attr(o.optionId)}" kind="${attr(o.kind)}">${attr(o.name)}</option>`,
+          );
+        }
+        body.push("</permission>");
+      }
+    }
+    if (body.length === 0) lines.push(`${open}/>`);
+    else lines.push(`${open}>`, ...body, "</event>");
+  }
+  lines.push("</swarm-events>");
+  return lines.join("\n");
 }

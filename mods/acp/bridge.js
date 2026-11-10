@@ -61,7 +61,10 @@ import { Buffer } from "buffer";
 /** @typedef {{ state: "idle" | "working" | "blocked" | "done" | "error", kind?: string, msg?: string }} Status */
 /** @typedef {"user" | "agent" | "thought" | "tool"} Role */
 /** One transcript entry; a `tool` one (text = title) marks where a tool call first appeared. */
-/** @typedef {{ turn: number, role: Role, text: string, toolCallId?: string }} Entry */
+/** Where a turn's prompt came from; `event` is a shepherd's batch of events. */
+/** @typedef {"stdin" | "socket" | "task" | "event"} TurnSource */
+/** `source`: on the user entry the bridge wrote for a prompt. */
+/** @typedef {{ turn: number, role: Role, text: string, toolCallId?: string, source?: TurnSource }} Entry */
 /** A `permission.request` notification, kept in `State.pendingPermissions` until answered. */
 /** @typedef {{ requestId: string, toolCall: ToolCallUpdate, options: PermissionOption[] }} PermissionRequest */
 /**
@@ -80,14 +83,15 @@ import { Buffer } from "buffer";
  * @property {PermissionRequest[]} pendingPermissions
  * @property {string | null} lastStopReason
  * @property {string | null} error
+ * @property {object | null} [shepherd] null or missing when the bridge is not a shepherd
  */
 /** What `hello` says about the bridge. */
-/** @typedef {{ version: string, protocol: "1", terminal: string | null, agent: string, cwd: string, permissions: "bypass" | "parent", pid: number, port: number }} Bridge */
+/** @typedef {{ version: string, protocol: "1", terminal: string | null, agent: string, cwd: string, permissions: "bypass" | "parent", pid: number, port: number, shepherd?: boolean }} Bridge */
 /** The result of `hello`. */
 /** @typedef {{ bridge: Bridge, state: State }} Hello */
 
 // Notification params, by method (`status` carries a `Status`).
-/** @typedef {{ turn: number, text: string }} TurnStart */
+/** @typedef {{ turn: number, text: string, source?: TurnSource }} TurnStart */
 /** @typedef {{ turn: number, stopReason: StopReason }} TurnEnd */
 /** @typedef {{ queued: number }} Queue */
 /** @typedef {{ sessionId?: string, update: SessionUpdate }} Update */

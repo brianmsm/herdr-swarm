@@ -23,6 +23,8 @@ export interface SpawnOptions extends HcRunOptions {
   agent: string;
   task?: string;
   permissions?: Permissions;
+  /** `--shepherd`: the bridge watches its members and runs their events as turns. */
+  shepherd?: boolean;
 }
 
 export interface TemplateSpawnOptions extends HcRunOptions {
@@ -63,6 +65,7 @@ export function buildSpawnArgs(opts: SpawnOptions): string[] {
   args.push("--", "herdr-swarm", "run", opts.agent);
   if (cwd) args.push(`--cwd=${cwd}`);
   if (opts.permissions) args.push(`--permissions=${opts.permissions}`);
+  if (opts.shepherd) args.push("--shepherd");
   if (opts.task) args.push(`--task=${opts.task}`);
   return args;
 }

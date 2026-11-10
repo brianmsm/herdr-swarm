@@ -302,6 +302,7 @@ describe("swarm library", () => {
       pendingPermissions: [],
       lastStopReason: running ? null : "end_turn",
       error: null,
+      shepherd: null,
     });
     const server = net.createServer((socket) => {
       socket.setEncoding("utf8");
@@ -477,6 +478,7 @@ describe("formatTranscript", () => {
     pendingPermissions: [],
     lastStopReason: "end_turn",
     error: null,
+    shepherd: null,
   };
 
   it("prints the last turn like the PTY, without thoughts", () => {

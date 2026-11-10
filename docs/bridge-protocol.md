@@ -366,8 +366,9 @@ Rules:
 `app` is the registry name.
 
 A shepherd replaces the two "turn ends" rows and adds three. "Quiet"
-means no member has status `working` and no event is buffered; N is the
-number of working members.
+means no member has status `working`, no event is buffered and none is on
+its way (its details are being fetched, or a new child's `joined` is held
+back); N is the number of working members, which can be 0.
 
 | Event                                                    | Report                                                                             |
 | -------------------------------------------------------- | ---------------------------------------------------------------------------------- |
@@ -377,9 +378,22 @@ number of working members.
 | the subtree goes quiet while waiting, nothing to deliver | the report the last turn's end would have made (`done`, or `error` when it failed) |
 | `shepherd.stop`                                          | `state=idle:app=<agent>:msg=<b64 "stopped">`                                       |
 
+When a turn ends with nothing queued and events are buffered that can be
+delivered, there is no report: the event turn starts at once and reports
+`working`. A turn that failed (`session/prompt` rejected) reports `error`
+at once when turns are queued behind it or the subtree is quiet;
+otherwise the waiting report comes first and `error` follows when the
+subtree goes quiet. The waiting report is made only at a turn's end: a
+member that starts working while the shepherd reports `done` or `idle`
+changes nothing until the next turn ends.
+
 While a shepherd is stopped or paused with no turn running, the `stopped`
 or waiting report stands until a turn starts. Every other row applies to
 a shepherd unchanged.
+
+A client that waits for a shepherd to finish cannot go by `turn.end`
+alone: the shepherd has settled when no turn is running or queued and its
+status is not `working`.
 
 ## Errors
 

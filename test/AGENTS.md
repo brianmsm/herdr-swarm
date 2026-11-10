@@ -20,6 +20,9 @@
 - `shepherd.test.ts`: the `Watcher` in process against the fake hc, with
   probe programs (TUI members) and real bridges as members.
 - `bridge.test.ts`: the bridge end to end over its socket and PTY.
+- `bridge-shepherd.test.ts`: a `--shepherd` bridge in a fake hc terminal
+  with probe and bridge members: event turns, batching, the status rule,
+  `wait` on a shepherd; and the event prompt's text.
 - `swarm.test.ts`: the swarm library and `ls` against the fake hc.
 - `mcp.test.ts`: the MCP server through an MCP client over stdio.
 - `ops.test.ts`: the CLI ops' JSON. `remote.test.ts`: driving a fake

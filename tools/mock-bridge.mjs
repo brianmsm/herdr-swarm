@@ -84,6 +84,7 @@ const state = {
   pendingPermissions: [],
   lastStopReason: null,
   error: null,
+  shepherd: null,
 };
 
 // ---- output: stdout is the PTY transcript, the socket gets JSON lines ------
@@ -106,7 +107,7 @@ function notify(method, params) {
   for (const c of clients) if (!c.destroyed) c.write(line);
 }
 let port = 0;
-const bridgeInfo = () => ({ version: VERSION, protocol: "1", terminal, agent, cwd, permissions, pid: process.pid, port });
+const bridgeInfo = () => ({ version: VERSION, protocol: "1", terminal, agent, cwd, permissions, pid: process.pid, port, shepherd: false });
 
 // ---- the merged snapshot a late client gets --------------------------------
 
@@ -198,9 +199,9 @@ async function runTurn(turn, text, echoed) {
   state.running = true;
   state.lastStopReason = null;
   state.plan = null;
-  state.transcript.push({ turn, role: "user", text });
+  state.transcript.push({ turn, role: "user", text, source: "socket" });
   out(echoed ? "\n" : `\n> ${text}\n\n`);
-  notify("turn.start", { turn, text });
+  notify("turn.start", { turn, text, source: "socket" });
   report("working");
   const reason = await script(turn, text);
   state.running = false;

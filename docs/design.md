@@ -397,8 +397,11 @@ Without a shepherd, an orchestrating agent has to call `wait` in a loop,
 which holds its turn open and hides it from the person. With one, the
 agent ends its turn and the next event starts a new one.
 
-This phase is written ahead of its code; of it, the watcher
-(`src/shepherd.ts`) exists and is not yet wired into the bridge.
+This phase is written ahead of its code. Built so far: the watcher
+(`src/shepherd.ts`) and shepherd mode in the bridge (`--shepherd`, the
+event buffer and event turns, `State.shepherd`, the status rule). Not yet:
+pause, Stop, the cleanup on Kill, adopt and release over the socket, the
+tools and templates, the mods.
 
 ### Facts this phase rests on
 
@@ -564,14 +567,21 @@ parent waiting on a nested shepherd would see it finish many times. So:
   member's status is `working` or events are buffered. N is the number of
   working members.
 - It reports `done` (or `error`, when the last turn failed) only when the
-  subtree is quiet: no member working, nothing buffered.
+  subtree is quiet: no member working, nothing buffered, and no event on
+  its way (the watcher is fetching its details, or holding back a new
+  child's `joined`).
 - When the last working member goes quiet and leaves no event to deliver,
   the shepherd moves from that waiting `working` to `done` without a
   turn.
 
-`wait` on a shepherd follows from this: it treats a `working` status as a
-running turn, so it settles only when the shepherd's subtree is quiet. A
-bridge that is not a shepherd behaves as before.
+The waiting report is made at a turn's end only. A member that starts
+working while the shepherd reports `done` does not move it back to
+`working`; the next turn's end sees it.
+
+`wait` on a shepherd follows from this: it knows a shepherd by
+`State.shepherd` and does not take a `turn.end` as the end while the
+status is `working`, so it settles only when the shepherd's subtree is
+quiet. A bridge that is not a shepherd behaves as before.
 
 ### Human channels
 

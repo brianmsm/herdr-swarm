@@ -58,8 +58,10 @@ describe("bridge", () => {
       permissions: "bypass",
       cwd: sb.work,
       terminal: null,
+      shepherd: false,
     });
     const first = hello.state as unknown as State;
+    expect(first.shepherd).toBeNull();
     expect(first.sessionId === null || first.modes.current === "yolo").toBe(true);
 
     const state0 = (await c.call("state")) as State;
@@ -88,7 +90,7 @@ describe("bridge", () => {
       ]),
     );
     expect(c.notifications("permission.request")).toHaveLength(0);
-    expect(c.notifications("turn.start")).toEqual([{ turn: 1, text: "ping" }]);
+    expect(c.notifications("turn.start")).toEqual([{ turn: 1, text: "ping", source: "socket" }]);
 
     const state = (await c.call("state")) as State;
     expect(state.running).toBe(false);
@@ -96,7 +98,7 @@ describe("bridge", () => {
     expect(state.lastStopReason).toBe("end_turn");
     expect(state.status).toEqual({ state: "done" });
     expect(state.transcript).toEqual([
-      { turn: 1, role: "user", text: "ping" },
+      { turn: 1, role: "user", text: "ping", source: "socket" },
       { turn: 1, role: "thought", text: "hmm" },
       { turn: 1, role: "agent", text: "pong" },
       { turn: 1, role: "tool", text: "Fake tool", toolCallId: "tc-1" },
@@ -192,13 +194,13 @@ describe("bridge", () => {
     await c.notification("turn.end", (p: { turn: number }) => p.turn === 1);
     bridge.child.stdin!.write("\n   \nsecond from stdin\n");
     const start = await c.notification("turn.start", (p: { turn: number }) => p.turn === 2);
-    expect(start.params).toEqual({ turn: 2, text: "second from stdin" });
+    expect(start.params).toEqual({ turn: 2, text: "second from stdin", source: "stdin" });
     await c.notification("turn.end", (p: { turn: number }) => p.turn === 2);
     // A bracketed paste, as hc types a template body, is one prompt; Enter follows later.
     const pasted = '<hc from="t5" reach="hc send t5 when done or stuck">Role.\n\nthe task</hc>';
     bridge.child.stdin!.write(`${PASTE_START}${pasted}${PASTE_END}`);
     const third = await c.notification("turn.start", (p: { turn: number }) => p.turn === 3);
-    expect(third.params).toEqual({ turn: 3, text: pasted });
+    expect(third.params).toEqual({ turn: 3, text: pasted, source: "stdin" });
     bridge.child.stdin!.write("\r");
     await c.notification("turn.end", (p: { turn: number }) => p.turn === 3);
     const res = await c.request("close");
@@ -282,7 +284,7 @@ describe("bridge", () => {
     bridge = await startBridge(sb, ["--task=-dash first"]);
     const { c } = await connectBridge(bridge);
     const start = await c.notification("turn.start");
-    expect(start.params).toEqual({ turn: 1, text: "-dash first" });
+    expect(start.params).toEqual({ turn: 1, text: "-dash first", source: "task" });
     await c.notification("turn.end");
     // Close the read side of stdout: every later PTY write fails with EPIPE.
     bridge.child.stdout!.destroy();

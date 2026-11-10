@@ -780,6 +780,8 @@ interface BridgeModel {
   status: Status;
   stopReason: string | null;
   exit: { code: number | null; reason: string | null } | null;
+  /** A shepherd reports `working` between its turns while its members work. */
+  shepherd: boolean;
 }
 
 interface Hello {
@@ -795,6 +797,8 @@ function modelFrom(state: State): BridgeModel {
     status: state.status,
     stopReason: state.lastStopReason,
     exit: null,
+    // An older bridge has no such field.
+    shepherd: state.shepherd != null,
   };
 }
 
@@ -833,7 +837,8 @@ function applyNotification(model: BridgeModel, method: string, params: unknown):
       model.status = params as Status;
       // The bridge reports `working` before it broadcasts `turn.start`, right after
       // the `queue 0` of the turn it dequeued: a working report means a turn runs.
-      if (model.status.state === "working") model.running = true;
+      // A shepherd's `working` may be its waiting report, with no turn behind it.
+      if (model.status.state === "working" && !model.shepherd) model.running = true;
       return true;
     case "exit":
       model.exit = {
@@ -854,6 +859,9 @@ function settledReason(model: BridgeModel): WaitReason | null {
   if (model.pending.length > 0) return "permission";
   if (model.status.state === "error") return "error";
   if (model.running || model.queued > 0) return null;
+  // A shepherd whose turn ended stays `working` until its members are quiet and
+  // their events are delivered: only then has it settled.
+  if (model.shepherd && model.status.state === "working") return null;
   return model.turn === 0 ? "idle" : "turn_end";
 }
 

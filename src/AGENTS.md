@@ -6,11 +6,13 @@
   `spawn`, `ls`, `mcp`, `a2a` and the ops.
 - `bridge.ts`: `run`, one process per agent: spawns the adapter, the ACP
   client, the turn queue, permissions, PTY stdin/stdout, signals, exit
-  paths, and the MCP server it injects into the session.
+  paths, and the MCP server it injects into the session. With
+  `--shepherd`: the `Watcher`, the event buffer and its flush as one
+  `event` turn, `State.shepherd`, the waiting status rule.
 - `rpc-server.ts`: the bridge's TCP line-JSON-RPC server: token auth,
   broadcast.
-- `state.ts`: the merged session snapshot (`State`, `Entry`) late clients
-  get, and its merge rules.
+- `state.ts`: the merged session snapshot (`State`, `Entry`, `Shepherd`)
+  late clients get, and its merge rules.
 - `stdin.ts`: `PromptReader`: PTY bytes to prompts; a bracketed paste is one
   prompt.
 - `osc.ts`: OSC 7501 status encoding, and a parser used by tests.
@@ -22,8 +24,8 @@
 - `shepherd.ts`: `Watcher`, a shepherd's members (children plus terminals
   labelled `herdr.swarm.shepherd`) followed through two `hc events`
   processes: the member map, the `SwarmEvent`s with their fetched details,
-  restart and reconciliation, adopt, release, interrupt. Not wired into
-  the bridge yet.
+  restart and reconciliation, adopt, release, interrupt. Also
+  `formatEventPrompt`, the text of an event turn.
 - `remote.ts`: driving a bridge on another machine by running
   `herdr-swarm <op> tX --json` there with `hc exec --on`.
 - `ops.ts`: the CLI ops `prompt|wait|read|cancel|kill|answer` with stable
@@ -56,7 +58,9 @@
   `ctl.ts`, `remote.ts` and `spawn.ts`; `shepherd.ts` uses `hc.ts` and
   `swarm.ts`. `osc.ts`, `paths.ts`, `ring.ts`,
   `stdin.ts`, `rpc-server.ts`, `handlers.ts`, `util.ts` and `version.ts`
-  import nothing local. `bridge.ts` never imports `swarm.ts`.
+  import nothing local. `bridge.ts` reaches `swarm.ts` only through
+  `shepherd.ts`, for its members; `swarm.ts` takes types from `bridge.ts`
+  and `state.ts`, never code.
 - Three routes to a target, chosen in `swarm.ts`: a terminal labelled
   `herdr.swarm=acp` is a bridge and is driven over its socket; a bridge on
   another machine through `remote.ts`, falling back to hc when herdr-swarm
@@ -64,8 +68,8 @@
   (`hc send`, `wait`, `read`, `interrupt`, `kill`). A new operation needs
   all three.
 - The bridge publishes itself through labels on its own terminal
-  (`herdr.swarm.port`, `.agent`, `.session`, `.permissions`); clients find
-  it there, never by scanning ports.
+  (`herdr.swarm.port`, `.agent`, `.session`, `.permissions`, `.role`);
+  clients find it there, never by scanning ports.
 - Children are spawned with `--no-notify`: hc would otherwise type exit
   notes into the parent PTY, and the bridge runs PTY input as prompts.
 - A bridge reports status only through `report()` (OSC 7501 on stdout plus

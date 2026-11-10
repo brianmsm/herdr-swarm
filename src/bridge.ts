@@ -25,7 +25,21 @@ import { tokenDir, tokenFile } from "./paths.ts";
 import { findCommand, resolveAgent, type AgentEntry } from "./registry.ts";
 import { RingBuffer } from "./ring.ts";
 import { ERR, RpcError, RpcServer } from "./rpc-server.ts";
-import { StateStore, type PermissionRequest } from "./state.ts";
+import {
+  formatEventPrompt,
+  ROLE_LABEL,
+  SHEPHERD_ROLE,
+  Watcher,
+  type Member,
+  type SwarmEvent,
+} from "./shepherd.ts";
+import {
+  SHEPHERD_EVENTS_CAP,
+  StateStore,
+  type PermissionRequest,
+  type ShepherdEvent,
+  type TurnSource,
+} from "./state.ts";
 import { PASTE_OFF, PASTE_ON, PromptReader } from "./stdin.ts";
 import { VERSION } from "./version.ts";
 
@@ -40,6 +54,8 @@ export interface RunOptions {
   name?: string;
   /** Inject the `herdr-swarm` MCP server into the session (default true). */
   swarmTools?: boolean;
+  /** Shepherd mode: watch the members and run what happens to them as event turns. */
+  shepherd?: boolean;
 }
 
 /** The environment the swarm MCP server needs; Codex passes the child nothing else. */
@@ -86,7 +102,7 @@ interface QueuedTurn {
   turn: number;
   text: string;
   blocks: ContentBlock[];
-  source: "stdin" | "socket" | "task";
+  source: TurnSource;
 }
 
 interface PendingPermission {
@@ -128,6 +144,17 @@ export class Bridge {
   private closing = false;
   private atLineStart = true;
 
+  private readonly shepherd: boolean;
+  private watcher: Watcher | null = null;
+  /** Shepherd: events waiting for a turn, apart from the turn queue. */
+  private buffer: ShepherdEvent[] = [];
+  private nextEventId = 1;
+  /** Shepherd: what the last turn's end reports once the subtree is quiet. */
+  private endReport: Status | null = null;
+  /** Shepherd: the standing report is `waiting on N agents`. */
+  private waiting = false;
+  private recheckQueued = false;
+
   private readonly opts: RunOptions;
 
   constructor(opts: RunOptions) {
@@ -135,6 +162,16 @@ export class Bridge {
     this.entry = resolveAgent(opts.agent);
     this.app = this.entry.name;
     this.terminalId = process.env.HC_TERMINAL_ID || null;
+    this.shepherd = opts.shepherd === true;
+    if (this.shepherd && !this.terminalId) {
+      throw new Error(
+        "--shepherd needs a herdr-core terminal (HC_TERMINAL_ID is not set): " +
+          "start it with `herdr-swarm spawn <agent> --shepherd` or under `hc run`",
+      );
+    }
+    if (this.shepherd) {
+      this.store.state.shepherd = { paused: false, members: [], pending: 0, events: [] };
+    }
     this.tokenPath = tokenFile(this.terminalId ?? String(process.pid));
     this.terminals = new TerminalManager(opts.cwd);
     this.server = new RpcServer({
@@ -168,6 +205,7 @@ export class Bridge {
       "herdr.swarm.agent": this.app,
       "herdr.swarm.port": String(this.port),
       "herdr.swarm.permissions": this.opts.permissions,
+      ...(this.shepherd ? { [ROLE_LABEL]: SHEPHERD_ROLE } : {}),
     });
 
     this.readStdin();
@@ -192,6 +230,7 @@ export class Bridge {
     // (it rejected the pending request, which startAgent may have swallowed): the
     // session must not be reported idle or pumped on the way out.
     if (this.closing) return;
+    this.startWatcher();
     this.report({ state: "idle" });
     this.pump();
   }
@@ -347,7 +386,7 @@ export class Bridge {
   private enqueue(
     text: string,
     images: PromptParams["images"] | undefined,
-    source: QueuedTurn["source"],
+    source: Exclude<TurnSource, "event">,
   ): number {
     const turn = this.nextTurn++;
     const blocks: ContentBlock[] = [{ type: "text", text }];
@@ -369,7 +408,8 @@ export class Bridge {
 
   private pump(): void {
     if (this.running || this.closing || !this.sessionId || !this.conn) return;
-    const next = this.queue.shift();
+    // Prompts first: events are delivered only once nothing is queued.
+    const next = this.queue.shift() ?? this.flushEvents();
     if (!next) return;
     this.setQueued();
     void this.runTurn(next);
@@ -380,10 +420,15 @@ export class Bridge {
     this.store.state.turn = turn.turn;
     this.store.state.running = true;
     this.store.state.error = null;
-    this.store.addUserTurn(turn.turn, turn.text);
+    this.waiting = false;
+    this.store.addUserTurn(turn.turn, turn.text, turn.source);
     if (turn.source !== "stdin") this.line(`> ${turn.text}`);
     this.report({ state: "working" });
-    this.server.broadcast("turn.start", { turn: turn.turn, text: turn.text });
+    this.server.broadcast("turn.start", {
+      turn: turn.turn,
+      text: turn.text,
+      source: turn.source,
+    });
 
     let stopReason: string;
     try {
@@ -406,12 +451,17 @@ export class Bridge {
     this.out(`\n-- ${stopReason} --\n`);
 
     if (this.closing) return;
-    if (stopReason === "error") {
-      this.report({ state: "error", msg: this.store.state.error ?? "prompt failed" });
-    } else if (this.queue.length === 0) {
-      const msg = stopReason === "end_turn" || stopReason === "cancelled" ? undefined : stopReason;
-      this.report(msg ? { state: "done", msg } : { state: "done" });
-    }
+    const failed = stopReason === "error";
+    const msg = stopReason === "end_turn" || stopReason === "cancelled" ? undefined : stopReason;
+    const end: Status = failed
+      ? { state: "error", msg: this.store.state.error ?? "prompt failed" }
+      : msg
+        ? { state: "done", msg }
+        : { state: "done" };
+    if (this.queue.length > 0) {
+      if (failed) this.report(end);
+    } else if (this.shepherd) this.reportShepherdTurnEnd(end);
+    else this.report(end);
     this.pump();
   }
 
@@ -427,6 +477,122 @@ export class Bridge {
       await this.conn.agent.notify(methods.agent.session.cancel, { sessionId: this.sessionId });
     }
     this.cancelPending();
+  }
+
+  // ---- shepherd -----------------------------------------------------------
+
+  /** Follow the members once the session accepts prompts. */
+  private startWatcher(): void {
+    if (!this.shepherd || !this.terminalId) return;
+    this.watcher = new Watcher(this.terminalId, {
+      onEvent: (event) => this.onSwarmEvent(event),
+      onMembers: (members) => this.onMembers(members),
+    });
+    this.watcher.start();
+  }
+
+  /** An event goes into the buffer, never the turn queue; a flush takes the whole buffer. */
+  private onSwarmEvent(event: SwarmEvent): void {
+    const shepherd = this.store.state.shepherd;
+    if (!shepherd || this.closing) return;
+    const { type, at, terminal, name, agent, kind, via, ...details } = event;
+    const entry: ShepherdEvent = {
+      id: this.nextEventId++,
+      at,
+      type,
+      terminal,
+      name,
+      agent,
+      kind,
+      via,
+      batch: null,
+      ...details,
+    };
+    this.buffer.push(entry);
+    shepherd.events.push(entry);
+    if (shepherd.events.length > SHEPHERD_EVENTS_CAP) {
+      shepherd.events.splice(0, shepherd.events.length - SHEPHERD_EVENTS_CAP);
+    }
+    shepherd.pending = this.buffer.length;
+    this.server.broadcast("shepherd.event", { event: entry });
+    this.pump();
+    this.queueRecheck();
+  }
+
+  private onMembers(members: Member[]): void {
+    const shepherd = this.store.state.shepherd;
+    if (!shepherd || this.closing) return;
+    shepherd.members = members;
+    this.server.broadcast("shepherd.members", { members });
+    this.queueRecheck();
+  }
+
+  /** Every buffered event as one turn, when delivery is not paused. */
+  private flushEvents(): QueuedTurn | undefined {
+    const shepherd = this.store.state.shepherd;
+    if (!shepherd || shepherd.paused || this.buffer.length === 0) return undefined;
+    const events = this.buffer;
+    this.buffer = [];
+    const turn = this.nextTurn++;
+    for (const event of events) event.batch = turn;
+    shepherd.pending = 0;
+    const text = formatEventPrompt(events);
+    return { turn, text, blocks: [{ type: "text", text }], source: "event" };
+  }
+
+  /** No member works, and no event is buffered or on its way. */
+  private quiet(): boolean {
+    if (this.buffer.length > 0) return false;
+    return !this.watcher || (this.watcher.working() === 0 && !this.watcher.settling());
+  }
+
+  private waitingStatus(): Status {
+    const n = this.watcher?.working() ?? 0;
+    return { state: "working", msg: n === 1 ? "waiting on 1 agent" : `waiting on ${n} agents` };
+  }
+
+  /**
+   * A shepherd's turn ended with nothing queued: `end` (what a plain bridge
+   * reports) goes out only when the subtree is quiet; until then the report
+   * is `working`, `waiting on N agents`.
+   */
+  private reportShepherdTurnEnd(end: Status): void {
+    this.endReport = end;
+    // Events to deliver: the flush that follows starts a turn, which reports `working`.
+    if (this.buffer.length > 0 && !this.store.state.shepherd?.paused) return;
+    if (this.quiet()) this.report(end);
+    else {
+      this.waiting = true;
+      this.report(this.waitingStatus());
+    }
+  }
+
+  /**
+   * Look at the waiting report again, after the watcher's current step: it
+   * announces a member list before the event that belongs to it, and a
+   * subtree is not quiet in between.
+   */
+  private queueRecheck(): void {
+    if (this.recheckQueued) return;
+    this.recheckQueued = true;
+    queueMicrotask(() => {
+      this.recheckQueued = false;
+      this.recheckWaiting();
+    });
+  }
+
+  /** While waiting: a new N, or the last turn's report once the subtree is quiet. */
+  private recheckWaiting(): void {
+    if (!this.waiting || this.running || this.closing || this.queue.length > 0) return;
+    if (this.quiet()) {
+      this.waiting = false;
+      this.report(this.endReport ?? { state: "done" });
+      return;
+    }
+    // An event on its way starts a turn: the count it leaves behind is not worth a report.
+    if (this.watcher?.settling()) return;
+    const status = this.waitingStatus();
+    if (status.msg !== this.store.state.status.msg) this.report(status);
   }
 
   // ---- control socket -----------------------------------------------------
@@ -502,6 +668,7 @@ export class Bridge {
       permissions: this.opts.permissions,
       pid: process.pid,
       port: this.port,
+      shepherd: this.shepherd,
     };
   }
 
@@ -679,6 +846,8 @@ export class Bridge {
   }
 
   private async finish(code: number, reason: string): Promise<void> {
+    // Ends the `hc events` processes; nothing of the members is announced any more.
+    this.watcher?.close();
     this.terminals.killAll();
     this.server.broadcast("exit", { code, reason });
     this.raw(PASTE_OFF);

@@ -167,6 +167,20 @@ herdr-core terminal. What it does is under How it works.
 | `--mode ID`                    | Switch the agent to this session mode after `session/new` |
 | `--name NAME`                  | A display name, recorded by the caller                    |
 | `--no-swarm-tools`             | Do not inject the `herdr-swarm` MCP server                |
+| `--shepherd`                   | Shepherd mode, see below                                  |
+
+With `--shepherd` the bridge watches its members: the terminals started
+under it, plus those labelled `herdr.swarm.shepherd=<its address>`. What
+happens to them (a member joined, left, finished a turn, is blocked,
+failed or exited) is collected and run as one prompt, a `<swarm-events>`
+block, whenever the agent is idle and no other prompt is queued; a
+finished turn comes with the member's reply. The bridge labels its
+terminal `herdr.swarm.role=shepherd` and reports `working`
+(`waiting on N agents`) between its turns until its members are quiet, so
+`wait` on a shepherd returns once the whole group is done. It needs a
+herdr-core terminal, so start it with `spawn --shepherd` or `hc run`.
+`docs/design.md` (phase 4) has the design; pause, Stop, adopt and the
+shepherd mod are not built yet.
 
 ### `herdr-swarm agents [--json]`
 
@@ -210,6 +224,7 @@ print hc's JSON (the new terminal address).
 | `--space ID`, `--tab ID` | Herdr labels so the window adopts the terminal |
 | `--on MACHINE`           | Run on another hc machine                      |
 | `--name NAME`            | hc terminal name                               |
+| `--shepherd`             | Start the bridge in shepherd mode (see `run`)  |
 
 ### `herdr-swarm ls [--json] [--all]`
 
