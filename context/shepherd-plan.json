@@ -158,7 +158,7 @@
     {
       "id": "mod-integration",
       "name": "Fit the existing mods to shepherds",
-      "status": "pending",
+      "status": "complete",
       "priority": 8,
       "blocked_by": "mod-shepherd",
       "output_file": "mods/acp/main.js",
