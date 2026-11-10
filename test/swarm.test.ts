@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { getEventListeners } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -256,7 +257,8 @@ describe("swarm library", () => {
     ].join("\n");
     const plain = await fake.run([process.execPath, "-e", tui], [], "t1");
     const terminal = plain.address as string;
-    await sleep(300);
+    // Ready once the program reported its first status; a fixed delay loses under load.
+    for (let i = 0; i < 100 && !fake.get(terminal)?.status; i++) await sleep(100);
     const sent = await prompt(terminal, "hello");
     expect(sent).toMatchObject({ started: true });
     const done = (await wait([terminal], 5))[0]!;
@@ -356,7 +358,8 @@ describe("swarm library", () => {
     ].join("\n");
     const plain = await fake.run([process.execPath, "-e", busy], ["--no-notify"], "t1");
     const terminal = plain.address as string;
-    await sleep(300);
+    // Ready once the program reported its first status; a fixed delay loses under load.
+    for (let i = 0; i < 100 && !fake.get(terminal)?.status; i++) await sleep(100);
     expect(await prompt(terminal, "go")).toMatchObject({ started: true });
 
     // The unknown terminal rejects at once; the `hc wait` on the busy one must not run
@@ -488,5 +491,31 @@ describe("formatTranscript", () => {
     );
     expect(formatTranscript(state, 2, 10)).toBe("[truncated]\nnd_turn --");
     expect(formatTranscript({ ...state, running: true }, 1)).not.toContain("-- end_turn --");
+  });
+});
+
+describe("wait with queued turns", () => {
+  it("settles after the last queued turn, not when the first one ends", async () => {
+    // Two prompts queue two turns; the wait connects during the first. Between
+    // the turns the bridge sends queue 0, then its working report, then
+    // turn.start: the report alone must not read as "nothing running".
+    const terminal = await bridgeWithEnv({ FAKE_DELAY_MS: "700" });
+    expect(await prompt(terminal, "one")).toEqual({ turn: 1 });
+    expect(await prompt(terminal, "two")).toEqual({ turn: 2 });
+    const [done] = await wait([terminal], 10);
+    expect(done).toMatchObject({ settled: true, reason: "turn_end", turn: 2, status: "done" });
+    await kill(terminal, false);
+  });
+});
+
+describe("wait with a caller's signal", () => {
+  it("leaves no abort listener behind once it returns", async () => {
+    const controller = new AbortController();
+    for (let i = 0; i < 15; i++) {
+      const [idle] = await wait(["t1"], 1, { signal: controller.signal });
+      // Settled at once: t1 is idle, or its last turn (an exit note) has ended.
+      expect(idle).toMatchObject({ terminal: "t1", settled: true });
+    }
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
   });
 });

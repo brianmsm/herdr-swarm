@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import { findOnPath } from "./registry.ts";
+import { findCommand } from "./registry.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -29,7 +29,43 @@ export interface HcOptions {
 }
 
 export function hcPath(): string | null {
-  return findOnPath("hc");
+  return findCommand("hc");
+}
+
+/** A terminal on another machine: `lab/t7`. */
+export function isRemote(address: string): boolean {
+  return address.includes("/");
+}
+
+/** `lab/t7` as its machine and bare address; a local address has machine null. */
+export function splitAddress(address: string): { machine: string | null; terminal: string } {
+  const slash = address.indexOf("/");
+  if (slash < 0) return { machine: null, terminal: address };
+  return { machine: address.slice(0, slash), terminal: address.slice(slash + 1) };
+}
+
+/** An hc failure with the `kind` of its JSON error when it gave one (`not_found`, `spawn_failed`, ...). */
+export class HcError extends Error {
+  readonly kind: string | null;
+  constructor(message: string, kind: string | null, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = "HcError";
+    this.kind = kind;
+  }
+}
+
+/** The `kind` and message of hc's `{"error": {...}}` on stderr, when that is what it wrote. */
+function parseHcError(stderr: string): { kind: string; message: string } | null {
+  try {
+    const parsed = JSON.parse(stderr.trim()) as { error?: { kind?: unknown; message?: unknown } };
+    const error = parsed.error;
+    if (error && typeof error.kind === "string") {
+      return { kind: error.kind, message: typeof error.message === "string" ? error.message : "" };
+    }
+  } catch {
+    /* plain text */
+  }
+  return null;
 }
 
 /** Run `hc` with arguments and return stdout; throws with stderr on failure. */
@@ -47,8 +83,123 @@ export async function hc(args: string[], opts: HcOptions = {}): Promise<string> 
   } catch (err) {
     const e = err as { stderr?: string; message?: string; code?: unknown };
     const detail = (e.stderr ?? "").trim() || e.message || String(err);
-    throw new Error(`hc ${args.slice(0, 2).join(" ")} failed: ${detail}`, { cause: err });
+    const kind = parseHcError(e.stderr ?? "")?.kind ?? null;
+    throw new HcError(`hc ${args.slice(0, 2).join(" ")} failed: ${detail}`, kind, err);
   }
+}
+
+export interface HcRawResult {
+  stdout: string;
+  stderr: string;
+  /** hc's own exit code: `exec` exits 0 even when the program failed (its code is in the JSON). */
+  code: number;
+}
+
+/** Run hc and return its streams and exit code; only a failure to run hc itself throws. */
+export function hcRaw(args: string[], opts: HcOptions = {}): Promise<HcRawResult> {
+  const bin = hcPath();
+  if (!bin) throw new Error("hc is not on PATH");
+  return new Promise((resolve, reject) => {
+    execFile(
+      bin,
+      args,
+      {
+        timeout: opts.timeoutMs ?? 15_000,
+        maxBuffer: 64 * 1024 * 1024,
+        env: process.env,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
+      (err, stdout, stderr) => {
+        const code = (err as { code?: unknown } | null)?.code;
+        if (err && typeof code !== "number") {
+          reject(new HcError(`hc ${args.slice(0, 2).join(" ")} failed: ${err.message}`, null, err));
+          return;
+        }
+        resolve({ stdout, stderr, code: typeof code === "number" ? code : 0 });
+      },
+    );
+  });
+}
+
+/** hc's cap on `exec --timeout`. */
+export const EXEC_MAX_SECONDS = 600;
+/** `ExecResult` stdout and stderr are base64 (verified on hc 0.1.18, `--json` too). */
+export function decodeExecOutput(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return Buffer.from(value, "base64").toString("utf8");
+}
+
+export interface HcExecResult {
+  /** The program's exit code; null when a signal ended it. */
+  code: number | null;
+  signal: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  truncated: boolean;
+}
+
+export interface HcExecOptions {
+  /** Seconds before hc ends the program (default 60, at most 600). */
+  timeoutSeconds?: number;
+  env?: Record<string, string>;
+  signal?: AbortSignal;
+}
+
+/**
+ * `hc exec --on <machine> --json --timeout <s> [--env K=V] -- argv`: run a
+ * program there without a terminal. A non-zero exit is a result; hc refusing
+ * (no such machine, the program not found there: kind `spawn_failed`) throws.
+ */
+export async function hcExec(
+  machine: string,
+  argv: string[],
+  opts: HcExecOptions = {},
+): Promise<HcExecResult> {
+  const seconds = Math.min(EXEC_MAX_SECONDS, Math.max(1, Math.ceil(opts.timeoutSeconds ?? 60)));
+  const args = ["exec", "--on", machine, "--json", "--timeout", String(seconds)];
+  for (const [key, value] of Object.entries(opts.env ?? {})) args.push("--env", `${key}=${value}`);
+  args.push("--", ...argv);
+  const res = await hcRaw(args, {
+    timeoutMs: (seconds + 15) * 1000,
+    ...(opts.signal ? { signal: opts.signal } : {}),
+  });
+  if (!res.stdout.trim()) {
+    const parsed = parseHcError(res.stderr);
+    const detail = res.stderr.trim() || `exit ${res.code}`;
+    throw new HcError(`hc exec --on ${machine} failed: ${detail}`, parsed?.kind ?? null);
+  }
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(res.stdout) as Record<string, unknown>;
+  } catch {
+    throw new Error(`hc exec --on ${machine}: not JSON: ${res.stdout.slice(0, 200)}`);
+  }
+  return {
+    code: typeof parsed.code === "number" ? parsed.code : null,
+    signal: typeof parsed.signal === "number" ? parsed.signal : null,
+    stdout: decodeExecOutput(parsed.stdout),
+    stderr: decodeExecOutput(parsed.stderr),
+    timedOut: parsed.timed_out === true,
+    truncated: parsed.truncated === true,
+  };
+}
+
+/** One row of `hc machine ls --json` (a `MachineView`); hc may add more fields. */
+export interface HcMachine {
+  name: string;
+  host?: string;
+  /** connecting, connected, needs_login or unreachable. */
+  state?: string;
+  version?: string;
+  temporary?: boolean;
+  [key: string]: unknown;
+}
+
+/** The machines added here, as hc lists them. */
+export async function hcMachines(opts: HcOptions = {}): Promise<HcMachine[]> {
+  const res = await hcJson<{ machines?: HcMachine[] }>(["machine", "ls", "--json"], opts);
+  return res.machines ?? [];
 }
 
 /** Run `hc` and parse its JSON stdout. */

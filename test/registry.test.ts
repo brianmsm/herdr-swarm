@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { configFile } from "../src/paths.ts";
 import {
   BUILTIN,
+  fallbackDirs,
+  findCommand,
   findOnPath,
   loadUserRegistry,
   mergeRegistry,
@@ -17,7 +19,7 @@ describe("registry", () => {
     const merged = mergeRegistry(BUILTIN, {
       "claude-acp": { env: { CLAUDE_AGENT_LOGS: "/tmp/x" }, bypassMode: null },
       mine: { command: "my-agent", args: ["--acp"] },
-      gemini: null,
+      agy: null,
       bad: { args: ["no command"] },
     });
     expect(merged["claude-acp"]).toEqual({
@@ -27,10 +29,10 @@ describe("registry", () => {
     });
     expect("bypassMode" in merged["claude-acp"]!).toBe(false);
     expect(merged.mine).toEqual({ name: "mine", command: "my-agent", args: ["--acp"] });
-    expect(merged.gemini).toBeUndefined();
+    expect(merged.agy).toBeUndefined();
     expect(merged.bad).toBeUndefined();
     expect(merged["codex-acp"]).toEqual(BUILTIN["codex-acp"]);
-    expect(BUILTIN.gemini).toBeDefined();
+    expect(BUILTIN.agy).toBeDefined();
   });
 
   it("built-ins carry the discovered bypass modes", () => {
@@ -39,7 +41,10 @@ describe("registry", () => {
     // Codex gives an MCP tool call 60 s; the swarm server's wait must answer before that.
     expect(BUILTIN["codex-acp"]?.mcpToolTimeout).toBe(60);
     expect(BUILTIN["claude-acp"]?.mcpToolTimeout).toBeUndefined();
-    expect(BUILTIN.gemini?.args).toEqual(["--experimental-acp"]);
+    // Antigravity CLI speaks ACP through `agy acp`; it has no bypass mode and no npm package.
+    expect(BUILTIN.agy?.args).toEqual(["acp"]);
+    expect(BUILTIN.agy?.bypassMode).toBeUndefined();
+    expect(BUILTIN.agy?.package).toBeUndefined();
   });
 
   describe("user file", () => {
@@ -76,5 +81,32 @@ describe("registry", () => {
     expect(findOnPath("node")).toBe(path.resolve(findOnPath("node")!));
     expect(findOnPath("definitely-not-a-real-command-xyz")).toBeNull();
     expect(findOnPath(process.execPath)).toBe(process.execPath);
+  });
+
+  it("falls back to the install directories, in order, for a bare command off PATH", () => {
+    expect(fallbackDirs({ HOME: "/home/me" })).toEqual([
+      "/opt/homebrew/bin",
+      "/usr/local/bin",
+      "/home/me/.local/bin",
+      path.dirname(process.execPath),
+    ]);
+    const dir = mkdtempSync(path.join(os.tmpdir(), "herdr-swarm-fallback-"));
+    try {
+      const first = path.join(dir, "first");
+      const second = path.join(dir, "second");
+      mkdirSync(first);
+      mkdirSync(second);
+      writeFileSync(path.join(second, "tool"), "#!/bin/sh\n", { mode: 0o755 });
+      const env = { PATH: "/nonexistent" };
+      expect(findOnPath("tool", env)).toBeNull();
+      expect(findCommand("tool", env, [first, second])).toBe(path.join(second, "tool"));
+      expect(findCommand("tool", env, [first])).toBeNull();
+      // A command with a slash is never searched for.
+      expect(findCommand("./tool", env, [second])).toBeNull();
+      // With the real fallback list, node is found through its own directory.
+      expect(findCommand("node", env)).toBe(path.join(path.dirname(process.execPath), "node"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -1,0 +1,162 @@
+#!/usr/bin/env sh
+# Install herdr-swarm on an hc machine (`hc machine ls`): the bundle, a
+# wrapper that pins that machine's node, and the role templates it does not
+# have yet. Idempotent. Needs hc here with the machine added, and node there
+# on the login PATH. Ends by running `herdr-swarm agents --json` there.
+set -eu
+cd "$(dirname "$0")/.."
+repo="$(pwd)"
+
+machine="${1:-}"
+if [ -z "$machine" ] || [ "$machine" = "-h" ] || [ "$machine" = "--help" ]; then
+  echo "usage: script/install-remote <machine>" >&2
+  exit 2
+fi
+
+script/build
+
+# `hc exec --json` answers with the program's output as base64 and its exit
+# code; a non-zero exit is a result, not an hc error. hc's own refusals (a
+# machine it does not have or cannot reach, a program not found there) are
+# one JSON `error` line on its stderr. Print the program's output decoded
+# and exit with its code: 124 when it ran out of time, 125 for an hc error,
+# with `hc: <message> (<hint>)` on stderr.
+exec_there() {
+  hc exec --on "$machine" --json --timeout 120 -- "$@" 2>&1 | node -e '
+    let data = "";
+    process.stdin.on("data", (d) => (data += d)).on("end", () => {
+      let r;
+      try {
+        r = JSON.parse(data);
+      } catch {
+        r = { error: { message: data.trim() || "no answer" } };
+      }
+      if (r.error) {
+        const hint = r.error.hint ? ` (${r.error.hint})` : "";
+        process.stderr.write(`hc: ${r.error.message}${hint}\n`);
+        process.exitCode = 125;
+        return;
+      }
+      process.stdout.write(Buffer.from(r.stdout ?? "", "base64").toString("utf8"));
+      process.stderr.write(Buffer.from(r.stderr ?? "", "base64").toString("utf8"));
+      process.exitCode = r.timed_out ? 124 : (r.code ?? 1);
+    });'
+}
+
+# One key of the JSON on stdin, as text; "" when it is absent or not JSON.
+json_field() {
+  node -e '
+    let data = "";
+    process.stdin.on("data", (d) => (data += d)).on("end", () => {
+      let r = {};
+      try { r = JSON.parse(data); } catch { /* not JSON */ }
+      process.stdout.write(String(r[process.argv[1]] ?? ""));
+    });' "$1"
+}
+
+# Reach the machine first: an hc refusal ends the install here, in hc's words
+# (the probes below hide their stderr). The kernel name serves the session
+# check at the end.
+status=0
+remote_os="$(exec_there uname -s)" || status=$?
+if [ "$status" -eq 125 ]; then
+  echo "install-remote: cannot reach $machine; hc machine ls shows when it comes back" >&2
+  exit 1
+elif [ "$status" -ne 0 ]; then
+  echo "install-remote: uname -s failed on $machine (exit $status)" >&2
+  exit 1
+fi
+remote_os="$(printf '%s' "$remote_os" | tr -d '\r')"
+
+# Where node is there. hc exec runs with no shell, and a login `sh` on macOS
+# (bash in POSIX mode) reads neither ~/.zprofile nor ~/.zshrc: try the login
+# shells in turn, then the usual places, then nodenv; the first executable wins.
+probe='node -p process.execPath'
+node_bin=""
+node_via=""
+for shell in "sh -lc" "zsh -lic" "bash -lic"; do
+  # shellcheck disable=SC2086
+  candidate="$(exec_there $shell "$probe" 2>/dev/null | tail -n 1 | tr -d '\r')" || candidate=""
+  case "$candidate" in /*) ;; *) continue ;; esac
+  if exec_there test -x "$candidate" >/dev/null 2>&1; then
+    node_bin="$candidate"
+    node_via="$shell"
+    break
+  fi
+done
+if [ -z "$node_bin" ]; then
+  for candidate in /opt/homebrew/bin/node /usr/local/bin/node; do
+    if exec_there test -x "$candidate" >/dev/null 2>&1; then
+      node_bin="$candidate"
+      node_via="fixed path"
+      break
+    fi
+  done
+fi
+if [ -z "$node_bin" ]; then
+  candidate="$(exec_there sh -c 'test -x "$HOME/.nodenv/bin/nodenv" && "$HOME/.nodenv/bin/nodenv" which node' 2>/dev/null | tail -n 1 | tr -d '\r')" || candidate=""
+  case "$candidate" in
+    /*) if exec_there test -x "$candidate" >/dev/null 2>&1; then
+          node_bin="$candidate"
+          node_via="nodenv"
+        fi ;;
+  esac
+fi
+if [ -z "$node_bin" ]; then
+  echo "install-remote: node not found on $machine (login sh, zsh, bash; /opt/homebrew/bin; /usr/local/bin; nodenv)" >&2
+  exit 1
+fi
+echo "node on $machine: $node_bin ($node_via)"
+
+# Paths are relative to that machine's home (hc's cwd there).
+lib=".local/lib/herdr-swarm/herdr-swarm.js"
+bin=".local/bin/herdr-swarm"
+hc file write --on "$machine" "$lib" < "$repo/dist/herdr-swarm.js" > /dev/null
+printf '#!/bin/sh\nexec "%s" "$HOME/%s" "$@"\n' "$node_bin" "$lib" |
+  hc file write --on "$machine" "$bin" > /dev/null
+exec_there chmod 755 "$bin"
+echo "installed $machine:~/$bin -> $node_bin ~/$lib"
+
+# Role templates, only the ones missing there: an existing file is the user's own.
+templates=".config/herdr-core/templates"
+have="$(exec_there sh -c "ls $templates 2>/dev/null || true")"
+for tpl in "$repo"/templates/*.md; do
+  [ -f "$tpl" ] || continue
+  name="$(basename "$tpl")"
+  case "
+$have
+" in *"
+$name
+"*) continue ;; esac
+  hc file write --on "$machine" "$templates/$name" < "$tpl" > /dev/null
+  echo "installed $machine:~/$templates/$name"
+done
+
+# On macOS the core and its holder (`hc hold`, which opens its terminals) must
+# run in the GUI launchd session: a core started over ssh runs in a Background
+# session, where the login keychain is locked, so agents that log in through
+# it (claude) fail there. A terminal shows the holder's session; `hc exec`
+# runs in the core and does not. A failed check never stops the install.
+if [ "$remote_os" != "Darwin" ]; then
+  echo "session: not checked (${remote_os:-unknown OS}, not Darwin)"
+else
+  run_json="$(hc run --on "$machine" --json -- launchctl managername 2>/dev/null)" || run_json=""
+  address="$(printf '%s' "$run_json" | json_field address)"
+  session="$(printf '%s' "$run_json" | json_field output | tr -d '\r' | grep -v '^[[:space:]]*$' | tail -n 1)"
+  [ -z "$address" ] || hc rm "$address" > /dev/null 2>&1 || true
+  if [ "$session" = "Aqua" ]; then
+    echo "session: Aqua"
+  elif [ -z "$session" ]; then
+    echo "install-remote: warning: could not read the launchd session on $machine; run there: launchctl managername" >&2
+  else
+    cat >&2 <<EOF
+install-remote: warning: the hc core on $machine runs in a $session session, not the GUI (Aqua) session.
+  Agents that log in through the keychain (claude) fail there: the login keychain is locked.
+  Fix: open a terminal in the GUI session on $machine. Restart the core from it. End its
+  terminals and the old hc hold process. Then run this script again to repeat the check.
+EOF
+  fi
+fi
+
+# The proof: the login PATH there reaches it.
+exec_there herdr-swarm agents --json

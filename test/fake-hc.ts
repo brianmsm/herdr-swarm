@@ -2,8 +2,21 @@
  * A fake herdr-core for tests: an in-process core that owns child processes
  * and answers the `hc` subcommands the swarm code uses, plus a CLI mode that
  * the `hc` shim on `binDir` runs (`node test/fake-hc.ts cli <args>`). The
- * shim carries the core's socket path in `FAKE_HC_SOCKET`. Shapes mimic hc
- * 0.1.18 so `src/` never special-cases tests.
+ * shim carries the core's socket path in `FAKE_HC_SOCKET` and, for a program
+ * running "on a machine", that machine's name in `FAKE_HC_MACHINE`. Shapes
+ * mimic hc 0.1.18 so `src/` never special-cases tests.
+ *
+ * Machines: `startFakeHc(dir, { machines: { lab: {} } })` adds a second core
+ * named `lab` with its own home and terminals. From the local core, `--on lab`
+ * (run, exec, file) and `lab/tX` addresses reach it, and its addresses come
+ * back prefixed `lab/`; `hc ls` lists its terminals after the local ones and
+ * `hc machine ls` names it. A program started there (run or exec) sees the
+ * machine's namespace as its own. As hc does, a child started across machines
+ * gets the calling terminal as its parent (kept there as `local/tX`, shown
+ * here as the bare local address); an explicit `--parent` resolves on that
+ * machine, `not_found` otherwise. Each machine answers `uname -s` and
+ * `launchctl managername` by its options (`os`, `session`): a Mac in the
+ * GUI session unless told otherwise.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import {
@@ -15,6 +28,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -27,6 +41,9 @@ const PASTE_END = "\x1b[201~";
 const STATUS_WAIT_MS = 5000;
 const ENTER_DELAY_MS = 200;
 const STARTED_WAIT_MS = 1000;
+const EXEC_DEFAULT_TIMEOUT_S = 60;
+const EXEC_MAX_TIMEOUT_S = 600;
+const RUN_WAIT_MS = EXEC_MAX_TIMEOUT_S * 1000;
 
 export interface FakeStatus {
   state: string;
@@ -67,17 +84,40 @@ export interface CliResult {
   code: number;
 }
 
+export interface FakeMachineOptions {
+  /**
+   * `false` keeps herdr-swarm (the shim dir) off the PATH that `exec` sees on
+   * that machine, so the swarm library falls back to driving its terminals
+   * through hc; `run` still finds it, so a bridge can be started there.
+   */
+  herdrSwarm?: boolean;
+  /** What `uname -s` prints there (default `Darwin`). */
+  os?: string;
+  /** What `launchctl managername` prints there (default `Aqua`, the GUI session). */
+  session?: string;
+}
+
+export interface FakeMachine {
+  name: string;
+  home: string;
+  terminals: Map<string, FakeTerminal>;
+  /** Every hc command line this machine's core dispatched, oldest first. */
+  commands: string[][];
+}
+
 export interface FakeHc {
   binDir: string;
   socketPath: string;
   home: string;
-  /** `commands`: every hc command line dispatched so far, oldest first. */
+  /** `commands`: every hc command line the local core dispatched so far, oldest first. */
   state: { terminals: Map<string, FakeTerminal>; commands: string[][] };
-  /** Run one hc command line as if typed by `caller` (its HC_TERMINAL_ID). */
-  cli(args: string[], caller?: string): Promise<CliResult>;
-  /** `hc run --bg --json [flags] -- argv...`, parsed. */
+  /** Run one hc command line as if typed by `caller` (its HC_TERMINAL_ID), on `machine` ("" local). */
+  cli(args: string[], caller?: string, machine?: string): Promise<CliResult>;
+  /** `hc run --bg --json [flags] -- argv...`, parsed; addresses come back as hc gives them. */
   run(argv: string[], flags?: string[], caller?: string): Promise<Record<string, unknown>>;
+  /** A terminal by address, `tX` or `machine/tX`. */
   get(address: string): FakeTerminal | undefined;
+  machine(name: string): FakeMachine;
   close(): Promise<void>;
 }
 
@@ -93,9 +133,27 @@ class FakeError extends Error {
   }
 }
 
+/** hc's answer to a refused command: one JSON `error` line on stderr, and its exit code. */
+function refused(e: FakeError): CliResult {
+  const error = { kind: e.kind, message: e.message, hint: e.hint };
+  return { stdout: "", stderr: `${JSON.stringify({ error })}\n`, code: e.code };
+}
+
+/** hc's refusal of `--on` a machine it does not have (as hc 0.1.18: exit 4). */
+function unknownMachine(name: string, cores: Map<string, Core>): FakeError {
+  const known = [...cores.keys()].filter((n) => n !== "");
+  return new FakeError(
+    "machine_unknown",
+    `unknown machine "${name}"`,
+    `machines: ${known.join(", ") || "none"}`,
+    4,
+  );
+}
+
 interface Flags {
   values: Record<string, string>;
   labels: string[];
+  envs: string[];
   bools: Set<string>;
   rest: string[];
 }
@@ -104,7 +162,7 @@ const VALUE_FLAGS = new Set(["name", "cwd", "on", "parent", "timeout", "lines", 
 
 /** hc-style flags: `--flag`, `--flag value`, `--flag=value`, `--label k=v` repeatable, `--` ends flags. */
 function parseFlags(args: string[]): Flags {
-  const out: Flags = { values: {}, labels: [], bools: new Set(), rest: [] };
+  const out: Flags = { values: {}, labels: [], envs: [], bools: new Set(), rest: [] };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--") {
@@ -117,15 +175,39 @@ function parseFlags(args: string[]): Flags {
     }
     const eq = arg.indexOf("=");
     const name = eq > 0 ? arg.slice(2, eq) : arg.slice(2);
-    if (name === "label") {
+    if (name === "label" || name === "env") {
       const value = eq > 0 ? arg.slice(eq + 1) : args[++i];
-      if (value) out.labels.push(value);
+      if (value) (name === "label" ? out.labels : out.envs).push(value);
     } else if (VALUE_FLAGS.has(name)) {
       const value = eq > 0 ? arg.slice(eq + 1) : args[++i];
       if (value !== undefined) out.values[name] = value;
     } else out.bools.add(name);
   }
   return out;
+}
+
+/** The flags back as arguments, without `--on` (consumed by the routing). */
+function stripOn(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--") {
+      out.push(...args.slice(i));
+      break;
+    }
+    if (arg === "--on") {
+      i++;
+      continue;
+    }
+    if (arg.startsWith("--on=")) continue;
+    out.push(arg);
+  }
+  return out;
+}
+
+/** `value` as one sh word. */
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 function stripEscapes(text: string): string {
@@ -174,20 +256,57 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+/** `t7` as this core gives it; `lab/t7` once it crosses to the local core. */
+const BARE_ADDRESS = /^t\d+$/;
+/** How a machine's core keeps a parent that lives on the local core. */
+const CROSS = "local/";
+
+/** Prefix the terminal addresses in a result that crossed from machine `m`. */
+function prefixAddresses(value: unknown, m: string): unknown {
+  if (Array.isArray(value)) return value.map((v) => prefixAddresses(v, m));
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+    if ((key === "address" || key === "terminal" || key === "parent") && typeof v === "string") {
+      // A parent on the local core comes back as the bare local address.
+      if (key === "parent" && v.startsWith(CROSS)) out[key] = v.slice(CROSS.length);
+      else out[key] = BARE_ADDRESS.test(v) ? `${m}/${v}` : v;
+    } else out[key] = prefixAddresses(v, m);
+  }
+  return out;
+}
+
+type Handled = string | { stdout: string; code: number };
+
 class Core {
   readonly terminals = new Map<string, FakeTerminal>();
   readonly commands: string[][] = [];
   private nextAddress = 1;
   private closed = false;
 
-  private readonly home: string;
+  readonly name: string;
+  readonly home: string;
+  /** The environment programs run with: the shim dir on PATH, this core as theirs. */
   private readonly env: NodeJS.ProcessEnv;
+  /** What `exec` runs with: the same, or without the shim dir when herdr-swarm is "missing". */
+  private readonly execEnv: NodeJS.ProcessEnv;
   private readonly socketPath: string;
+  private readonly cores: Map<string, Core>;
 
-  constructor(home: string, env: NodeJS.ProcessEnv, socketPath: string) {
+  constructor(
+    name: string,
+    home: string,
+    env: NodeJS.ProcessEnv,
+    execEnv: NodeJS.ProcessEnv,
+    socketPath: string,
+    cores: Map<string, Core>,
+  ) {
+    this.name = name;
     this.home = home;
     this.env = env;
+    this.execEnv = execEnv;
     this.socketPath = socketPath;
+    this.cores = cores;
   }
 
   /** `signal` fires when the hc client went away; a pending `wait` then ends like hc's would. */
@@ -196,17 +315,50 @@ class Core {
     caller: string | undefined,
     cwd: string,
     signal?: AbortSignal,
+    stdin?: string,
   ): Promise<CliResult> {
     const [command, ...rest] = args;
     this.commands.push([...args]);
     try {
-      const stdout = await this.handle(command ?? "", rest, caller, cwd, signal);
-      return { stdout, stderr: "", code: 0 };
+      const out = await this.handle(command ?? "", rest, caller, cwd, signal, stdin);
+      return typeof out === "string"
+        ? { stdout: out, stderr: "", code: 0 }
+        : { stdout: out.stdout, stderr: "", code: out.code };
     } catch (err) {
-      const e = err instanceof FakeError ? err : new FakeError("internal", String(err));
-      const error = { kind: e.kind, message: e.message, hint: e.hint };
-      return { stdout: "", stderr: `${JSON.stringify({ error })}\n`, code: e.code };
+      return refused(err instanceof FakeError ? err : new FakeError("internal", String(err)));
     }
+  }
+
+  private machine(name: string): Core {
+    const core = this.cores.get(name);
+    if (!core || name === "") throw unknownMachine(name, this.cores);
+    return core;
+  }
+
+  /** Run `command` on machine `m` and bring its addresses back prefixed. */
+  private async crossTo(
+    m: string,
+    command: string,
+    args: string[],
+    caller: string | undefined,
+    cwd: string,
+    signal: AbortSignal | undefined,
+    stdin: string | undefined,
+  ): Promise<Handled> {
+    const target = this.machine(m);
+    // The caller crosses with the run, as hc links a child to its calling terminal.
+    const crossCaller = command === "run" && caller ? `${CROSS}${caller}` : undefined;
+    const out = await target.handle(command, args, crossCaller, cwd, signal, stdin);
+    const text = typeof out === "string" ? out : out.stdout;
+    let prefixed = text;
+    if (text.startsWith("{")) {
+      try {
+        prefixed = `${JSON.stringify(prefixAddresses(JSON.parse(text), m))}\n`;
+      } catch {
+        /* not JSON: as it is */
+      }
+    }
+    return typeof out === "string" ? prefixed : { stdout: prefixed, code: out.code };
   }
 
   private async handle(
@@ -215,15 +367,36 @@ class Core {
     caller: string | undefined,
     cwd: string,
     signal?: AbortSignal,
-  ): Promise<string> {
+    stdin?: string,
+  ): Promise<Handled> {
     const flags = parseFlags(args);
+    const on = flags.values.on;
+    if (on !== undefined && (command === "run" || command === "exec" || command === "file")) {
+      if (on === this.name) return this.handle(command, stripOn(args), caller, cwd, signal, stdin);
+      return this.crossTo(on, command, stripOn(args), caller, cwd, signal, stdin);
+    }
+    const first = flags.rest[0];
+    if (first && first.includes("/") && command !== "run" && command !== "exec") {
+      const slash = first.indexOf("/");
+      const m = first.slice(0, slash);
+      const bare = first.slice(slash + 1);
+      const rewritten = args.map((a) => (a === first ? bare : a));
+      return this.crossTo(m, command, rewritten, caller, cwd, signal, stdin);
+    }
     switch (command) {
       case "run":
-        return this.run(flags, caller, cwd);
+        return this.run(flags, caller, cwd, signal);
+      case "exec":
+        return this.exec(flags, signal);
       case "get":
         return `${JSON.stringify(this.terminalJson(this.require(flags.rest[0])))}\n`;
       case "ls":
         return this.ls(flags);
+      case "machine":
+        if (flags.rest[0] !== "ls") throw new FakeError("usage", "the fake hc only has machine ls");
+        return `${JSON.stringify({ machines: this.machineViews() })}\n`;
+      case "file":
+        return this.file(flags, stdin);
       case "label": {
         const t = this.require(flags.rest[0]);
         for (const pair of flags.rest.slice(1)) {
@@ -267,17 +440,30 @@ class Core {
 
   // ---- run -----------------------------------------------------------------
 
-  private async run(flags: Flags, caller: string | undefined, callerCwd: string): Promise<string> {
-    if (!flags.bools.has("bg") || !flags.bools.has("json"))
-      throw new FakeError("unsupported", "the fake hc only supports run --bg --json");
+  private async run(
+    flags: Flags,
+    caller: string | undefined,
+    callerCwd: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (!flags.bools.has("json"))
+      throw new FakeError("unsupported", "the fake hc only supports run --json");
     const argv = flags.rest;
     if (argv.length === 0) throw new FakeError("usage", "run needs a program");
     const address = `t${this.nextAddress++}`;
     const cwd = flags.values.cwd ? path.resolve(callerCwd, flags.values.cwd) : callerCwd;
     let parent: string | null = null;
     if (!flags.bools.has("no-parent")) {
-      const wanted = flags.values.parent ?? caller;
-      if (wanted && this.terminals.has(wanted)) parent = wanted;
+      const explicit = flags.values.parent;
+      if (explicit !== undefined) {
+        // As hc: resolved on this machine, whoever asked.
+        if (!this.terminals.has(explicit)) {
+          throw new FakeError("not_found", `no terminal "${explicit}"`, "hc ls");
+        }
+        parent = explicit;
+      } else if (caller && (caller.startsWith(CROSS) || this.terminals.has(caller))) {
+        parent = caller;
+      }
     }
     const labels: Record<string, string> = {};
     for (const pair of flags.labels) {
@@ -350,6 +536,11 @@ class Core {
       const task = argv.slice(1).join(" ");
       t.first_message = await this.firstMessage(t, template, task, caller);
     }
+    if (!flags.bools.has("bg")) {
+      // As hc without --bg: wait for the exit, then answer with what the program printed.
+      await this.until(t, () => t.state === "finished", RUN_WAIT_MS, signal);
+      return `${JSON.stringify({ ...this.runJson(t), output: t.output })}\n`;
+    }
     return `${JSON.stringify(this.runJson(t))}\n`;
   }
 
@@ -370,9 +561,15 @@ class Core {
     }
     const from = caller ?? "hc";
     const text = `<hc from="${from}" reach="hc send ${from} when done or stuck">${template.body}\n\n${task}</hc>`;
+    const before = t.turn;
     await this.paste(t, text);
-    const started = await this.until(t, () => t.status?.state === "working", STARTED_WAIT_MS);
+    const started = await this.until(t, () => this.startedSince(t, before), STARTED_WAIT_MS);
     return { sent: true, started, turn: t.turn };
+  }
+
+  /** The program went working since `turn` (or already finished that turn in one chunk). */
+  private startedSince(t: FakeTerminal, turn: number): boolean {
+    return t.turn > turn || t.status?.state === "working";
   }
 
   private runJson(t: FakeTerminal): Record<string, unknown> {
@@ -386,6 +583,94 @@ class Core {
     };
     if (t.first_message) out.first_message = t.first_message;
     return out;
+  }
+
+  // ---- exec, files, machines --------------------------------------------------
+
+  /** `hc exec [--json] [--timeout s] [--env K=V] [--cwd d] -- argv`: the program's output and exit code. */
+  private async exec(flags: Flags, signal?: AbortSignal): Promise<Handled> {
+    const argv = flags.rest;
+    if (argv.length === 0) throw new FakeError("usage", "exec needs a program");
+    const seconds = Math.min(
+      EXEC_MAX_TIMEOUT_S,
+      Number(flags.values.timeout ?? EXEC_DEFAULT_TIMEOUT_S),
+    );
+    const env: NodeJS.ProcessEnv = { ...this.execEnv };
+    for (const pair of flags.envs) {
+      const eq = pair.indexOf("=");
+      if (eq > 0) env[pair.slice(0, eq)] = pair.slice(eq + 1);
+    }
+    const cwd = flags.values.cwd ? path.resolve(this.home, flags.values.cwd) : this.home;
+    // No shell: a relative program is from the cwd, a bare one from PATH.
+    const program = argv[0]!.includes("/") ? path.resolve(cwd, argv[0]!) : argv[0]!;
+    const file = findOnPath(program, env);
+    if (!file) throw new FakeError("spawn_failed", `${argv[0]}: not found`, "install it there");
+    const started = Date.now();
+    const child = spawn(file, argv.slice(1), { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    child.stdout!.on("data", (d: Buffer) => out.push(d));
+    child.stderr!.on("data", (d: Buffer) => err.push(d));
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, seconds * 1000);
+    const onAbort = (): void => {
+      child.kill("SIGKILL");
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const ended = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+      (resolve) => {
+        child.on("error", () => resolve({ code: 127, signal: null }));
+        child.on("close", (code, sig) => resolve({ code, signal: sig }));
+      },
+    );
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+    const result = {
+      code: ended.code,
+      ms: Date.now() - started,
+      signal: ended.signal ? os.constants.signals[ended.signal] : null,
+      stderr: Buffer.concat(err).toString("base64"),
+      stdout: Buffer.concat(out).toString("base64"),
+      timed_out: timedOut,
+      truncated: false,
+    };
+    // As hc: the program's exit code is in the result; hc itself exits 0.
+    if (flags.bools.has("json")) return { stdout: `${JSON.stringify(result)}\n`, code: 0 };
+    return { stdout: Buffer.concat(out).toString("utf8"), code: 0 };
+  }
+
+  /** `hc file write [--json] <path>`: stdin becomes the file, under this machine's home when relative. */
+  private file(flags: Flags, stdin: string | undefined): string {
+    const [sub, target] = flags.rest;
+    if (sub !== "write" || !target) throw new FakeError("usage", "the fake hc only has file write");
+    const file = path.isAbsolute(target) ? target : path.join(this.home, target);
+    mkdirSync(path.dirname(file), { recursive: true });
+    const data = stdin ?? "";
+    writeFileSync(file, data);
+    const result = { bytes: Buffer.byteLength(data), path: file };
+    return flags.bools.has("json") ? `${JSON.stringify(result)}\n` : `wrote ${file}\n`;
+  }
+
+  private machineViews(): Record<string, unknown>[] {
+    if (this.name !== "") return [];
+    return [...this.cores.values()]
+      .filter((c) => c.name !== "")
+      .map((c) => ({
+        name: c.name,
+        host: `${c.name}.fake`,
+        id: `fake-${c.name}`,
+        session: null,
+        state: "connected",
+        since_ms: null,
+        target: c.name,
+        temporary: false,
+        version: "0.1.18",
+        via: false,
+        why: null,
+      }));
   }
 
   // ---- output, status, exit --------------------------------------------------
@@ -493,8 +778,9 @@ class Core {
     if (cond && (t.status?.state ?? "idle") !== cond) {
       throw new FakeError("condition", `${t.address} is not ${cond}`, "drop --if to send anyway");
     }
+    const before = t.turn;
     await this.paste(t, `<hc from="${caller ?? "hc"}">${text}</hc>`);
-    const started = await this.until(t, () => t.status?.state === "working", STARTED_WAIT_MS);
+    const started = await this.until(t, () => this.startedSince(t, before), STARTED_WAIT_MS);
     const result = { started, status: t.status?.state ?? null, turn: t.turn };
     return flags.bools.has("json") ? `${JSON.stringify(result)}\n` : `sent to ${t.address}\n`;
   }
@@ -510,16 +796,18 @@ class Core {
     return flags.bools.has("json") ? `${JSON.stringify(result)}\n` : `${text}\n`;
   }
 
+  /** As hc: a program that never reported status counts as working until it exits. */
   private async wait(flags: Flags, signal?: AbortSignal): Promise<string> {
     const t = this.require(flags.rest[0]);
     const timeoutMs = Number(flags.values.timeout ?? 60) * 1000;
+    const notWorking = (): boolean => t.status !== null && t.status.state !== "working";
     let reason: string;
     if (t.state === "finished") reason = "exit";
-    else if (t.status?.state !== "working") reason = "status";
+    else if (notWorking()) reason = "status";
     else {
       const changed = await this.until(
         t,
-        () => t.state === "finished" || t.status?.state !== "working",
+        () => t.state === "finished" || notWorking(),
         timeoutMs,
         signal,
       );
@@ -539,27 +827,42 @@ class Core {
     return flags.bools.has("json") ? `${JSON.stringify(result)}\n` : `${reason}\n`;
   }
 
+  /** This core's rows, then (from the local core) each machine's, prefixed, as hc lists them. */
   private ls(flags: Flags): string {
     const wanted: Record<string, string> = {};
     for (const pair of flags.labels) {
       const eq = pair.indexOf("=");
       if (eq > 0) wanted[pair.slice(0, eq)] = pair.slice(eq + 1);
     }
-    const rows = [...this.terminals.values()]
-      .filter((t) => flags.bools.has("all") || t.state === "live")
-      .filter((t) => Object.entries(wanted).every(([k, v]) => t.labels[k] === v))
-      .map((t) => {
-        const row: Record<string, unknown> = {
-          address: t.address,
-          agent: path.basename(t.argv[0]!),
-          cwd: t.cwd,
-          state: t.state,
-          turn: t.turn,
-        };
-        if (t.status) row.status = t.status.state;
-        return row;
-      });
-    return `${JSON.stringify({ terminals: rows })}\n`;
+    // A parent as hc shows it from here: on the machine `m/tX`, the local caller bare.
+    const parentOf = (t: FakeTerminal, prefix: string): string | null => {
+      if (t.parent === null) return null;
+      if (t.parent.startsWith(CROSS)) return t.parent.slice(CROSS.length);
+      return `${prefix}${t.parent}`;
+    };
+    const rows = (core: Core, prefix: string): Record<string, unknown>[] =>
+      [...core.terminals.values()]
+        .filter((t) => flags.bools.has("all") || t.state === "live")
+        .filter((t) => Object.entries(wanted).every(([k, v]) => t.labels[k] === v))
+        .map((t) => {
+          const row: Record<string, unknown> = {
+            address: `${prefix}${t.address}`,
+            agent: path.basename(t.argv[0]!),
+            cwd: t.cwd,
+            parent: parentOf(t, prefix),
+            state: t.state,
+            turn: t.turn,
+          };
+          if (t.status) row.status = t.status.state;
+          return row;
+        });
+    const terminals = rows(this, "");
+    if (this.name === "") {
+      for (const core of this.cores.values()) {
+        if (core.name !== "") terminals.push(...rows(core, `${core.name}/`));
+      }
+    }
+    return `${JSON.stringify({ terminals, machines: this.machineViews(), hidden_finished: 0 })}\n`;
   }
 
   terminalJson(t: FakeTerminal): Record<string, unknown> {
@@ -627,10 +930,18 @@ class Core {
   }
 }
 
+export interface StartFakeHcOptions {
+  /** The environment children inherit (default: this process's). */
+  env?: NodeJS.ProcessEnv;
+  home?: string;
+  /** Machines reachable from the local core, by name. */
+  machines?: Record<string, FakeMachineOptions>;
+}
+
 /** Start a fake core for a sandbox; `env` is the environment its children inherit. */
 export async function startFakeHc(
   sandboxDir: string,
-  opts: { env?: NodeJS.ProcessEnv; home?: string } = {},
+  opts: StartFakeHcOptions = {},
 ): Promise<FakeHc> {
   const home = opts.home ?? path.join(sandboxDir, "home");
   const binDir = path.join(sandboxDir, "bin");
@@ -639,20 +950,91 @@ export async function startFakeHc(
   const socketPath = path.join(sandboxDir, "hc.sock");
   const base = { ...(opts.env ?? process.env) };
   for (const key of Object.keys(base)) if (key.startsWith("HC_")) delete base[key];
-  const env: NodeJS.ProcessEnv = {
+  delete base.FAKE_HC_MACHINE;
+  const nodeDir = path.dirname(process.execPath);
+  // Without herdr-swarm, the PATH is hc (always on its own machine), node and the
+  // system dirs only: this machine's own ~/.local/bin (a real herdr-swarm) must not
+  // stand in for the missing one.
+  const hcOnlyDir = path.join(binDir, "hc-only");
+  mkdirSync(hcOnlyDir, { recursive: true });
+  // A machine's own `uname` and `launchctl` (its `sysDir`) come first on both PATHs.
+  const envFor = (
+    machineHome: string,
+    name: string,
+    withShim: boolean,
+    sysDir?: string,
+  ): NodeJS.ProcessEnv => ({
     ...base,
-    HOME: home,
-    PATH: [binDir, path.dirname(process.execPath), base.PATH ?? ""].filter(Boolean).join(":"),
-  };
+    HOME: machineHome,
+    PATH: [
+      sysDir ?? "",
+      ...(withShim ? [binDir, nodeDir, base.PATH ?? ""] : [hcOnlyDir, nodeDir, "/usr/bin", "/bin"]),
+    ]
+      .filter(Boolean)
+      .join(":"),
+    ...(name ? { FAKE_HC_MACHINE: name } : {}),
+  });
   const shim = (file: string, body: string): void => {
     writeFileSync(path.join(binDir, file), `#!/bin/sh\n${body}\n`);
     chmodSync(path.join(binDir, file), 0o755);
   };
   const self = fileURLToPath(import.meta.url);
   shim("hc", `FAKE_HC_SOCKET="${socketPath}" exec "${process.execPath}" "${self}" cli "$@"`);
+  shim(
+    "hc-only/hc",
+    `FAKE_HC_SOCKET="${socketPath}" exec "${process.execPath}" "${self}" cli "$@"`,
+  );
   shim("herdr-swarm", `exec "${process.execPath}" "${path.join(ROOT, "src", "cli.ts")}" "$@"`);
 
-  const core = new Core(home, env, socketPath);
+  const cores = new Map<string, Core>();
+  const local = new Core(
+    "",
+    home,
+    envFor(home, "", true),
+    envFor(home, "", true),
+    socketPath,
+    cores,
+  );
+  cores.set("", local);
+  for (const [name, machine] of Object.entries(opts.machines ?? {})) {
+    if (!/^[a-z0-9_-]+$/i.test(name)) throw new Error(`machine name ${name}: letters, digits, - _`);
+    const machineHome = path.join(sandboxDir, "machines", name);
+    mkdirSync(machineHome, { recursive: true });
+    const withShim = machine.herdrSwarm !== false;
+    // The machine's kernel name and launchd session, as programs there see them.
+    const sysDir = path.join(binDir, "machines", name);
+    mkdirSync(sysDir, { recursive: true });
+    const kernel = shellQuote(machine.os ?? "Darwin");
+    const session = shellQuote(machine.session ?? "Aqua");
+    shim(
+      `machines/${name}/uname`,
+      [
+        `case "\${1:-}" in ""|-s) echo ${kernel}; exit 0 ;; esac`,
+        'for real in /usr/bin/uname /bin/uname; do [ -x "$real" ] && exec "$real" "$@"; done',
+        "exit 127",
+      ].join("\n"),
+    );
+    shim(
+      `machines/${name}/launchctl`,
+      [
+        `[ "\${1:-}" = managername ] && { echo ${session}; exit 0; }`,
+        'echo "fake launchctl: $*" >&2',
+        "exit 1",
+      ].join("\n"),
+    );
+    cores.set(
+      name,
+      new Core(
+        name,
+        machineHome,
+        envFor(machineHome, name, true, sysDir),
+        envFor(machineHome, name, withShim, sysDir),
+        socketPath,
+        cores,
+      ),
+    );
+  }
+
   const server = net.createServer((socket) => {
     let buffer = "";
     socket.setEncoding("utf8");
@@ -662,8 +1044,18 @@ export async function startFakeHc(
       if (nl < 0) return;
       const line = buffer.slice(0, nl);
       buffer = "";
-      const req = JSON.parse(line) as { args: string[]; caller?: string; cwd: string };
-      void core.dispatch(req.args, req.caller, req.cwd, gone.signal).then((res) => {
+      const req = JSON.parse(line) as {
+        args: string[];
+        caller?: string;
+        cwd: string;
+        machine?: string;
+        stdin?: string;
+      };
+      const core = cores.get(req.machine ?? "");
+      const pending = core
+        ? core.dispatch(req.args, req.caller, req.cwd, gone.signal, req.stdin)
+        : Promise.resolve(refused(unknownMachine(req.machine ?? "", cores)));
+      void pending.then((res) => {
         socket.end(`${JSON.stringify(res)}\n`);
       });
     });
@@ -677,14 +1069,23 @@ export async function startFakeHc(
     server.listen(socketPath, resolve);
   });
 
+  const lookup = (address: string): FakeTerminal | undefined => {
+    const slash = address.indexOf("/");
+    if (slash < 0) return local.terminals.get(address);
+    return cores.get(address.slice(0, slash))?.terminals.get(address.slice(slash + 1));
+  };
   return {
     binDir,
     socketPath,
     home,
-    state: { terminals: core.terminals, commands: core.commands },
-    cli: (args, caller) => core.dispatch(args, caller, process.cwd()),
+    state: { terminals: local.terminals, commands: local.commands },
+    cli: (args, caller, machine = "") => {
+      const core = cores.get(machine);
+      if (!core) throw new Error(`no machine ${machine}`);
+      return core.dispatch(args, caller, process.cwd());
+    },
     run: async (argv, flags = [], caller) => {
-      const res = await core.dispatch(
+      const res = await local.dispatch(
         ["run", "--bg", "--json", ...flags, "--", ...argv],
         caller,
         process.cwd(),
@@ -692,9 +1093,14 @@ export async function startFakeHc(
       if (res.code !== 0) throw new Error(res.stderr);
       return JSON.parse(res.stdout) as Record<string, unknown>;
     },
-    get: (address) => core.terminals.get(address),
+    get: lookup,
+    machine: (name) => {
+      const core = cores.get(name);
+      if (!core || name === "") throw new Error(`no machine ${name}`);
+      return { name, home: core.home, terminals: core.terminals, commands: core.commands };
+    },
     close: async () => {
-      await core.close();
+      await Promise.all([...cores.values()].map((c) => c.close()));
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
@@ -708,10 +1114,21 @@ async function cliMain(): Promise<void> {
     process.stderr.write('{"error":{"kind":"fake","message":"FAKE_HC_SOCKET unset","hint":""}}\n');
     process.exit(2);
   }
+  const args = process.argv.slice(3);
+  let stdin: string | undefined;
+  if (args[0] === "file" && args.includes("write")) {
+    try {
+      stdin = readFileSync(0, "utf8");
+    } catch {
+      stdin = "";
+    }
+  }
   const req = {
-    args: process.argv.slice(3),
+    args,
     caller: process.env.HC_TERMINAL_ID,
     cwd: process.cwd(),
+    machine: process.env.FAKE_HC_MACHINE ?? "",
+    ...(stdin !== undefined ? { stdin } : {}),
   };
   const socket = net.connect(socketPath);
   socket.setEncoding("utf8");

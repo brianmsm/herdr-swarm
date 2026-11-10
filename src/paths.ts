@@ -5,13 +5,21 @@ export function homeDir(): string {
   return process.env.HOME || os.homedir();
 }
 
-/** The user registry file: `$HERDR_SWARM_CONFIG`, else `$XDG_CONFIG_HOME/herdr-swarm/agents.json`. */
-export function configFile(): string {
-  const explicit = process.env.HERDR_SWARM_CONFIG;
-  if (explicit) return explicit;
+/** This tool's config directory: `$XDG_CONFIG_HOME/herdr-swarm`, else `$HOME/.config/herdr-swarm`. */
+export function configDir(): string {
   const xdg = process.env.XDG_CONFIG_HOME;
   const base = xdg && path.isAbsolute(xdg) ? xdg : path.join(homeDir(), ".config");
-  return path.join(base, "herdr-swarm", "agents.json");
+  return path.join(base, "herdr-swarm");
+}
+
+/** The user registry file: `$HERDR_SWARM_CONFIG`, else `agents.json` in the config directory. */
+export function configFile(): string {
+  return process.env.HERDR_SWARM_CONFIG || path.join(configDir(), "agents.json");
+}
+
+/** The A2A remotes file: `$HERDR_SWARM_REMOTES`, else `remotes.json` in the config directory. */
+export function remotesFile(): string {
+  return process.env.HERDR_SWARM_REMOTES || path.join(configDir(), "remotes.json");
 }
 
 /** Where bridges write their auth tokens. */
@@ -21,6 +29,11 @@ export function tokenDir(): string {
 
 export function tokenFile(id: string): string {
   return path.join(tokenDir(), `${id}.token`);
+}
+
+/** The A2A daemon's bearer token, shared by every `serve` on this machine. */
+export function a2aTokenFile(): string {
+  return tokenFile("a2a");
 }
 
 /**

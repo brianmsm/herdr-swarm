@@ -3,7 +3,8 @@
  *
  * Env: FAKE_PERMISSION=1 asks for a permission each turn; FAKE_DELAY_MS=N
  * waits N ms before ending the turn (so `cancel` can be observed);
- * FAKE_ECHO=1 echoes the prompt as a user_message_chunk; FAKE_EXIT_ON=<text>
+ * FAKE_ECHO=1 echoes the prompt as a user_message_chunk; FAKE_FAIL_ON=<text>
+ * fails the prompt (a session/prompt error) when it contains that text; FAKE_EXIT_ON=<text>
  * exits the process with code 3 when a prompt contains that text;
  * FAKE_SET_MODE_DELAY_MS=N makes session/set_mode take N ms;
  * FAKE_RECORD_FILE=path writes the session/new params there as JSON.
@@ -142,6 +143,11 @@ const app = agent({ name: "fake-agent" })
     const delay = Number(process.env.FAKE_DELAY_MS ?? 0);
     if (delay > 0) await sleep(delay, signal);
     if (signal.aborted) return { stopReason: "cancelled" };
+    // After the delay, so a waiter connected meanwhile sees the turn end with
+    // stopReason "error" before the bridge reports the error status, as live.
+    if (process.env.FAKE_FAIL_ON && text.includes(process.env.FAKE_FAIL_ON)) {
+      throw new Error(`fake-agent refuses ${process.env.FAKE_FAIL_ON}`);
+    }
     return { stopReason: "end_turn" };
   });
 

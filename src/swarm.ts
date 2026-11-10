@@ -12,11 +12,20 @@ import {
   type BridgeClient,
   type NotificationListener,
 } from "./ctl.ts";
-import { hc, hcGet, hcJson, hcTemplates, type HcTerminal } from "./hc.ts";
+import { hc, hcGet, hcJson, hcTemplates, isRemote, splitAddress, type HcTerminal } from "./hc.ts";
 import type { Status } from "./osc.ts";
 import { resolveAgent } from "./registry.ts";
+import {
+  execTimeoutFor,
+  NoSwarmThere,
+  probeSwarm,
+  remoteOp,
+  remoteTemplates,
+  waitChunkSeconds,
+} from "./remote.ts";
 import { buildSpawnArgs, buildTemplateArgs, type HcRunOptions } from "./spawn.ts";
 import { toolCallLine, type PermissionRequest, type State } from "./state.ts";
+import { sleep } from "./util.ts";
 
 export const CLIENT_NAME = "herdr-swarm mcp";
 /** `reply` keeps this many characters of the last turn's agent text. */
@@ -26,6 +35,8 @@ const GET_CONCURRENCY = 8;
 export const FINISHED_MAX = 40;
 const SPAWN_TIMEOUT_MS = 30_000;
 const SPAWN_POLL_MS = 100;
+/** A remote bridge is polled through hc (a round trip each): less often. */
+const REMOTE_POLL_MS = 500;
 /** A template spawn blocks hc until the first message went out (up to 60 s), then ~6 s. */
 const TEMPLATE_SPAWN_TIMEOUT_MS = 90_000;
 const KILL_GRACE_MS = 5000;
@@ -58,6 +69,14 @@ export interface SwarmMember {
   state: string;
   template: string | null;
   bridge: boolean;
+  /** The machine of a `machine/tX` address; null here. */
+  machine: string | null;
+  /**
+   * How it is driven: a local bridge over its `socket`, a bridge on a machine
+   * through `exec` (`hc exec --on`), anything else through `hc`, including a
+   * remote bridge on a machine without herdr-swarm.
+   */
+  driver: "socket" | "exec" | "hc";
   /** Nesting under the nearest listed ancestor; roots are 0. */
   depth: number;
 }
@@ -116,18 +135,40 @@ export async function listSwarm(opts: { all?: boolean } = {}): Promise<SwarmMemb
       children.set(parent, list);
     } else roots.push(address);
   }
+  // A bridge on a machine is driven through exec, or through hc when herdr-swarm
+  // is missing there: one probe per machine, remembered for this process.
+  const drivers = new Map<string, "exec" | "hc">();
+  const probes = new Set<string>();
+  for (const address of addresses) {
+    const { machine } = splitAddress(address);
+    const info = byAddress.get(address);
+    if (machine && info && members.has(address) && isBridge(info)) probes.add(machine);
+  }
+  await Promise.all(
+    [...probes].map(async (machine) => {
+      const has = await probeSwarm(machine).catch(() => true);
+      drivers.set(machine, has ? "exec" : "hc");
+    }),
+  );
   const out: SwarmMember[] = [];
   const visit = (address: string, depth: number): void => {
-    out.push(toMember(byAddress.get(address)!, depth));
+    out.push(toMember(byAddress.get(address)!, depth, drivers));
     for (const child of children.get(address) ?? []) visit(child, depth + 1);
   };
   for (const root of roots) visit(root, 0);
   return out;
 }
 
-function toMember(info: HcTerminal, depth: number): SwarmMember {
+function toMember(
+  info: HcTerminal,
+  depth: number,
+  drivers: Map<string, "exec" | "hc"> = new Map(),
+): SwarmMember {
   const labels = info.labels ?? {};
   const program = info.argv?.[0] ? path.basename(info.argv[0]) : null;
+  const { machine } = splitAddress(info.address);
+  const bridge = isBridge(info);
+  const driver = !bridge ? "hc" : machine === null ? "socket" : (drivers.get(machine) ?? "exec");
   const member: SwarmMember = {
     terminal: info.address,
     agent: labels["herdr.swarm.agent"] ?? info.template ?? info.status?.app ?? program,
@@ -138,7 +179,9 @@ function toMember(info: HcTerminal, depth: number): SwarmMember {
     cwd: info.cwd ?? "",
     state: info.state ?? "live",
     template: info.template ?? null,
-    bridge: isBridge(info),
+    bridge,
+    machine,
+    driver,
     depth,
   };
   if (info.status?.msg) member.statusMsg = info.status.msg;
@@ -213,11 +256,12 @@ export async function spawnChild(opts: SpawnChildOptions): Promise<SpawnChildRes
   if (opts.permissions && opts.permissions !== "bypass" && opts.permissions !== "parent") {
     throw new Error(`permissions must be bypass or parent, not ${String(opts.permissions)}`);
   }
+  const parent = parentOn(opts.on, opts.parent);
   const common: HcRunOptions = {
     noNotify: opts.notify !== true,
     ...(opts.name ? { name: opts.name } : {}),
     ...(opts.cwd ? { cwd: opts.cwd } : {}),
-    ...(opts.parent ? { parent: opts.parent } : {}),
+    ...(parent ? { parent } : {}),
     ...(opts.outlive ? { outlive: true } : {}),
     ...(opts.on ? { on: opts.on } : {}),
   };
@@ -248,7 +292,7 @@ export async function spawnChild(opts: SpawnChildOptions): Promise<SpawnChildRes
     };
   }
 
-  await requireTemplate(opts.template!);
+  await requireTemplate(opts.template!, opts.on);
   const args = buildTemplateArgs({
     template: opts.template!,
     ...(opts.task !== undefined ? { task: opts.task } : {}),
@@ -270,11 +314,31 @@ export async function spawnChild(opts: SpawnChildOptions): Promise<SpawnChildRes
   return result;
 }
 
-/** Throw unless hc has a usable template `name`: `hc run` would otherwise run it as a program. */
-async function requireTemplate(name: string): Promise<void> {
-  const known = (await hcTemplates()).filter((t) => !t.error).map((t) => t.name);
+/**
+ * The `--parent` of a spawn on machine `on`. hc resolves it there, so a
+ * terminal here cannot be named: without one, hc links the child to the
+ * calling terminal across machines (`hc get m/tX` then shows it as parent),
+ * so the caller's own terminal is left out; a terminal on that machine is
+ * given bare; anything else cannot be linked.
+ */
+function parentOn(on: string | undefined, parent: string | undefined): string | undefined {
+  if (!on || parent === undefined) return parent;
+  if (parent === whoami()) return undefined;
+  const split = splitAddress(parent);
+  if (split.machine === on) return split.terminal;
+  throw new Error(`hc cannot link a child on ${on} to ${parent}; spawn from that terminal`);
+}
+
+/**
+ * Throw unless hc has a usable template `name` (on `machine`, where the run
+ * happens): `hc run` would otherwise run it as a program.
+ */
+async function requireTemplate(name: string, machine?: string): Promise<void> {
+  const templates = machine ? await remoteTemplates(machine) : await hcTemplates();
+  const known = templates.filter((t) => !t.error).map((t) => t.name);
   if (known.includes(name)) return;
-  throw new Error(`unknown template "${name}" (known: ${[...known].sort().join(", ")})`);
+  const where = machine ? ` on ${machine}` : "";
+  throw new Error(`unknown template "${name}"${where} (known: ${[...known].sort().join(", ")})`);
 }
 
 function permissionsLabel(info: HcTerminal | null): Permissions | null {
@@ -287,6 +351,7 @@ function permissionsLabel(info: HcTerminal | null): Permissions | null {
  * session accepts prompts (the first `status` report), or until it exits.
  */
 async function waitForBridge(address: string): Promise<HcTerminal> {
+  if (isRemote(address)) return waitForRemoteBridge(address);
   const deadline = Date.now() + SPAWN_TIMEOUT_MS;
   let info: HcTerminal;
   for (;;) {
@@ -315,6 +380,36 @@ async function waitForBridge(address: string): Promise<HcTerminal> {
     );
   }
   return info;
+}
+
+/**
+ * A bridge on another machine: its socket is out of reach, so readiness is read
+ * from hc alone, polled: the port label, then the first status report (idle,
+ * or working when a task was queued; error fails). `hc wait` would instead sit
+ * out a first turn already running.
+ */
+async function waitForRemoteBridge(address: string): Promise<HcTerminal> {
+  const deadline = Date.now() + SPAWN_TIMEOUT_MS;
+  for (;;) {
+    const info = await hcGet(address);
+    if (info.state === "finished") throw await exitedEarly(address, info);
+    const port = info.labels?.["herdr.swarm.port"];
+    const status = info.status?.state;
+    if (port && status) {
+      if (status === "error") {
+        throw new Error(
+          `${address}: the agent failed to start: ${info.status?.msg ?? "unknown reason"}`,
+        );
+      }
+      return info;
+    }
+    if (Date.now() > deadline) {
+      throw new Error(
+        `${address}: ${port ? "the agent did not start" : "no bridge port"} within 30 s`,
+      );
+    }
+    await sleep(REMOTE_POLL_MS);
+  }
 }
 
 /** How the wait for a bridge's first report ended: its status, its exit reason, or nothing in time. */
@@ -375,17 +470,36 @@ export interface PromptResult {
 export async function prompt(terminal: string, text: string): Promise<PromptResult> {
   const info = await hcGet(terminal);
   if (isBridge(info)) {
-    return (await withBridge(info, (c) => c.request("prompt", { text }))) as PromptResult;
+    if (!isRemote(terminal)) {
+      return (await withBridge(info, (c) => c.request("prompt", { text }))) as PromptResult;
+    }
+    const remote = await viaExec(() => remoteOp<PromptResult>(terminal, "prompt", ["--", text]));
+    if (remote !== NO_SWARM) return remote;
   }
   // Flags before `--`: hc rejects text that starts with "-" and flags after `--`.
   return hcJson<PromptResult>(["send", terminal, "--json", "--", text]);
 }
 
+/** The exec's answer, or NO_SWARM when the machine has no herdr-swarm (hc drives it then). */
+const NO_SWARM = Symbol("no herdr-swarm there");
+
+async function viaExec<T>(run: () => Promise<T>): Promise<T | typeof NO_SWARM> {
+  try {
+    return await run();
+  } catch (err) {
+    if (err instanceof NoSwarmThere) return NO_SWARM;
+    throw err;
+  }
+}
+
 export async function cancel(terminal: string): Promise<void> {
   const info = await hcGet(terminal);
   if (isBridge(info)) {
-    await withBridge(info, (c) => c.request("cancel"));
-    return;
+    if (!isRemote(terminal)) {
+      await withBridge(info, (c) => c.request("cancel"));
+      return;
+    }
+    if ((await viaExec(() => remoteOp<null>(terminal, "cancel"))) !== NO_SWARM) return;
   }
   await hc(["interrupt", terminal]);
 }
@@ -394,7 +508,17 @@ export async function cancel(terminal: string): Promise<void> {
 export async function kill(terminal: string, graceful = true): Promise<void> {
   const info = await hcGet(terminal);
   if (info.state === "finished") return;
-  if (isBridge(info)) {
+  if (isBridge(info) && isRemote(terminal)) {
+    // herdr-swarm there does the graceful part; whatever goes wrong with that
+    // (no herdr-swarm, a stalled exec, an hc error), hc kill still ends it.
+    const args = graceful ? [] : ["--no-graceful"];
+    try {
+      await remoteOp<null>(terminal, "kill", args, { timeoutSeconds: KILL_GRACE_MS / 1000 + 30 });
+      return;
+    } catch {
+      /* hc kill below */
+    }
+  } else if (isBridge(info)) {
     const method = graceful ? "close" : "kill";
     try {
       await withBridge(info, (c) => c.request(method));
@@ -419,6 +543,11 @@ export async function answerPermission(
   const info = await hcGet(terminal);
   if (!isBridge(info))
     throw new Error(`${terminal} is not a bridge; it has no permissions to answer`);
+  if (isRemote(terminal)) {
+    // No lower-fidelity way: a held permission can only be answered over the socket there.
+    await remoteOp<null>(terminal, "answer", [requestId, optionId]);
+    return;
+  }
   await withBridge(info, (c) => c.request("answer_permission", { requestId, optionId }));
 }
 
@@ -441,26 +570,45 @@ export interface WaitResult {
   from?: string;
 }
 
+export interface WaitOptions {
+  /** Aborting it ends the wait early, as a timeout would (`settled: false`). */
+  signal?: AbortSignal;
+}
+
 /**
  * Wait until one of the terminals settles: nothing running or queued after a
  * turn, a permission pending, the agent gone, or the timeout. Every terminal's
  * last known state comes back; `settled` is true only for those that settled.
  */
-export async function wait(terminals: string[], timeoutSeconds = 600): Promise<WaitResult[]> {
+export async function wait(
+  terminals: string[],
+  timeoutSeconds = 600,
+  opts: WaitOptions = {},
+): Promise<WaitResult[]> {
   if (terminals.length === 0) throw new Error("wait needs at least one terminal");
   const stop = new AbortController();
+  const onAbort = (): void => stop.abort();
+  if (opts.signal?.aborted) stop.abort();
+  else opts.signal?.addEventListener("abort", onAbort, { once: true });
   const timeoutMs = Math.max(0, timeoutSeconds) * 1000;
-  const outcomes = await Promise.allSettled(
-    terminals.map(async (terminal) => {
-      try {
-        return await waitOne(terminal, timeoutMs, stop.signal);
-      } finally {
-        // The first to settle, time out or fail ends the others: a rejection must
-        // not leave them holding sockets or `hc wait` processes until the timeout.
-        stop.abort();
-      }
-    }),
-  );
+  let outcomes: PromiseSettledResult<WaitResult>[];
+  try {
+    outcomes = await Promise.allSettled(
+      terminals.map(async (terminal) => {
+        try {
+          return await waitOne(terminal, timeoutMs, stop.signal);
+        } finally {
+          // The first to settle, time out or fail ends the others: a rejection must
+          // not leave them holding sockets or `hc wait` processes until the timeout.
+          stop.abort();
+        }
+      }),
+    );
+  } finally {
+    // The daemon waits many times on one per-task signal: a listener left
+    // behind per wait would pile up there.
+    opts.signal?.removeEventListener("abort", onAbort);
+  }
   const results: WaitResult[] = [];
   for (const outcome of outcomes) {
     if (outcome.status === "rejected") {
@@ -479,6 +627,10 @@ async function waitOne(
   const info = await hcGet(terminal);
   if (info.state === "finished") return exited(info);
   if (!isBridge(info)) return waitHc(info, timeoutMs, signal);
+  if (isRemote(terminal)) {
+    const result = await viaExec(() => waitRemote(info, timeoutMs, signal));
+    return result === NO_SWARM ? waitHc(info, timeoutMs, signal) : result;
+  }
   try {
     return await waitBridge(info, timeoutMs, signal);
   } catch (err) {
@@ -486,6 +638,38 @@ async function waitOne(
     const now = await hcGet(terminal).catch(() => null);
     if (now && now.state === "finished") return exited(now);
     throw err;
+  }
+}
+
+/**
+ * A bridge on another machine: `herdr-swarm wait` there, in exec slices under
+ * hc's cap, until it settles, the caller's timeout, or the signal.
+ */
+async function waitRemote(
+  info: HcTerminal,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<WaitResult> {
+  const address = info.address;
+  const deadline = Date.now() + timeoutMs;
+  const chunk = waitChunkSeconds();
+  for (;;) {
+    const remaining = Math.max(0, deadline - Date.now());
+    const seconds = Math.min(chunk, Math.max(1, Math.ceil(remaining / 1000)));
+    let result: WaitResult;
+    try {
+      result = await remoteOp<WaitResult>(address, "wait", ["--timeout", String(seconds)], {
+        timeoutSeconds: execTimeoutFor(seconds),
+        signal,
+      });
+    } catch (err) {
+      if (!signal.aborted) throw err;
+      const now = await hcGet(address).catch(() => info);
+      return { ...exited(now), settled: false, reason: "timeout", exit: null };
+    }
+    // The remote printed its bare address.
+    result.terminal = address;
+    if (result.settled || signal.aborted || Date.now() >= deadline) return result;
   }
 }
 
@@ -627,6 +811,9 @@ function applyNotification(model: BridgeModel, method: string, params: unknown):
       return false;
     case "status":
       model.status = params as Status;
+      // The bridge reports `working` before it broadcasts `turn.start`, right after
+      // the `queue 0` of the turn it dequeued: a working report means a turn runs.
+      if (model.status.state === "working") model.running = true;
       return true;
     case "exit":
       model.exit = {
@@ -722,10 +909,38 @@ export async function read(
   const info = await hcGet(terminal);
   const maxChars = opts.maxChars ?? 16_000;
   if (isBridge(info) && info.state !== "finished") {
-    const state = (await withBridge(info, (c) => c.request("state"))) as State;
-    return { terminal, text: formatTranscript(state, opts.turns ?? 1, maxChars) };
+    if (isRemote(terminal)) {
+      const args = ["--turns", String(opts.turns ?? 1), "--max-chars", String(maxChars)];
+      const remote = await viaExec(() => remoteOp<ReadResult>(terminal, "read", args));
+      if (remote !== NO_SWARM) return { terminal, text: remote.text };
+    } else {
+      const state = (await withBridge(info, (c) => c.request("state"))) as State;
+      return { terminal, text: formatTranscript(state, opts.turns ?? 1, maxChars) };
+    }
   }
   return { terminal, text: await readScreen(terminal, maxChars) };
+}
+
+/** The A2A daemon hands back whole turns: this is the most it keeps of one. */
+export const TURN_TEXT_CAP = 1_000_000;
+
+/**
+ * The agent text of a terminal's last turn, without `reply`'s cap: a bridge's
+ * transcript entries for that turn, or the screen of any other terminal.
+ */
+export async function lastAgentText(terminal: string, maxChars = TURN_TEXT_CAP): Promise<string> {
+  const info = await hcGet(terminal);
+  if (isBridge(info) && info.state !== "finished") {
+    if (isRemote(terminal)) {
+      const args = ["--agent", "--max-chars", String(maxChars)];
+      const remote = await viaExec(() => remoteOp<ReadResult>(terminal, "read", args));
+      if (remote !== NO_SWARM) return remote.text;
+    } else {
+      const state = (await withBridge(info, (c) => c.request("state"))) as State;
+      return capTail(agentText(state, state.turn), maxChars);
+    }
+  }
+  return readScreen(terminal, maxChars);
 }
 
 async function readScreen(terminal: string, maxChars: number): Promise<string> {
@@ -775,7 +990,7 @@ function agentText(state: State, turn: number): string {
 }
 
 /** Keep the last `maxChars` characters, marked as cut. */
-function capTail(text: string, maxChars: number): string {
+export function capTail(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   return `${TRUNCATED}\n${text.slice(text.length - maxChars)}`;
 }
@@ -820,6 +1035,10 @@ async function withBridge<T>(
   info: HcTerminal,
   fn: (client: BridgeClient, hello: Hello, inbox: Inbox) => Promise<T>,
 ): Promise<T> {
+  // hc forwards no ports: the port label of a remote bridge means nothing here.
+  if (isRemote(info.address)) {
+    throw new Error(`${info.address} is on another machine; its socket cannot be dialled here`);
+  }
   const endpoint = await resolveEndpoint(info.address, undefined, info);
   const inbox = new Inbox();
   const { client, hello } = await connectBridge(endpoint, CLIENT_NAME, inbox.push);
@@ -859,8 +1078,4 @@ async function pollUntil(
     if (Date.now() >= deadline) return false;
     await sleep(stepMs);
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
 }

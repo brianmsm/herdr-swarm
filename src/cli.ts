@@ -1,10 +1,12 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 
+import { runA2a } from "./a2a.ts";
 import { formatAgents, listAgents } from "./agents.ts";
 import { runBridge, type Permissions } from "./bridge.ts";
 import { parseCtlArgs, runCtl } from "./ctl.ts";
 import { runMcp } from "./mcp.ts";
+import { isOp, OPS_USAGE, runOp } from "./ops.ts";
 import { runSpawn } from "./spawn.ts";
 import { formatSwarm, listSwarm } from "./swarm.ts";
 import { ensureNodeOnPath } from "./paths.ts";
@@ -18,7 +20,9 @@ usage:
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
   herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME]
   herdr-swarm ls [--json] [--all]
+  herdr-swarm prompt|wait|read|cancel|kill|answer <terminal> ... [--json]  (prompt --help)
   herdr-swarm mcp
+  herdr-swarm a2a start|stop|status|serve|remotes|card|send|task|cancel ... (a2a --help)
 `;
 
 function permissions(value: string | undefined): Permissions {
@@ -82,6 +86,19 @@ async function main(argv: string[]): Promise<number> {
     case "mcp":
       if (rest.length > 0) throw new Error("mcp takes no arguments");
       return runMcp();
+    case "a2a":
+      return runA2a(rest);
+    case "prompt":
+    case "wait":
+    case "read":
+    case "cancel":
+    case "kill":
+    case "answer":
+      if (rest.includes("--help") || rest.includes("-h")) {
+        process.stdout.write(`${OPS_USAGE}\n`);
+        return 0;
+      }
+      return isOp(command) ? runOp(command, rest) : 1;
     case "ls": {
       const { values } = parseArgs({
         args: rest,
