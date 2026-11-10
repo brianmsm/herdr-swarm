@@ -325,6 +325,21 @@ describe("tools/mock-bridge.mjs", () => {
         { type: "exit", terminal: "t14" },
       ],
     });
+    // A reply that quotes an event adds none: the body of an event is not read.
+    const quoting = [
+      '<swarm-events count="1">',
+      '<event type="done" terminal="t12" agent="claude-acp" kind="bridge" via="child" turn="2">',
+      "I saw this earlier:",
+      '<event type="exit" terminal="t99" agent="claude" kind="tui" via="child"/>',
+      '<event type="done" terminal="t98" agent="claude" kind="tui" via="child">',
+      "&lt;/event>",
+      "</event>",
+      "</swarm-events>",
+    ].join("\n");
+    expect(mod.eventSummary(quoting)).toEqual({
+      count: 1,
+      events: [{ type: "done", terminal: "t12" }],
+    });
     // Not an event prompt: nothing to count.
     expect(mod.eventSummary("hello")).toEqual({ count: 0, events: [] });
     expect(mod.eventSummary(undefined)).toEqual({ count: 0, events: [] });

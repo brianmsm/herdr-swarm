@@ -458,16 +458,29 @@ export class Model {
 }
 
 /**
- * What a shepherd's event prompt (docs/bridge-protocol.md, "Event prompts")
+ * What a shepherd's event prompt (docs/bridge-protocol.md, "Event prompt")
  * holds, for the one-line card: the count its `<swarm-events count="N">` line
  * gives and each event's type and terminal. Only lines that open an `<event>`
- * are read, so a reply quoting one is counted in `events` but not in `count`.
+ * are read, and none inside an event's body (up to its `</event>` line, which
+ * a reply cannot hold), so a reply quoting an event adds nothing.
  * @param {string | null | undefined} text
  * @returns {{ count: number, events: { type: string, terminal: string }[] }}
  */
 export function eventSummary(text) {
   const raw = String(text ?? "");
-  const events = [...raw.matchAll(/^<event type="([^"]*)" terminal="([^"]*)"/gm)].map((m) => ({ type: m[1], terminal: m[2] }));
+  /** @type {{ type: string, terminal: string }[]} */
+  const events = [];
+  let inside = false;
+  for (const line of raw.split("\n")) {
+    if (inside) {
+      if (line === "</event>") inside = false;
+      continue;
+    }
+    const m = /^<event type="([^"]*)" terminal="([^"]*)"/.exec(line);
+    if (!m) continue;
+    events.push({ type: m[1], terminal: m[2] });
+    inside = !line.endsWith("/>");
+  }
   const n = Number(/^<swarm-events count="(\d+)">/.exec(raw)?.[1]);
   return { count: Number.isFinite(n) ? n : events.length, events };
 }

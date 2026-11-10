@@ -441,14 +441,15 @@ function takeEvents(turn) {
   return lines.join("\n");
 }
 
-// The status rule between turns: `working` while members work, else `done`.
+// The status rule between turns: `working` while members work or events are
+// held (a paused shepherd's: `waiting on 0 agents`), else `done`.
 // `turnEnded`: a turn just ended, which is when the waiting report is made;
 // afterwards it only follows the number of working members.
 function settle(turnEnded) {
   if (!sh || exiting || stopped || state.running || queue.length) return;
   const n = sh.members.filter((m) => m.status === "working").length;
   const msg = `waiting on ${n} agent${n === 1 ? "" : "s"}`;
-  if (n) {
+  if (n || held().length) {
     if (turnEnded || (state.status.state === "working" && state.status.msg !== msg)) report("working", null, msg);
   } else if (turnEnded || state.status.state === "working") report("done");
 }

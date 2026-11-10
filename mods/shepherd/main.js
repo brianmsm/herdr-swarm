@@ -178,10 +178,11 @@ export default class Shepherd extends View {
         this.filter = this.input.value().trim().toLowerCase();
         cx.notify();
       });
-      // Enter takes the first one that can be taken.
+      // Enter takes the only one that can be taken, or the first match of what was
+      // typed: never whichever agent happens to be listed first.
       this.input.on("submit", (_e, cx) => {
-        const first = this.candidates().find((c) => !c.with);
-        if (first) this.adopt(first.t, cx);
+        const free = this.candidates().filter((c) => !c.with);
+        if (free.length === 1 || (this.filter && free.length)) this.adopt(free[0].t, cx);
       });
       this.input.focus();
       return;
@@ -213,8 +214,10 @@ export default class Shepherd extends View {
   // ---- getting to a shepherd ------------------------------------------------
 
   /**
-   * Which shepherd to show: the one in the props, else the picker's choice,
-   * else the only one there is.
+   * Which shepherd to show: the one in the props, else the one attached to,
+   * else the picker's choice, else the only one there is. The one attached
+   * to stays, ended or not, until the person switches: what is typed, armed
+   * or clicked must never land on another shepherd because one came or went.
    * @param {Terminal[]} shepherds the live ones
    * @returns {string | null}
    */
@@ -222,6 +225,7 @@ export default class Shepherd extends View {
     /** @type {Props} */
     const p = props() ?? {};
     if (p.terminal) return p.terminal;
+    if (this.address) return this.address;
     if (this.picked && !shepherds.some((k) => k.address === this.picked)) this.picked = null;
     return this.picked ?? (shepherds.length === 1 ? shepherds[0].address : null);
   }
@@ -303,7 +307,8 @@ export default class Shepherd extends View {
           cx.notify();
           await reading;
         } catch (e) {
-          this.error = `bridge: ${/** @type {Thrown} */ (e)?.message ?? e}`;
+          // An attempt that was switched away from says nothing about the new one.
+          if (gen === this.gen) this.error = `bridge: ${/** @type {Thrown} */ (e)?.message ?? e}`;
         }
         conn.close();
         if (this.conn === conn) this.conn = null;
@@ -337,7 +342,15 @@ export default class Shepherd extends View {
         const notes = await conn.read();
         if (notes === null || gen !== this.gen) return;
         let changed = false;
-        for (const n of notes) changed = this.model.apply(n.method, n.params) || changed;
+        let stopped = false;
+        for (const n of notes) {
+          changed = this.model.apply(n.method, n.params) || changed;
+          // Per list, not per read: a member blocked, answered and blocked again is two reports.
+          if (n.method === "shepherd.members") this.syncPerms(cx);
+          if (n.method === "shepherd.paused" && /** @type {{ paused?: boolean }} */ (n.params)?.paused) stopped = true;
+        }
+        // A stop pauses, whoever sent it, and nothing announces the events it dropped.
+        if (stopped) this.reread(conn, cx, gen);
         if (changed) {
           this.syncPerms(cx);
           cx.notify();
@@ -346,6 +359,27 @@ export default class Shepherd extends View {
     } finally {
       conn.close();
     }
+  }
+
+  /**
+   * Reads the state again and folds it in. Its own task: the answer arrives
+   * through `pump`'s read.
+   * @param {Connection} conn
+   * @param {AsyncContext} cx
+   * @param {number} gen
+   */
+  reread(conn, cx, gen) {
+    cx.spawn(async (cx) => {
+      try {
+        const state = /** @type {State} */ (await conn.request("state"));
+        if (gen !== this.gen) return;
+        this.model.refresh(state);
+        this.syncPerms(cx);
+        cx.notify();
+      } catch {
+        // The socket went: the next hello brings the state.
+      }
+    });
   }
 
   // ---- talking to it ---------------------------------------------------------
@@ -366,12 +400,12 @@ export default class Shepherd extends View {
    * Runs an action; what it throws becomes a toast.
    * @param {Context} cx
    * @param {string} title
-   * @param {() => Promise<unknown>} work
+   * @param {(cx: AsyncContext) => Promise<unknown>} work
    */
   act(cx, title, work) {
     cx.spawn(async (cx) => {
       try {
-        await work();
+        await work(cx);
       } catch (e) {
         notify({ title, body: String(/** @type {Thrown} */ (e)?.message ?? e), level: "error" });
       }
@@ -421,9 +455,14 @@ export default class Shepherd extends View {
    * @param {Context} cx
    */
   stop(cx) {
-    this.act(cx, "Stop", async () => {
+    this.act(cx, "Stop", async (cx) => {
+      const conn = this.conn;
       const r = /** @type {Stopped} */ (await this.request("shepherd.stop"));
-      this.model.refresh(/** @type {State} */ (await this.request("state")));
+      // The socket that was stopped, whatever the console shows by now.
+      if (conn && conn === this.conn) {
+        this.model.refresh(/** @type {State} */ (await conn.request("state")));
+        this.syncPerms(cx);
+      }
       if (r?.failed?.length) notify({ title: "Stop", body: r.failed.map((f) => `${f.terminal}: ${f.error}`).join("\n"), level: "warning" });
     });
   }
@@ -434,7 +473,7 @@ export default class Shepherd extends View {
    */
   kill(cx) {
     const address = this.address;
-    if (!address || this.phase === "ended") return;
+    if (!address || this.phase === "ended" || !this.killable()) return;
     if (!this.arm) {
       const arm = (this.arm = ++this.arms);
       cx.timer.after(ARM_MS, (cx) => {
@@ -445,11 +484,23 @@ export default class Shepherd extends View {
       return cx.notify();
     }
     this.arm = 0;
+    const conn = this.phase === "connected" ? this.conn : null;
     this.act(cx, `Kill ${address}`, async () => {
-      if (this.conn && this.phase === "connected") return this.request("kill");
+      if (conn) return conn.request("kill");
+      // Without its socket: only what hc itself calls a live shepherd.
+      if (!isShepherd(all().find((k) => k.address === address))) throw new Error(`${address} is not a live shepherd.`);
       const r = await hc(["kill", address]);
       if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `hc kill exited ${r.code}`);
     });
+  }
+
+  /**
+   * Whether Kill has something it may end: the shepherd on the console's
+   * connection, or without one a terminal that is labelled a live shepherd.
+   * A terminal named in the props that is anything else is never killed.
+   */
+  killable() {
+    return (this.phase === "connected" && Boolean(this.conn)) || isShepherd(this.term());
   }
 
   /**
@@ -498,6 +549,7 @@ export default class Shepherd extends View {
    */
   fetchPerms(terminal, cx) {
     const gen = this.gen;
+    const report = this.permsFor.get(terminal);
     cx.spawn(async (cx) => {
       /** @type {EventPermission[] | null} */
       let list = null;
@@ -507,7 +559,8 @@ export default class Shepherd extends View {
       } catch {
         // Not reachable from here (another machine, no port yet): the event's list stands.
       }
-      if (gen !== this.gen || !this.permsFor.has(terminal)) return;
+      // A list fetched for an older report must not replace a newer one's.
+      if (gen !== this.gen || this.permsFor.get(terminal) !== report) return;
       if (list) this.perms.set(terminal, list);
       else this.perms.delete(terminal);
       cx.notify();
@@ -543,6 +596,8 @@ export default class Shepherd extends View {
    * @param {Context} cx
    */
   answerMember(m, requestId, optionId, cx) {
+    // The member list is the shepherd's word only while the console hears it.
+    if (this.phase !== "connected" || !this.model.shepherd.members.some((k) => k.terminal === m.terminal)) return;
     const key = `${m.terminal} ${requestId}`;
     this.answered.add(key);
     cx.spawn(async (cx) => {
@@ -551,8 +606,9 @@ export default class Shepherd extends View {
       } catch (e) {
         this.answered.delete(key);
         notify({ title: `Answer ${m.terminal}`, body: String(/** @type {Thrown} */ (e)?.message ?? e), level: "error" });
-        if (this.permsFor.has(m.terminal)) this.fetchPerms(m.terminal, cx);
       }
+      // What it holds now: the next request may have the same title, which no new report tells apart.
+      if (this.permsFor.has(m.terminal)) this.fetchPerms(m.terminal, cx);
       cx.notify();
     });
     cx.notify();
@@ -649,7 +705,7 @@ export default class Shepherd extends View {
    * @param {Theme} t
    * @param {string} st the status word, or "ended"
    * @param {boolean} ended
-   * @param {boolean} several there are other shepherds to switch to
+   * @param {boolean} several there is somewhere to switch to: another shepherd, or away from one that ended
    */
   header(t, st, ended, several) {
     const s = this.model.state;
@@ -690,7 +746,7 @@ export default class Shepherd extends View {
           .child(this.button("shepherd-pause", sh.paused ? "Resume" : "Pause", t, (_e, cx) => this.pause(cx), sh.paused ? "primary" : ""))
           .child(this.button("shepherd-stop", "Stop", t, (_e, cx) => this.stop(cx))),
       )
-      .when(!ended && Boolean(this.address), (el) => el.child(this.button("shepherd-kill", this.arm ? "Sure?" : "Kill", t, (_e, cx) => this.kill(cx), "danger")));
+      .when(!ended && Boolean(this.address) && this.killable(), (el) => el.child(this.button("shepherd-kill", this.arm ? "Sure?" : "Kill", t, (_e, cx) => this.kill(cx), "danger")));
   }
 
   /** @param {Theme} t */
@@ -781,7 +837,7 @@ export default class Shepherd extends View {
                 )
                 .child(this.button(`shepherd-need-open-${m.terminal}`, "Open", t, () => run("terminal.peek", { terminal: m.terminal }))),
             )
-            .children(perms.map((r) => this.permission(t, `shepherd-need-${m.terminal}-${r.requestId}`, r.title, r.options, (optionId, cx) => this.answerMember(m, r.requestId, optionId, cx))));
+            .children((this.phase === "connected" ? perms : []).map((r) => this.permission(t, `shepherd-need-${m.terminal}-${r.requestId}`, r.title, r.options, (optionId, cx) => this.answerMember(m, r.requestId, optionId, cx))));
         }),
       );
   }
@@ -991,9 +1047,10 @@ export default class Shepherd extends View {
   // ---- the Adopt popup ----------------------------------------------------------
 
   /**
-   * Live agents the shepherd could take: not itself, not a shepherd, not
-   * already its member. One that belongs to another live shepherd is listed
-   * but cannot be taken; a label naming a shepherd that is gone counts for nothing.
+   * Live agents of this machine the shepherd could take: not itself, not a
+   * shepherd, not already its member. One that belongs to another live
+   * shepherd, by its label or as its child, is listed but cannot be taken; a
+   * label naming a shepherd that is gone counts for nothing.
    * @returns {{ t: Terminal, with: string | null }[]}
    */
   candidates() {
@@ -1001,9 +1058,9 @@ export default class Shepherd extends View {
     const shepherds = new Set(live.filter(isShepherd).map((k) => k.address));
     const q = this.filter;
     return live
-      .filter((k) => k.address !== this.adopting && !shepherds.has(k.address) && (isBridge(k) || Boolean(k.status)))
+      .filter((k) => k.address !== this.adopting && !k.address.includes("/") && !shepherds.has(k.address) && (isBridge(k) || Boolean(k.status)))
       .map((k) => ({ t: k, label: k.labels?.["herdr.swarm.shepherd"] }))
-      .map(({ t, label }) => ({ t, with: label && shepherds.has(label) ? label : null }))
+      .map(({ t, label }) => ({ t, with: label && shepherds.has(label) ? label : t.parent && shepherds.has(t.parent) ? t.parent : null }))
       .filter(({ t, with: owner }) => t.parent !== this.adopting && owner !== this.adopting)
       .filter(({ t }) => !q || `${agentOf(t)} ${nameOf(t)} ${t.address}`.toLowerCase().includes(q));
   }
@@ -1115,7 +1172,7 @@ export default class Shepherd extends View {
       return root.child(h_flex().h(36).flex_none().px(10).items_center().border_b(1).border_color(t.border).child(div().font_semibold().child("Shepherd"))).child(this.picker(t, shepherds));
     }
     return root
-      .child(this.header(t, st, ended, !props()?.terminal && shepherds.length > 1))
+      .child(this.header(t, st, ended, !props()?.terminal && (ended || shepherds.some((k) => k.address !== this.address))))
       .when(Boolean(trouble), (el) => el.child(div().flex_none().px(10).py(4).text_size(11.5).bg(`${t.ansi1}22`).text_color(t.ansi1).truncate().child(trouble)))
       .child(
         v_flex()

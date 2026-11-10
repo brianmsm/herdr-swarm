@@ -99,7 +99,8 @@ function treeOf(all) {
   const adopted = new Set();
   for (const t of all) {
     const shepherd = t.labels?.["herdr.swarm.shepherd"];
-    if (!shepherd || shepherd === t.address || shepherd === t.parent || !isShepherd(byAddress.get(shepherd))) continue;
+    // A finished terminal keeps its labels; its shepherd dropped it when it ended.
+    if (!shepherd || t.state !== "live" || shepherd === t.address || shepherd === t.parent || !isShepherd(byAddress.get(shepherd))) continue;
     const trail = new Set();
     let up = /** @type {string | null} */ (shepherd);
     while (up && up !== t.address && !trail.has(up)) {

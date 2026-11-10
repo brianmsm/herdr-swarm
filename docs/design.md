@@ -725,13 +725,17 @@ members on the way out.
 The person's view of one shepherd, over one connection to its bridge:
 status with Pause or Resume, Stop and Kill; the goal and the latest
 message from the person; "Needs you" (blocked members and unanswered
-permissions); the members; the event feed; a prompt box; Adopt. It
+permissions, and members that failed); the members; the event feed; a
+prompt box; Adopt. It
 renders from `State.shepherd` and the `shepherd.*` notifications.
 
 With props `{ terminal }` it attaches to that shepherd. Without, it
 attaches to the only live shepherd (a terminal labelled
 `herdr.swarm.role=shepherd`), shows a picker when there are several, and
 offers the spawn dialog, with its Shepherd switch on, when there is none.
+Once attached it stays with that shepherd, ended or not, until the person
+presses Switch: a second shepherd starting, or this one ending, must not
+move what is typed or clicked to another one.
 
 What it does beyond that one connection:
 
@@ -742,14 +746,25 @@ What it does beyond that one connection:
   the window (another machine), it shows what the `blocked` event listed.
   A blocked TUI member only gets Open, a peek at its terminal.
 - After Stop it reads `state` again, because nothing announces the events
-  Stop dropped.
+  Stop dropped; a Stop from elsewhere shows as `shepherd.paused` with
+  `paused: true`, and it reads `state` then too.
 - Kill is `kill` on the socket, armed by a first click; without a
-  connection it is `hc kill`.
-- Adopt opens the mod again as a popup, which lists the live agents that
-  are neither shepherds nor members of this one and sends
-  `shepherd.adopt` with one request of its own. An agent that belongs to
-  another live shepherd is listed and cannot be chosen; a stale label
-  counts for nothing.
+  connection it is `hc kill`, and only for a terminal labelled a live
+  shepherd. A terminal named in the props that is anything else gets no
+  Kill.
+- The option buttons of a member's permission are there only while the
+  console is connected: the member list it holds is the shepherd's word
+  no longer once the connection is gone.
+- Adopt opens the mod again as a popup, which lists the live agents of
+  this machine that are neither shepherds nor members of this one and
+  sends `shepherd.adopt` with one request of its own. An agent that
+  belongs to another live shepherd, by its label or as its child, is
+  listed and cannot be chosen; a stale label counts for nothing. Enter
+  adopts the only agent that can be taken, or the first match of a typed
+  filter, never the first of an unfiltered list.
+- The key commands `shepherd.stop`, `shepherd.kill` and `shepherd.pause`
+  act in every console Herdr delivers them to; the mod API says a command
+  reaches the shown copies of a mod. Not checked live with two consoles.
 - Under each member it lists the terminals that member started, read from
   Herdr's `terminals()`. They are not members and have no events.
 

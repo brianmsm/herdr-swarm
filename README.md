@@ -161,11 +161,15 @@ support `agy` inside a third-party coding agent under consumer plans.
   tab for a bridge, a peek for a TUI agent) and Release for an adopted
   one; the event feed, newest first, where a click shows an event's reply;
   a prompt box. Adopt opens a popup of the running agents that are not
-  members yet: type to filter, click or Enter to adopt. Props:
+  members yet: type to filter, click to adopt; Enter adopts the only one
+  listed as free, or the first match of what you typed. Kill without a
+  connection is `hc kill`, and only on a terminal labelled a live
+  shepherd. Props:
   `{ terminal: "t9" }` attaches to that shepherd; without props it shows
   the only live shepherd, a picker when there are several, or a Start
   shepherd button that opens the spawn dialog with its Shepherd switch
-  on. Open it with
+  on, and it stays with the shepherd it attached to until you press
+  Switch. Open it with
   `herdr-app do pane.split --direction right --mod shepherd`, or for one
   shepherd in a tab of its own with
   `herdr-app do tab.new --mod shepherd --props '{"terminal":"t9"}'`; the
@@ -175,7 +179,7 @@ support `agy` inside a third-party coding agent under consumer plans.
   `"mod:swarm": { "ctrl-n": "swarm.new" }` (opens the spawn dialog) and
   `"mod:shepherd": { "cmd-l": "shepherd.focus", "cmd-shift-p": "shepherd.pause", "cmd-.": "shepherd.stop", "cmd-shift-k": "shepherd.kill" }`
   (`pause` resumes a paused shepherd; `kill` needs a second press within
-  3 s).
+  3 s; with several consoles shown, expect a command to act in each).
 - `tools/mock-bridge.mjs` speaks the bridge protocol without an agent, for
   mod development; the dialog offers it as agent `mock`, run from the repo
   `script/install` recorded in `~/.herdr/swarm/repo`. With `--shepherd` it
