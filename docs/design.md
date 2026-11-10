@@ -335,8 +335,8 @@ configured to run against):
   must run in the GUI launchd session (`launchctl managername` prints
   `Aqua`). A core started over ssh runs in `Background`, where the login
   keychain is locked and keychain logins (claude) fail. `hc server
-  restart` keeps the old holder, so the check is a terminal (`hc run
-  --on m -- launchctl managername`), not `hc exec`;
+restart` keeps the old holder, so the check is a terminal (`hc run
+--on m -- launchctl managername`), not `hc exec`;
   `script/install-remote` runs it and warns.
 
 Design: machines inside one swarm are hc's business; A2A is for agents
@@ -356,7 +356,7 @@ outside it. The "daemon proxies their ports" idea is dropped.
   `HERDR_SWARM_WAIT_CHUNK_SECONDS` shortens them for tests) until the
   caller's timeout or signal. Readiness after spawn is read from `hc get
 <m>/tX`, polled: the port label, then the first status report (`hc
-  wait` would sit out a first turn already running). A template spawn
+wait` would sit out a first turn already running). A template spawn
   checks the template on that machine (`hc exec --on m -- hc templates
 --json`).
 - When the exec finds no `herdr-swarm` there (hc's `spawn_failed`, or
@@ -369,7 +369,7 @@ outside it. The "daemon proxies their ports" idea is dropped.
 - `script/install-remote <m>` puts herdr-swarm there: node found through
   a login shell (`hc exec --on m -- sh -lc`), the bundle, a wrapper
   pinning that node and the missing templates written with `hc file
-  write --on`. The registry looks for a bare command off PATH in
+write --on`. The registry looks for a bare command off PATH in
   `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and node's own
   directory, here and in the bridge there.
 - Verification: the fake hc simulates one machine (`--on`, prefixed
@@ -417,9 +417,15 @@ finished_ms, reason, signal}`), `removed`. The underlying
   `events.subscribe` also sends `heartbeat` every 15 s, and `missed` plus
   a fresh snapshot to a subscriber that fell behind.
 - `--children-of <t>` matches direct children only: a grandchild produced
-  no events.
+  no events. For a terminal that does not exist, `hc events` prints a
+  `not_found` error and exits 1. Whether `--children-of` and `--label`
+  together mean both or either was not checked; the help text reads as
+  both.
 - `hc kill` of a parent finishes its children and their children too
   (reason `killed`), unless they were started with `--outlive-parent`.
+  A finished terminal's record has `status: null` and a `reason` of
+  `exited` or `killed`.
+- `hc label <t> key=` removes a label.
 - hc sets `parent` once, at start. A running terminal cannot be given a
   new parent.
 - Not verified: members on another machine. Whether events and the kill

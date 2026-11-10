@@ -4,7 +4,24 @@
  * the `hc` shim on `binDir` runs (`node test/fake-hc.ts cli <args>`). The
  * shim carries the core's socket path in `FAKE_HC_SOCKET` and, for a program
  * running "on a machine", that machine's name in `FAKE_HC_MACHINE`. Shapes
- * mimic hc 0.1.18 so `src/` never special-cases tests.
+ * mimic hc 0.1.18 (the event stream: 0.1.19) so `src/` never special-cases
+ * tests.
+ *
+ * Events: `hc events [--json] [--terminal t] [--children-of t] [--label k=v]...`
+ * prints a snapshot line `{channel: null, seq, terminals}` and then one
+ * `{"jsonrpc": "2.0", "method": "event", "params": {type, terminal, seq, data}}`
+ * line per change (`created`, `status`, `turn`, `labels`, `finished`,
+ * `removed`), until its client is killed. The filters combine (a terminal must
+ * pass all of them); `--children-of` is direct children only. A terminal that
+ * gains the labels a stream asks for shows up with that `labels` event, and
+ * one that loses them leaves with it. The local core's stream also carries each
+ * machine's terminals as `machine/tX`. `endEventStreams()` cuts every open
+ * stream, as a core restart does: the `hc events` processes exit 1.
+ *
+ * Exits: as hc, a finished terminal has no status, and its `reason` is
+ * `exited` or `killed`. `hc kill`, or a parent's own exit, finishes the
+ * terminal's descendants too (`killed`), except those started with
+ * `--outlive-parent` and what they started.
  *
  * Machines: `startFakeHc(dir, { machines: { lab: {} } })` adds a second core
  * named `lab` with its own home and terminals. From the local core, `--on lab`
@@ -63,6 +80,13 @@ export interface FakeTerminal {
   exit_code: number | null;
   signal: string | null;
   reason: string | null;
+  /** Ended by hc (`hc kill`, or its parent went away), not by itself. */
+  killed: boolean;
+  created_ms: number;
+  finished_ms: number | null;
+  /** A status report arrived at some point; `status_ms` is when the status last changed. */
+  reported: boolean;
+  status_ms: number | null;
   pid: number | null;
   name: string | null;
   template: string | null;
@@ -118,6 +142,10 @@ export interface FakeHc {
   /** A terminal by address, `tX` or `machine/tX`. */
   get(address: string): FakeTerminal | undefined;
   machine(name: string): FakeMachine;
+  /** The argument lists of the `hc events` streams that are open now, oldest first. */
+  eventStreams(): string[][];
+  /** End every open `hc events` stream at once, as a core restart does; terminals stay. */
+  endEventStreams(): void;
   close(): Promise<void>;
 }
 
@@ -158,7 +186,17 @@ interface Flags {
   rest: string[];
 }
 
-const VALUE_FLAGS = new Set(["name", "cwd", "on", "parent", "timeout", "lines", "if"]);
+const VALUE_FLAGS = new Set([
+  "name",
+  "cwd",
+  "on",
+  "parent",
+  "timeout",
+  "lines",
+  "if",
+  "terminal",
+  "children-of",
+]);
 
 /** hc-style flags: `--flag`, `--flag value`, `--flag=value`, `--label k=v` repeatable, `--` ends flags. */
 function parseFlags(args: string[]): Flags {
@@ -278,6 +316,91 @@ function prefixAddresses(value: unknown, m: string): unknown {
 
 type Handled = string | { stdout: string; code: number };
 
+/** `k=v` pairs as a record; a pair without `=` is dropped. */
+function labelPairs(pairs: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const pair of pairs) {
+    const eq = pair.indexOf("=");
+    if (eq > 0) out[pair.slice(0, eq)] = pair.slice(eq + 1);
+  }
+  return out;
+}
+
+type EventType = "created" | "status" | "turn" | "labels" | "finished" | "removed";
+
+/** One open `hc events`: its filters, in the addresses its core uses, and where its lines go. */
+interface EventStream {
+  /** The core that was asked. The local one sees every machine's terminals too. */
+  viewer: Core;
+  args: string[];
+  terminal: string | null;
+  childrenOf: string | null;
+  labels: Record<string, string>;
+  write(line: string): void;
+  /** Cut the stream from the core's side. */
+  end(): void;
+}
+
+/** The event sequence and the open streams, shared by the local core and the machines. */
+class EventHub {
+  seq = 0;
+  readonly streams = new Set<EventStream>();
+
+  /** A terminal's address and parent as `viewer` shows them; null when it cannot see it. */
+  view(
+    viewer: Core,
+    core: Core,
+    t: FakeTerminal,
+  ): { address: string; parent: string | null } | null {
+    if (viewer === core) return { address: t.address, parent: t.parent };
+    if (viewer.name !== "") return null;
+    let parent = t.parent;
+    if (parent !== null) {
+      parent = parent.startsWith(CROSS) ? parent.slice(CROSS.length) : `${core.name}/${parent}`;
+    }
+    return { address: `${core.name}/${t.address}`, parent };
+  }
+
+  matches(
+    stream: EventStream,
+    view: { address: string; parent: string | null },
+    labels: Record<string, string>,
+  ): boolean {
+    if (stream.terminal !== null && view.address !== stream.terminal) return false;
+    if (stream.childrenOf !== null && view.parent !== stream.childrenOf) return false;
+    return Object.entries(stream.labels).every(([k, v]) => labels[k] === v);
+  }
+
+  /** Number the change and write it to the streams that match `t`. A label change also
+   *  reaches the streams that matched the labels as they were (`labelsBefore`). */
+  emit(
+    core: Core,
+    t: FakeTerminal,
+    type: EventType,
+    data: unknown,
+    labelsBefore?: Record<string, string>,
+  ): void {
+    const seq = ++this.seq;
+    for (const stream of [...this.streams]) {
+      const view = this.view(stream.viewer, core, t);
+      if (!view) continue;
+      const now = this.matches(stream, view, t.labels);
+      if (!now && !(labelsBefore && this.matches(stream, view, labelsBefore))) continue;
+      const params = {
+        data: stream.viewer === core ? data : prefixAddresses(data, core.name),
+        seq,
+        terminal: view.address,
+        type,
+      };
+      stream.write(JSON.stringify({ jsonrpc: "2.0", method: "event", params }));
+    }
+  }
+
+  endAll(): void {
+    for (const stream of [...this.streams]) stream.end();
+  }
+}
+
 class Core {
   readonly terminals = new Map<string, FakeTerminal>();
   readonly commands: string[][] = [];
@@ -292,6 +415,7 @@ class Core {
   private readonly execEnv: NodeJS.ProcessEnv;
   private readonly socketPath: string;
   private readonly cores: Map<string, Core>;
+  private readonly hub: EventHub;
 
   constructor(
     name: string,
@@ -300,6 +424,7 @@ class Core {
     execEnv: NodeJS.ProcessEnv,
     socketPath: string,
     cores: Map<string, Core>,
+    hub: EventHub,
   ) {
     this.name = name;
     this.home = home;
@@ -307,19 +432,27 @@ class Core {
     this.execEnv = execEnv;
     this.socketPath = socketPath;
     this.cores = cores;
+    this.hub = hub;
   }
 
-  /** `signal` fires when the hc client went away; a pending `wait` then ends like hc's would. */
+  /** `signal` fires when the hc client went away; a pending `wait` then ends like hc's would,
+   *  and so does an `events` stream. `stream` takes the lines of a command that prints while
+   *  it runs (`events`); only the hc shim gives one. */
   async dispatch(
     args: string[],
     caller: string | undefined,
     cwd: string,
     signal?: AbortSignal,
     stdin?: string,
+    stream?: (line: string) => void,
   ): Promise<CliResult> {
     const [command, ...rest] = args;
     this.commands.push([...args]);
     try {
+      if (command === "events") {
+        const out = await this.events(parseFlags(rest), rest, signal, stream);
+        return { stdout: out, stderr: "", code: 0 };
+      }
       const out = await this.handle(command ?? "", rest, caller, cwd, signal, stdin);
       return typeof out === "string"
         ? { stdout: out, stderr: "", code: 0 }
@@ -399,9 +532,14 @@ class Core {
         return this.file(flags, stdin);
       case "label": {
         const t = this.require(flags.rest[0]);
-        for (const pair of flags.rest.slice(1)) {
-          const eq = pair.indexOf("=");
-          if (eq > 0) t.labels[pair.slice(0, eq)] = pair.slice(eq + 1);
+        const before = { ...t.labels };
+        // As hc: `key=value` sets a label, `key=` removes it.
+        for (const [key, value] of Object.entries(labelPairs(flags.rest.slice(1)))) {
+          if (value === "") delete t.labels[key];
+          else t.labels[key] = value;
+        }
+        if (JSON.stringify(before) !== JSON.stringify(t.labels)) {
+          this.hub.emit(this, t, "labels", { labels: { ...t.labels } }, before);
         }
         return flags.bools.has("json") ? `${JSON.stringify({ labels: t.labels })}\n` : "";
       }
@@ -418,17 +556,15 @@ class Core {
       }
       case "kill": {
         const t = this.requireLive(flags.rest[0]);
-        t.child?.kill("SIGTERM");
-        setTimeout(() => {
-          if (t.state === "live") t.child?.kill("SIGKILL");
-        }, 1000).unref();
+        // Its descendants follow when it exits: see onExit.
+        this.end(t, "SIGTERM");
         return flags.bools.has("json") ? `${JSON.stringify({ terminal: t.address })}\n` : "";
       }
       case "rm": {
         const t = this.require(flags.rest[0]);
         if (t.state !== "finished")
           throw new FakeError("live", `${t.address} is still running`, "hc kill it first");
-        this.terminals.delete(t.address);
+        this.remove(t);
         return "";
       }
       case "templates":
@@ -465,11 +601,7 @@ class Core {
         parent = caller;
       }
     }
-    const labels: Record<string, string> = {};
-    for (const pair of flags.labels) {
-      const eq = pair.indexOf("=");
-      if (eq > 0) labels[pair.slice(0, eq)] = pair.slice(eq + 1);
-    }
+    const labels = labelPairs(flags.labels);
     const t: FakeTerminal = {
       address,
       argv,
@@ -481,6 +613,11 @@ class Core {
       exit_code: null,
       signal: null,
       reason: null,
+      killed: false,
+      created_ms: Date.now(),
+      finished_ms: null,
+      reported: false,
+      status_ms: null,
       pid: null,
       name: flags.values.name ?? null,
       template: null,
@@ -523,6 +660,7 @@ class Core {
     t.child = child;
     t.pid = child.pid ?? null;
     this.terminals.set(address, t);
+    this.hub.emit(this, t, "created", this.terminalJson(t));
     child.stdin!.on("error", () => undefined);
     child.stdout!.on("data", (d: Buffer) => this.onOutput(t, d.toString("utf8")));
     child.stderr!.on("data", (d: Buffer) => this.onOutput(t, d.toString("utf8")));
@@ -692,7 +830,14 @@ class Core {
         if (rec.msg) status.msg = Buffer.from(rec.msg, "base64").toString("utf8");
         t.status = status;
       }
-      if (prev === "working" && t.status?.state !== "working") t.turn += 1;
+      t.reported = true;
+      t.status_ms = Date.now();
+      // Every report is an event, a repeated one too: a reader has to cope with both.
+      this.hub.emit(this, t, "status", this.statusData(t));
+      if (prev === "working" && t.status?.state !== "working") {
+        t.turn += 1;
+        this.hub.emit(this, t, "turn", { state: t.status?.state ?? null, turn: t.turn });
+      }
     }
     if (reports.length > 0) this.wake(t);
     // Keep only a possibly unterminated tail for the next chunk.
@@ -706,12 +851,26 @@ class Core {
     t.state = "finished";
     t.exit_code = code;
     t.signal = signal;
-    t.reason = signal ? `signal ${signal}` : `exit ${code ?? 0}`;
+    t.reason = t.killed ? "killed" : "exited";
+    t.finished_ms = Date.now();
+    // As hc: the status goes with the program, and that is an event of its own.
+    if (t.status) {
+      t.status = null;
+      t.status_ms = t.finished_ms;
+      this.hub.emit(this, t, "status", this.statusData(t));
+    }
+    this.hub.emit(this, t, "finished", {
+      exit_code: code,
+      finished_ms: t.finished_ms,
+      reason: t.reason,
+      signal: signal ? (os.constants.signals[signal] ?? null) : null,
+    });
     this.wake(t);
     if (this.closed) return;
+    // Die with the parent: each child's own exit takes its children in turn.
     for (const child of this.terminals.values()) {
       if (child.parent === t.address && child.state === "live" && !child.outlive)
-        child.child?.kill("SIGHUP");
+        this.end(child, "SIGHUP");
     }
     const parent = t.parent ? this.terminals.get(t.parent) : undefined;
     if (t.notify && parent && parent.state === "live" && parent.status) {
@@ -719,7 +878,88 @@ class Core {
       const note = `<hc>${t.address} exited (${t.reason}). Last lines:\n${last}\nRead: hc read ${t.address}</hc>`;
       void this.paste(parent, note);
     }
-    if (t.rm) this.terminals.delete(t.address);
+    if (t.rm) this.remove(t);
+  }
+
+  /** hc ends a terminal: `how`, then SIGKILL a second later for a program that stays. */
+  private end(t: FakeTerminal, how: NodeJS.Signals): void {
+    t.killed = true;
+    t.child?.kill(how);
+    setTimeout(() => {
+      if (t.state === "live") t.child?.kill("SIGKILL");
+    }, 1000).unref();
+  }
+
+  private remove(t: FakeTerminal): void {
+    if (this.terminals.delete(t.address)) this.hub.emit(this, t, "removed", null);
+  }
+
+  private statusData(t: FakeTerminal): Record<string, unknown> {
+    return { records: {}, reported: t.reported, status: t.status ? { ...t.status } : null };
+  }
+
+  // ---- events ----------------------------------------------------------------------
+
+  /** A filter's terminal has to exist, here or on the machine it names (as hc: `not_found`). */
+  private known(address: string | undefined): string | null {
+    if (address === undefined) return null;
+    const slash = address.indexOf("/");
+    const core = slash < 0 ? this : this.machine(address.slice(0, slash));
+    if (!core.terminals.has(address.slice(slash + 1))) {
+      throw new FakeError("not_found", `no terminal "${address}"`, "see `hc ls --all`");
+    }
+    return address;
+  }
+
+  /** The records a stream starts from: this core's terminals, finished ones included, and
+   *  from the local core each machine's, prefixed. */
+  private snapshot(stream: EventStream): Record<string, unknown>[] {
+    const out: Record<string, unknown>[] = [];
+    for (const core of this.cores.values()) {
+      for (const t of core.terminals.values()) {
+        const view = this.hub.view(this, core, t);
+        if (!view || !this.hub.matches(stream, view, t.labels)) continue;
+        const json = core.terminalJson(t);
+        out.push(core === this ? json : (prefixAddresses(json, core.name) as typeof json));
+      }
+    }
+    return out;
+  }
+
+  /** `hc events`: the snapshot line, then every matching change, until the client goes away
+   *  (`signal`) or the streams are cut (a refusal, as when the real core goes away). */
+  private events(
+    flags: Flags,
+    args: string[],
+    signal: AbortSignal | undefined,
+    write: ((line: string) => void) | undefined,
+  ): Promise<string> {
+    if (!write)
+      throw new FakeError("unsupported", "the fake hc streams events to the hc shim only");
+    const stream: EventStream = {
+      viewer: this,
+      args: [...args],
+      terminal: this.known(flags.values.terminal),
+      childrenOf: this.known(flags.values["children-of"]),
+      labels: labelPairs(flags.labels),
+      write,
+      end: () => undefined,
+    };
+    write(JSON.stringify({ channel: null, seq: this.hub.seq, terminals: this.snapshot(stream) }));
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) return resolve("");
+      const onAbort = (): void => {
+        this.hub.streams.delete(stream);
+        resolve("");
+      };
+      stream.end = () => {
+        this.hub.streams.delete(stream);
+        signal?.removeEventListener("abort", onAbort);
+        reject(new FakeError("disconnected", "the core went away", "hc server status"));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.hub.streams.add(stream);
+    });
   }
 
   private wake(t: FakeTerminal): void {
@@ -829,11 +1069,7 @@ class Core {
 
   /** This core's rows, then (from the local core) each machine's, prefixed, as hc lists them. */
   private ls(flags: Flags): string {
-    const wanted: Record<string, string> = {};
-    for (const pair of flags.labels) {
-      const eq = pair.indexOf("=");
-      if (eq > 0) wanted[pair.slice(0, eq)] = pair.slice(eq + 1);
-    }
+    const wanted = labelPairs(flags.labels);
     // A parent as hc shows it from here: on the machine `m/tX`, the local caller bare.
     const parentOf = (t: FakeTerminal, prefix: string): string | null => {
       if (t.parent === null) return null;
@@ -876,10 +1112,18 @@ class Core {
       status: t.status ? { ...t.status } : null,
       exit_code: t.exit_code,
       reason: t.reason,
+      signal: t.signal ? (os.constants.signals[t.signal as NodeJS.Signals] ?? null) : null,
       pid: t.pid,
       name: t.name,
       template: t.template,
       turn: t.turn,
+      created_ms: t.created_ms,
+      finished_ms: t.finished_ms,
+      die_with_parent: t.parent !== null && !t.outlive,
+      notify: t.notify,
+      rm: t.rm,
+      reported: t.reported,
+      status_ms: t.status_ms,
     };
     if (t.first_message) out.first_message = t.first_message;
     return out;
@@ -987,6 +1231,7 @@ export async function startFakeHc(
   shim("herdr-swarm", `exec "${process.execPath}" "${path.join(ROOT, "src", "cli.ts")}" "$@"`);
 
   const cores = new Map<string, Core>();
+  const hub = new EventHub();
   const local = new Core(
     "",
     home,
@@ -994,6 +1239,7 @@ export async function startFakeHc(
     envFor(home, "", true),
     socketPath,
     cores,
+    hub,
   );
   cores.set("", local);
   for (const [name, machine] of Object.entries(opts.machines ?? {})) {
@@ -1031,6 +1277,7 @@ export async function startFakeHc(
         envFor(machineHome, name, withShim, sysDir),
         socketPath,
         cores,
+        hub,
       ),
     );
   }
@@ -1052,8 +1299,13 @@ export async function startFakeHc(
         stdin?: string;
       };
       const core = cores.get(req.machine ?? "");
+      // A command that prints while it runs: each line goes out as `{"out": line}`,
+      // ahead of the result.
+      const stream = (out: string): void => {
+        if (!socket.destroyed) socket.write(`${JSON.stringify({ out })}\n`);
+      };
       const pending = core
-        ? core.dispatch(req.args, req.caller, req.cwd, gone.signal, req.stdin)
+        ? core.dispatch(req.args, req.caller, req.cwd, gone.signal, req.stdin, stream)
         : Promise.resolve(refused(unknownMachine(req.machine ?? "", cores)));
       void pending.then((res) => {
         socket.end(`${JSON.stringify(res)}\n`);
@@ -1099,7 +1351,10 @@ export async function startFakeHc(
       if (!core || name === "") throw new Error(`no machine ${name}`);
       return { name, home: core.home, terminals: core.terminals, commands: core.commands };
     },
+    eventStreams: () => [...hub.streams].map((s) => [...s.args]),
+    endEventStreams: () => hub.endAll(),
     close: async () => {
+      hub.endAll();
       await Promise.all([...cores.values()].map((c) => c.close()));
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
@@ -1133,7 +1388,23 @@ async function cliMain(): Promise<void> {
   const socket = net.connect(socketPath);
   socket.setEncoding("utf8");
   let buffer = "";
-  socket.on("data", (chunk: string) => (buffer += chunk));
+  let result: CliResult | undefined;
+  // One JSON object per line: `{"out": line}` for a line to print now (`events`), and
+  // last the result.
+  socket.on("data", (chunk: string) => {
+    buffer += chunk;
+    let nl: number;
+    while ((nl = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, nl);
+      buffer = buffer.slice(nl + 1);
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line) as CliResult | { out: string };
+      if ("out" in msg) process.stdout.write(`${msg.out}\n`);
+      else result = msg;
+    }
+  });
+  // Whoever read the stream closed it.
+  process.stdout.on("error", () => process.exit(0));
   socket.on("error", (err) => {
     process.stderr.write(
       `{"error":{"kind":"fake","message":${JSON.stringify(err.message)},"hint":""}}\n`,
@@ -1141,7 +1412,7 @@ async function cliMain(): Promise<void> {
     process.exit(2);
   });
   socket.on("close", () => {
-    const res = JSON.parse(buffer.trim() || '{"stdout":"","stderr":"","code":2}') as CliResult;
+    const res = result ?? { stdout: "", stderr: "", code: 2 };
     process.stdout.write(res.stdout);
     process.stderr.write(res.stderr);
     process.exitCode = res.code;

@@ -11,7 +11,12 @@
 - `fake-hc.ts`: `startFakeHc`: an in-process fake herdr-core plus the `hc`
   shim it writes into the sandbox's `bin/`. Simulates terminals, labels,
   templates and machines (`--on`, `machine/tX`, `exec`, `file write`,
-  `machine ls`), with and without herdr-swarm installed there.
+  `machine ls`), with and without herdr-swarm installed there. Serves
+  `hc events` as a stream fed by every change it makes, and finishes a
+  killed or exited terminal's descendants. `fake.eventStreams()` lists the
+  open streams; `fake.endEventStreams()` cuts them like a core restart.
+- `fake-hc.test.ts`: the fake's event stream through the `hc` shim:
+  snapshot, each event type, the filters, the kill cascade.
 - `bridge.test.ts`: the bridge end to end over its socket and PTY.
 - `swarm.test.ts`: the swarm library and `ls` against the fake hc.
 - `mcp.test.ts`: the MCP server through an MCP client over stdio.
