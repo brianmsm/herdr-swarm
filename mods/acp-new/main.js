@@ -21,7 +21,7 @@ import { exec, focused, panes, spaces, home, run, props, closeOverlay, theme } f
 /** What a `catch` holds: an Error, or whatever was thrown. */
 /** @typedef {{ message?: string }} Thrown */
 
-const INSTALL = "In the herdr-swarm repo run `pnpm install && pnpm build`, then put dist/herdr-swarm.js on your PATH as `herdr-swarm` (for example a symlink in ~/.local/bin).";
+const INSTALL = "In the herdr-swarm repo run `pnpm install && script/install`: it builds herdr-swarm and installs it as ~/.local/bin/herdr-swarm, which must be on your PATH.";
 /** @type {Agent} */
 const MOCK = { name: "mock", description: "A canned bridge for trying the pane (tools/mock-bridge.mjs)", installed: true, mock: true };
 

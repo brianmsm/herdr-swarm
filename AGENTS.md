@@ -78,8 +78,9 @@ the swarm, and bridges it to A2A agents outside Herdr. One bundle:
 - `script/lint`: `tsc --noEmit`, `eslint src test`, `prettier --check`, then
   `tsc -p mods/<name>/jsconfig.json` per mod (skipped, with a note, while its
   `gpui-kit.d.ts` is missing: `herdr-app check mods/<name>` writes it).
-- `script/install`: build, install `~/.local/bin/herdr-swarm`, the mods
-  and the missing templates.
+- `script/install`: build, install `~/.local/bin/herdr-swarm`, record the
+  repo path in `~/.herdr/swarm/repo` (the acp mod runs the mock from it),
+  install the mods and the missing templates.
 - `script/install-remote <machine>`: build, then install the bundle, a
   node-pinned wrapper and the missing templates on an hc machine.
 - `prek run --all-files`: pre-commit hooks (`.pre-commit-config.yaml`).

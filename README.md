@@ -100,7 +100,9 @@ running the same commands there with `hc exec --on` (see Machines).
 
 `script/install` builds `dist/herdr-swarm.js`, installs a wrapper at
 `~/.local/bin/herdr-swarm` that runs it with the node binary found at
-install time, copies every mod in `mods/` into `~/.config/herdr-app/mods/`,
+install time, records the repo's path in `~/.herdr/swarm/repo` (the mock
+agent runs from the repo), copies every mod in `mods/` into
+`~/.config/herdr-app/mods/`,
 copies the role templates in `templates/` that are not yet in
 `~/.config/herdr-core/templates/`, and docks the Swarm board (see Herdr
 mods). `script/install-remote <machine>` does the same on an hc machine
@@ -143,7 +145,8 @@ support `agy` inside a third-party coding agent under consumer plans.
   `"mod:acp": { "cmd-.": "acp.cancel", "cmd-shift-w": "acp.close", "cmd-l": "acp.focus" }`
   and `"mod:swarm": { "ctrl-n": "swarm.new" }` (opens the spawn dialog).
 - `tools/mock-bridge.mjs` speaks the bridge protocol without an agent, for
-  mod development; the dialog offers it as agent `mock`.
+  mod development; the dialog offers it as agent `mock`, run from the repo
+  `script/install` recorded in `~/.herdr/swarm/repo`.
 
 The transcript shows the newest turn first. Herdr has no API yet to scroll
 a container from code; the request is
