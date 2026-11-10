@@ -1,67 +1,131 @@
 # herdr-swarm
 
-Spawn, control and shut down coding agents inside [Herdr](https://superlogical.com/rex).
-Each agent runs under an ACP (Agent Client Protocol) adapter in its own
-herdr-core terminal. A small bridge process, `herdr-swarm run`, is the ACP
-client: it spawns the adapter over stdio, reads prompts from its PTY, prints
-the transcript, reports OSC 7501 status and serves a local control socket
-for the Herdr `acp` mod and `herdr-swarm ctl`. `herdr-swarm mcp` gives
-every agent tools to run other agents as sub-agents, and `herdr-swarm a2a`
-bridges the swarm to A2A agents outside Herdr, both ways.
+herdr-swarm runs coding agents inside [Herdr](https://herdr.dev) and lets
+them run each other. Each agent (Claude Code, Codex, Antigravity CLI) runs
+under its ACP adapter in its own herdr-core terminal, so it stays alive,
+shows up in the Herdr window, and can be driven from a shell, from another
+agent, or from another machine.
+
+Three things come out of that:
+
+- A pane for each agent in Herdr: streaming transcript, tool cards with
+  diffs, permission prompts, slash commands, and a board that shows the
+  whole swarm as a tree.
+- Tools for the agents themselves. Every agent gets an MCP server with
+  `spawn`, `prompt`, `wait`, `read`, `cancel` and `kill`, so Claude in one
+  terminal can start a reviewer in another, wait for it, and read the
+  answer. A spawn can land on another hc machine.
+- A2A in both directions. `herdr-swarm a2a` serves the swarm to agents
+  outside Herdr, one card per role, and lets agents inside delegate tasks
+  to remote A2A agents.
 
 Design: [docs/design.md](docs/design.md). Socket protocol:
 [docs/bridge-protocol.md](docs/bridge-protocol.md).
 
-## Install
+## Quick start
 
-Requires Node 22 or newer, pnpm, and `hc` (herdr-core) on `PATH`.
-
-```sh
-pnpm install
-script/install
-```
-
-This builds `dist/herdr-swarm.js`, installs a wrapper at
-`~/.local/bin/herdr-swarm` that runs it with the node binary found at
-install time, copies every mod in `mods/` into
-`~/.config/herdr-app/mods/`, and copies the role templates in `templates/`
-that are not yet in `~/.config/herdr-core/templates/`. `script/install-remote
-<machine>` does the same on an hc machine (see Machines). The wrapper pins node because hc starts
-programs with the login-session environment, which has no version-manager
-shims on `PATH`; re-run `script/install` after switching node versions or
-editing a mod (Herdr does not hot-reload a symlinked mod folder).
-
-Install the adapter for each agent you want to run:
+You need Node 22 or newer, pnpm, `hc` (herdr-core) on `PATH`, Herdr for
+the panes, and at least one agent adapter:
 
 ```sh
 npm install -g @agentclientprotocol/claude-agent-acp   # Claude Code
 npm install -g @agentclientprotocol/codex-acp          # Codex
 curl -fsSL https://antigravity.google/cli/install.sh | bash   # Antigravity CLI (agy)
+
+pnpm install
+script/install
+herdr-swarm agents          # which adapters were found
 ```
 
-`herdr-swarm agents` shows which adapters are found on `PATH`.
+Start an agent in a new terminal with a first task. The command prints
+hc's JSON with the terminal address, `t7` here:
+
+```sh
+herdr-swarm spawn claude-acp --task "look at the login bug"
+```
+
+Talk to it from any shell, and watch it in the Swarm board on the right
+of the Herdr window:
+
+```sh
+herdr-swarm prompt t7 "run the tests"
+herdr-swarm wait t7
+herdr-swarm read t7 --agent
+herdr-swarm ls
+```
+
+To work with it in a pane, attach the `acp` mod to the terminal, or let
+the mod start the agent itself:
+
+```sh
+herdr-app do tab.new --name "fix login" --mod acp --props '{"terminal":"t7"}'
+herdr-app do tab.new --name "fix login" --mod acp \
+  --props '{"spawn":{"agent":"claude-acp","task":"look at the login bug"}}'
+```
+
+The agent can do all of this too. Ask it to "spawn a reviewer for this
+diff and report its findings" and it uses the `spawn`, `wait` and `read`
+tools described under Swarm tools.
+
+## How it works
+
+One bridge per agent. `herdr-swarm run <agent>` is the ACP client. It:
+
+- spawns the adapter over stdio and opens one ACP session;
+- reads prompts from its PTY: every non-empty line typed on stdin or sent
+  with `hc send` is a prompt, and a bracketed paste, such as the template
+  body hc types, is one prompt whatever it contains;
+- prints the transcript to stdout: agent text streams as it comes, tool
+  calls print as `[kind] title (status)`, and each turn ends with
+  `-- <stopReason> --`;
+- reports its status with OSC 7501, which is how hc and Herdr know the
+  agent is working, done, or blocked on a permission;
+- serves a control socket on `127.0.0.1:<random port>` and writes the port
+  to the `herdr.swarm.port` label on its terminal, with `herdr.swarm=acp`,
+  `herdr.swarm.agent`, `herdr.swarm.permissions` and
+  `herdr.swarm.session`. The auth token is in
+  `~/.herdr/swarm/<terminal>.token` (`<pid>.token` outside hc), mode 0600,
+  removed on every exit except SIGKILL;
+- starts `herdr-swarm mcp` for the session, so the agent has the swarm
+  tools.
+
+Everything else is a client of that socket: the Herdr mods, `herdr-swarm
+ctl`, the swarm library behind `ls`, `prompt`, `wait` and the MCP tools.
+A terminal that is not a bridge, such as a template running a plain TUI
+agent, is driven through hc instead (`hc send`, `hc wait`, `hc read`,
+`hc interrupt`, `hc kill`). A bridge on another machine is driven by
+running the same commands there with `hc exec --on` (see Machines).
+
+## Install
+
+`script/install` builds `dist/herdr-swarm.js`, installs a wrapper at
+`~/.local/bin/herdr-swarm` that runs it with the node binary found at
+install time, copies every mod in `mods/` into `~/.config/herdr-app/mods/`,
+copies the role templates in `templates/` that are not yet in
+`~/.config/herdr-core/templates/`, and docks the Swarm board (see Herdr
+mods). `script/install-remote <machine>` does the same on an hc machine
+(see Machines).
+
+The wrapper pins node because hc starts programs with the login-session
+environment, which has no version-manager shims on `PATH`. Run
+`script/install` again after switching node versions or editing a mod;
+Herdr does not hot-reload a symlinked mod folder.
 
 Antigravity CLI (`agy`, 1.5.0 or later) speaks ACP itself: the registry
-runs `agy acp`. Log in once with `agy acp --login`. It prints a URL to
-open on any device and takes the code you paste back. With no browser at
-all, set `GEMINI_API_KEY` and write `{"modelProvider":"gemini"}` to
+runs `agy acp`. Log in once with `agy acp --login`. It prints a URL to open
+on any device and takes the code you paste back. With no browser at all,
+set `GEMINI_API_KEY` and write `{"modelProvider":"gemini"}` to
 `~/.gemini/antigravity-cli/settings.json`. Antigravity's FAQ does not
 support `agy` inside a third-party coding agent under consumer plans.
 
 ## Herdr mods
 
 - `mods/acp`: the agent pane. Header with status, mode picker, Cancel and
-  Close; the transcript (markdown, collapsed thoughts, plan, tool cards with
-  diffs, permission cards in `parent` mode); slash commands; the prompt
-  input. Props: `{ terminal: "t9" }` attaches to a running bridge;
+  Close; the transcript (markdown, collapsed thoughts, plan, tool cards
+  with diffs, permission cards in `parent` mode); slash commands; the
+  prompt input. Props: `{ terminal: "t9" }` attaches to a running bridge;
   `{ spawn: { agent, task?, permissions?, cwd? } }` starts one in the
-  pane's own tab. From a shell:
-
-  ```sh
-  herdr-app do tab.new --name "fix login" --mod acp \
-    --props '{"spawn":{"agent":"claude-acp","task":"look at the login bug"}}'
-  ```
-
+  pane's own tab.
 - `mods/acp-new`: the spawn dialog (agent, task, permissions, folder).
   Open it with `herdr-app do mod.open --name acp-new`, or bind a key.
 - `mods/swarm`: the swarm board, a side panel built on Herdr's live
@@ -74,52 +138,41 @@ support `agy` inside a third-party coding agent under consumer plans.
   it. `ctrl-shift-l` cycles layouts; delete
   `~/.config/herdr-app/layouts/main-swarm.json` to undo. In any layout,
   `herdr-app do pane.split --direction right --mod swarm` opens the board
-  in the current tab. Suggested key: `"mod:swarm": { "ctrl-n": "swarm.new" }`
-  (opens the spawn dialog).
+  in the current tab.
 - Suggested keys for `keys.json` (not installed for you):
-  `"mod:acp": { "cmd-.": "acp.cancel", "cmd-shift-w": "acp.close", "cmd-l": "acp.focus" }`.
+  `"mod:acp": { "cmd-.": "acp.cancel", "cmd-shift-w": "acp.close", "cmd-l": "acp.focus" }`
+  and `"mod:swarm": { "ctrl-n": "swarm.new" }` (opens the spawn dialog).
 - `tools/mock-bridge.mjs` speaks the bridge protocol without an agent, for
   mod development; the dialog offers it as agent `mock`.
 
-The transcript shows the newest turn first: Herdr has no API to scroll a
-container from code yet.
+The transcript shows the newest turn first. Herdr has no API yet to scroll
+a container from code; the request is
+[herdrdev/herdr#5918](https://github.com/herdrdev/herdr/issues/5918).
 
 ## Commands
 
 ### `herdr-swarm run <agent> [options]`
 
 The bridge. Normally started by `spawn` or by the Herdr mod, inside a
-herdr-core terminal.
+herdr-core terminal. What it does is under How it works.
 
 | Option                         | Meaning                                                   |
 | ------------------------------ | --------------------------------------------------------- |
 | `--cwd DIR`                    | Session working directory (default: current directory)    |
-| `--permissions bypass\|parent` | Permission policy, see below (default `bypass`)           |
+| `--permissions bypass\|parent` | Permission policy, see Permissions (default `bypass`)     |
 | `--task TEXT`                  | Queue `TEXT` as the first prompt                          |
 | `--mode ID`                    | Switch the agent to this session mode after `session/new` |
 | `--name NAME`                  | A display name, recorded by the caller                    |
-| `--no-swarm-tools`             | Do not inject the `herdr-swarm` MCP server (see below)    |
-
-Inside the terminal, every non-empty line typed on stdin (or sent with
-`hc send`) is a prompt; a bracketed paste, such as the template body hc
-types, is one prompt whatever it contains. Agent text streams to stdout;
-tool calls print as `[kind] title (status)`; each turn ends with
-`-- <stopReason> --`.
-
-The bridge listens on `127.0.0.1:<random port>` and writes the port to the
-`herdr.swarm.port` label on its terminal, plus `herdr.swarm=acp`,
-`herdr.swarm.agent`, `herdr.swarm.permissions` and `herdr.swarm.session`.
-The auth token is in `~/.herdr/swarm/<terminal>.token` (`<pid>.token`
-outside hc), mode 0600. It is removed on every exit except SIGKILL.
+| `--no-swarm-tools`             | Do not inject the `herdr-swarm` MCP server                |
 
 ### `herdr-swarm agents [--json]`
 
 List the registry: name, whether the command is installed, the command
-line, the path it resolved to, and the install hint or bypass mode. A bare
-command missing from `PATH` is looked for in `/opt/homebrew/bin`,
-`/usr/local/bin`, `~/.local/bin` and the running node's directory, in that
-order, here and by the bridge: hc starts programs with the login-session
-environment, and on a machine that `PATH` has no shims.
+line, the path it resolved to, and the install hint or bypass mode. When a
+bare command is missing from `PATH`, `agents` and the bridge look for it in
+`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and the running
+node's directory, in that order: hc starts programs with the login-session
+environment, whose `PATH` has no version-manager shims.
 
 ### `herdr-swarm ctl <terminal|port> <method> [json-params] [--wait]`
 
@@ -127,8 +180,7 @@ Send one request to a bridge and print the JSON result. The terminal is an
 hc address such as `t7`; the port is looked up from its labels and the
 token from the token file. With a bare port, pass `--token`, set
 `HERDR_SWARM_TOKEN`, or let it try every token file. `--wait` on `prompt`
-waits for the matching `turn.end`
-and prints it.
+waits for the matching `turn.end` and prints it.
 
 ```sh
 herdr-swarm ctl t7 state
@@ -185,22 +237,20 @@ herdr-swarm answer t7 <requestId> <optionId>
 ```
 
 `--json` prints the MCP tools' result shapes (`wait` with several
-terminals: `{results}`); without it, `wait` prints the reply and a
-`-- terminal: reason, status --` line, `read` the text, `prompt` the
-turn. `read --agent` is the last turn's agent text alone. These are what
-the library runs on another machine through `hc exec --on` to drive a
-bridge there.
+terminals: `{results}`). Without it, `wait` prints the reply and a
+`-- terminal: reason, status --` line, `read` the text, `prompt` the turn.
+`read --agent` is the last turn's agent text alone. These are what the
+library runs on another machine through `hc exec --on` to drive a bridge
+there.
 
 ### `herdr-swarm mcp`
 
-The swarm tools server on stdio (see below). The bridge starts it for
+The swarm tools server on stdio (see Swarm tools). The bridge starts it for
 every session; run it by hand only to debug it.
 
 ### `herdr-swarm a2a <command>`
 
-A2A (Agent2Agent, spec 1.0, JSON-RPC binding) connects the swarm to agents
-outside Herdr: another herdr-swarm on another machine, or any A2A agent.
-The daemon side serves the swarm to them; the client side calls them.
+The A2A daemon and client (see A2A):
 
 ```sh
 herdr-swarm a2a start [serve options] [--json]   # the daemon, as an hc terminal
@@ -214,90 +264,16 @@ herdr-swarm a2a task <remote|url> <id> [--token T] [--json]
 herdr-swarm a2a cancel <remote|url> <id> [--token T] [--json]
 ```
 
-#### The daemon
-
-`a2a start` runs `hc run --bg --json --keep --no-notify --outlive-parent
---name a2a --label herdr.swarm=a2a -- node <bundle> a2a serve <options>`,
-waits for the daemon to listen and prints its terminal, URL and token
-path. It refuses to start a second one (the `herdr.swarm=a2a` label).
-`stop` is `hc kill`; `status` asks the daemon (`GET /status`) and prints
-the URL, the token path, the open tasks and the children it holds.
-`serve` sets the labels `herdr.a2a.port`, `herdr.a2a.url` and
-`herdr.a2a.token` on its terminal, reports OSC 7501 (`working` with
-`<n> tasks`, else `idle`) and discards its PTY input.
-
-| Option               | Meaning                                                                 |
-| -------------------- | ----------------------------------------------------------------------- |
-| `--host H`           | Bind address (default `127.0.0.1`; `0.0.0.0` opts in to the network)    |
-| `--port P`           | Port (default `7510`; `0` picks a free one)                              |
-| `--public-url URL`   | The URL written into the cards when a proxy sits in front               |
-| `--name NAME`        | The swarm card's name (default `<hostname> swarm`)                      |
-| `--agent AGENT`      | What the swarm card spawns (default: the first installed registry agent) |
-| `--idle-timeout S`   | Kill a child with no task for this long (default 1800)                  |
-| `--task-timeout S`   | Fail a task still running after this long (default 3600)                |
-| `--token-file FILE`  | The token file (default `~/.herdr/swarm/a2a.token`)                     |
-| `--legacy`           | Also serve A2A 0.3 at the same paths (A2A 0.3 clients: older SDKs, ADK)  |
-
-Auth: a bearer token in `~/.herdr/swarm/a2a.token`, created on the first
-`serve` (mode 0600). Every request except the cards must carry
-`Authorization: Bearer <token>` or `X-API-Key: <token>`; anything else is
-a 401. There is no TLS: put a reverse proxy or a private network in front
-and set `--public-url`.
-
-Cards: `GET /.well-known/agent-card.json` is the swarm card (JSON-RPC at
-`POST /`); its skills are one per installed template (tag `role`) plus
-`agent`, the default agent. `GET /<role>/.well-known/agent-card.json` is
-one card per template (JSON-RPC at `POST /<role>`); a message to it spawns
-that template. Cards carry `Cache-Control: max-age=300` and an `ETag`, and
-declare both auth schemes.
-
-Tasks: a `contextId` is a conversation and maps to one child terminal; a
-task is one turn of it. The first message in a context spawns the child
-(`spawn` with the template or the agent, the text as the task, the daemon
-as parent, `bypass` permissions, name `<role>-<contextId prefix>`); the
-next messages `prompt` it. The task goes `SUBMITTED`, `WORKING`, then one
-text artifact (the agent text of the turn) and `COMPLETED`; a child that
-exits or reports an error, asks for a permission, or outlasts
-`--task-timeout` makes it `FAILED` with the reason as the status message.
-`CancelTask` cancels the child's turn (`CANCELED`). `SendStreamingMessage`
-sends the same events as they happen; `GetTask` and `ListTasks` read the
-in-memory store, which dies with the daemon, as do its children. A child
-idle for `--idle-timeout` is killed; the next message in its context gets
-a fresh one without the old history. Only text parts are accepted
-(anything else is `InvalidParams`); only text comes back. Requests must
-send `A2A-Version: 1.0`: the spec reads a missing header as 0.3, which the
-daemon serves only with `--legacy` (the cards then also list a 0.3
-interface, and a request without the header gets the 0.3 card and
-methods).
-
-#### The client
-
-Remotes live in `~/.config/herdr-swarm/remotes.json` (or the file named
-by `HERDR_SWARM_REMOTES`; `XDG_CONFIG_HOME` is honoured):
-
-```json
-{
-  "lab": { "url": "http://lab.internal:7510", "tokenFile": "/Users/me/.herdr/lab.token" },
-  "reviewer": { "url": "https://swarm.example/a2a/reviewer", "token": "...", "header": "X-API-Key" }
-}
-```
-
-`header` defaults to `Authorization` (Bearer). A target is a remote name
-or a URL (with `--token` on the CLI); a URL may point at a role card. `send`
-streams the task and prints the reply, then a `-- STATE: task, context --`
-trailer; `--no-wait` returns once the remote accepted the message, `task`
-reads a task, `cancel` cancels it, `card` prints a card, `remotes` lists
-the configured remotes with their cards.
-
 ## Permissions
 
 There is no human in the loop. `--permissions` picks what happens when the
 agent asks for permission:
 
-- `bypass` (default): answer `allow_always` when offered, else `allow_once`.
-  At session start the bridge switches the agent to its own bypass mode
-  when the registry names one (`bypassPermissions` for Claude,
-  `agent-full-access` for Codex).
+- `bypass` (default): answer `allow_always` when offered, else
+  `allow_once`. At session start the bridge switches the agent to its own
+  bypass mode when the registry names one (`bypassPermissions` for Claude,
+  `agent-full-access` for Codex). Antigravity has no such mode; the bridge
+  answers its permission requests one by one.
 - `parent`: hold the request, report `state=blocked:kind=permission` and
   notify socket clients with `permission.request`. Something must answer
   with `answer_permission` (the parent agent, the mod, or `ctl`). Use it
@@ -310,22 +286,23 @@ through `session/new.mcpServers`, so the agent can run other agents as
 sub-agents. Claude Code and Codex see the tools as
 `mcp__herdr-swarm__<tool>`; in their bypass modes they run without a
 permission prompt. The server's instructions tell the agent its own
-terminal, the workflow, the installed agents and the templates.
+terminal, the workflow, the installed agents, the templates, the machines
+and the configured remotes.
 
-| Tool                | Input                                                                                           | Result                                                                                   |
-| ------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions}`; returns at once                     |
-| `prompt`            | `terminal`, `text`                                                                              | `{turn}` (bridge) or hc's `{started, status, turn}`                                      |
-| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600, capped; see below)                 | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`           |
-| `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                   | `{terminal, text}`: the last turns (bridge) or the screen (`hc read`)                    |
-| `cancel`            | `terminal`                                                                                      | `null`                                                                                   |
-| `kill`              | `terminal`, `graceful?` (default true)                                                          | `null`                                                                                   |
-| `list`              | `all?`                                                                                          | `{terminals: [{terminal, agent, name, parent, status, permissions, cwd, state, machine, driver, depth}]}` |
-| `answer_permission` | `terminal`, `requestId`, `optionId`                                                             | `null`                                                                                   |
-| `remotes`           | –                                                                                               | `{remotes: [{name, url, header, token, card?: {name, description, version, skills}, error?}]}` |
-| `delegate`          | `remote` (name or URL), `text`, `contextId?`, `taskId?`, `timeoutSeconds?`                      | `{remote, taskId, contextId, state, settled, reply, message?}`                           |
-| `delegate_wait`     | `remote`, `taskId`, `timeoutSeconds?`                                                           | same as `delegate`                                                                       |
-| `delegate_cancel`   | `remote`, `taskId`                                                                              | `{remote, taskId, state}`                                                                |
+| Tool                | Input                                                                                                  | Result                                                                                                   |
+| ------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions}`; returns at once                                     |
+| `prompt`            | `terminal`, `text`                                                                                     | `{turn}` (bridge) or hc's `{started, status, turn}`                                                      |
+| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600, capped; see below)                        | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`                           |
+| `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                          | `{terminal, text}`: the last turns (bridge) or the screen (`hc read`)                                    |
+| `cancel`            | `terminal`                                                                                             | `null`                                                                                                   |
+| `kill`              | `terminal`, `graceful?` (default true)                                                                 | `null`                                                                                                   |
+| `list`              | `all?`                                                                                                 | `{terminals: [{terminal, agent, name, parent, status, permissions, cwd, state, machine, driver, depth}]}` |
+| `answer_permission` | `terminal`, `requestId`, `optionId`                                                                    | `null`                                                                                                   |
+| `remotes`           | none                                                                                                   | `{remotes: [{name, url, header, token, card?: {name, description, version, skills}, error?}]}`           |
+| `delegate`          | `remote` (name or URL), `text`, `contextId?`, `taskId?`, `timeoutSeconds?`                             | `{remote, taskId, contextId, state, settled, reply, message?}`                                           |
+| `delegate_wait`     | `remote`, `taskId`, `timeoutSeconds?`                                                                  | same as `delegate`                                                                                       |
+| `delegate_cancel`   | `remote`, `taskId`                                                                                     | `{remote, taskId, state}`                                                                                |
 
 `spawn` starts `hc run --bg --json --no-notify` from the agent's own
 terminal (`HC_TERMINAL_ID`), so children get it as `parent` and end with it
@@ -335,14 +312,16 @@ returns once the child's bridge accepts prompts; with `template` once hc
 has typed the first message. A target labelled `herdr.swarm=acp` is driven
 over its socket; any other terminal through `hc send`, `hc wait`, `hc read`,
 `hc interrupt` and `hc kill`, so a template that starts a plain TUI agent
-works too. `wait` settles with `reason` `turn_end` (nothing running or
-queued after a turn), `idle` (never prompted), `permission` (parent mode;
-answer with `answer_permission`), `error`, `exit`, `message` (an
-hc-driven target: some terminal sent a message to the caller's own
-terminal; `from` names it), or `timeout` (`settled: false`; call again). With several terminals it returns when the
-first settles and reports the others' last known state. `reply` is the
-last turn's agent text, capped at 8000 characters. `show: true` copies the
-parent's `herdr.space` label so Herdr opens a tab for the child.
+works too. `show: true` copies the parent's `herdr.space` label so Herdr
+opens a tab for the child.
+
+`wait` settles with `reason` `turn_end` (nothing running or queued after a
+turn), `idle` (never prompted), `permission` (parent mode; answer with
+`answer_permission`), `error`, `exit`, `message` (an hc-driven target: some
+terminal sent a message to the caller's own terminal; `from` names it), or
+`timeout` (`settled: false`; call again). With several terminals it returns
+when the first settles and reports the others' last known state. `reply` is
+the last turn's agent text, capped at 8000 characters.
 
 Codex passes an MCP child only an allow-list of variables, so the bridge
 sends the server `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, `HC_SCOPE`, `PATH`
@@ -353,23 +332,22 @@ registry entry has `mcpToolTimeout`: the seconds the agent gives one tool
 call. The server then clamps every `wait` to 10 s under that (at least
 5 s) and says so in the tool description, so the agent gets
 `settled: false` to act on rather than a timeout error. Codex allows 60 s
-by default, and the built-in `codex-acp` entry sets it. Switch the tools
-off per run with `--no-swarm-tools`,
-per agent with `"mcp": false` in the registry, or everywhere with
-`HERDR_SWARM_NO_MCP=1`.
+by default, and the built-in `codex-acp` entry sets it.
 
-The `delegate*` tools reach A2A agents outside Herdr (see `herdr-swarm
-a2a`). `delegate` sends the text as a task (`SendStreamingMessage`) and
-returns when the task reaches a terminal state or needs input, or at the
-timeout with `settled: false`: the ids stay valid, the remote task keeps
-running, and `delegate_wait` resumes it (`SubscribeToTask`, falling back
-to `GetTask` polling). The same wait cap applies as to `wait`. `reply` is
-the text of the task's artifacts, capped like `wait`'s reply; `message` is
-the last status message (a `FAILED` reason). Reuse `contextId` to keep
-talking to the same remote child. A `taskId` of a task that is still
-running continues it: the text goes to the same child as a follow-up
-prompt, and the task completes with the agent text of the last turn. The instructions list the configured
-remotes by name next to the templates.
+Switch the tools off per run with `--no-swarm-tools`, per agent with
+`"mcp": false` in the registry, or everywhere with `HERDR_SWARM_NO_MCP=1`.
+
+The `delegate*` tools reach A2A agents outside Herdr (see A2A). `delegate`
+sends the text as a task (`SendStreamingMessage`) and returns when the task
+reaches a terminal state or needs input, or at the timeout with
+`settled: false`: the ids stay valid, the remote task keeps running, and
+`delegate_wait` resumes it (`SubscribeToTask`, falling back to `GetTask`
+polling). The same wait cap applies as to `wait`. `reply` is the text of
+the task's artifacts, capped like `wait`'s reply; `message` is the last
+status message (a `FAILED` reason). Reuse `contextId` to keep talking to
+the same remote child. A `taskId` of a task that is still running
+continues it: the text goes to the same child as a follow-up prompt, and
+the task completes with the agent text of the last turn.
 
 ## Machines
 
@@ -397,20 +375,103 @@ It finds that machine's node through a login shell, writes the bundle to
 `~/.local/lib/herdr-swarm/`, a wrapper pinning that node to
 `~/.local/bin/herdr-swarm`, and the role templates it does not have, all
 with `hc file write --on`, and ends by running `herdr-swarm agents
---json` there. Idempotent. A machine without herdr-swarm is remembered for
+--json` there. Idempotent. When hc cannot reach the machine, the script
+stops with hc's message. A machine without herdr-swarm is remembered for
 the process: its bridges are driven through hc (`hc send`, `hc wait`,
 `hc read` on the full address), with the screen for a transcript and no
 way to answer a held permission; `ls` shows `driver: "hc"` for them.
 
 On macOS, the hc core on that machine and its holder (`hc hold`, the
-process that opens its terminals) must run in the GUI launchd session.
-There `launchctl managername` prints `Aqua`. A core started over ssh runs
-in a `Background` session. In that session the login keychain is locked,
-and agents that log in through it (claude) report "Not logged in". The
-script checks the session after the install. It prints `session: Aqua`,
-or a warning. To fix a warning, open a terminal in the GUI session on
-that machine and restart the core from it. End its terminals and the
-old `hc hold` process. Then run the script again.
+process that opens its terminals) must run in the GUI launchd session,
+where `launchctl managername` prints `Aqua`. A core started over ssh runs
+in a `Background` session. There the login keychain is locked, and agents
+that log in through it (claude) report "Not logged in". The script checks
+the session after the install and prints `session: Aqua`, or a warning. To
+fix a warning, open a terminal in the GUI session on that machine and
+restart the core from it. End its terminals and the old `hc hold` process.
+Then run the script again.
+
+## A2A
+
+A2A (Agent2Agent, spec 1.0, JSON-RPC binding) connects the swarm to agents
+outside Herdr: another herdr-swarm on another machine, or any A2A agent.
+The daemon serves the swarm to them; the client calls them.
+
+### The daemon
+
+`a2a start` runs `hc run --bg --json --keep --no-notify --outlive-parent
+--name a2a --label herdr.swarm=a2a -- node <bundle> a2a serve <options>`,
+waits for the daemon to listen and prints its terminal, URL and token
+path. It refuses to start a second one (the `herdr.swarm=a2a` label).
+`stop` is `hc kill`; `status` asks the daemon (`GET /status`) and prints
+the URL, the token path, the open tasks and the children it holds.
+`serve` sets the labels `herdr.a2a.port`, `herdr.a2a.url` and
+`herdr.a2a.token` on its terminal, reports OSC 7501 (`working` with
+`<n> tasks`, else `idle`) and discards its PTY input.
+
+| Option              | Meaning                                                                  |
+| ------------------- | ------------------------------------------------------------------------ |
+| `--host H`          | Bind address (default `127.0.0.1`; `0.0.0.0` opts in to the network)     |
+| `--port P`          | Port (default `7510`; `0` picks a free one)                              |
+| `--public-url URL`  | The URL written into the cards when a proxy sits in front                |
+| `--name NAME`       | The swarm card's name (default `<hostname> swarm`)                       |
+| `--agent AGENT`     | What the swarm card spawns (default: the first installed registry agent) |
+| `--idle-timeout S`  | Kill a child with no task for this long (default 1800)                   |
+| `--task-timeout S`  | Fail a task still running after this long (default 3600)                 |
+| `--token-file FILE` | The token file (default `~/.herdr/swarm/a2a.token`)                      |
+| `--legacy`          | Also serve A2A 0.3 at the same paths (A2A 0.3 clients: older SDKs, ADK)  |
+
+Auth: a bearer token in `~/.herdr/swarm/a2a.token`, created on the first
+`serve` (mode 0600). Every request except the cards must carry
+`Authorization: Bearer <token>` or `X-API-Key: <token>`; anything else is
+a 401. There is no TLS: put a reverse proxy or a private network in front
+and set `--public-url`.
+
+Cards: `GET /.well-known/agent-card.json` is the swarm card (JSON-RPC at
+`POST /`); its skills are one per installed template (tag `role`) plus
+`agent`, the default agent. `GET /<role>/.well-known/agent-card.json` is
+one card per template (JSON-RPC at `POST /<role>`); a message to it spawns
+that template. Cards carry `Cache-Control: max-age=300` and an `ETag`, and
+declare both auth schemes.
+
+Tasks: a `contextId` is a conversation and maps to one child terminal; a
+task is one turn of it. The first message in a context spawns the child
+(`spawn` with the template or the agent, the text as the task, the daemon
+as parent, `bypass` permissions, name `<role>-<contextId prefix>`); the
+next messages `prompt` it. The task goes `SUBMITTED`, `WORKING`, then one
+text artifact (the agent text of the turn) and `COMPLETED`. A child that
+exits or reports an error, asks for a permission, or outlasts
+`--task-timeout` makes it `FAILED` with the reason as the status message.
+`CancelTask` cancels the child's turn (`CANCELED`). `SendStreamingMessage`
+sends the same events as they happen; `GetTask` and `ListTasks` read the
+in-memory store, which dies with the daemon, as do its children. A child
+idle for `--idle-timeout` is killed; the next message in its context gets
+a fresh one without the old history. Only text parts are accepted
+(anything else is `InvalidParams`); only text comes back. Requests must
+send `A2A-Version: 1.0`. The spec reads a missing header as 0.3, which the
+daemon serves only with `--legacy`; the cards then also list a 0.3
+interface, and a request without the header gets the 0.3 card and
+methods.
+
+### The client
+
+Remotes live in `~/.config/herdr-swarm/remotes.json` (or the file named
+by `HERDR_SWARM_REMOTES`; `XDG_CONFIG_HOME` is honoured):
+
+```json
+{
+  "lab": { "url": "http://lab.internal:7510", "tokenFile": "/Users/me/.herdr/lab.token" },
+  "reviewer": { "url": "https://swarm.example/a2a/reviewer", "token": "...", "header": "X-API-Key" }
+}
+```
+
+`header` defaults to `Authorization` (Bearer). A target is a remote name
+or a URL (with `--token` on the CLI); a URL may point at a role card.
+`send` streams the task and prints the reply, then a
+`-- STATE: task, context --` trailer; `--no-wait` returns once the remote
+accepted the message. `task` reads a task, `cancel` cancels it, `card`
+prints a card, `remotes` lists the configured remotes with their cards.
+Inside an agent, the same reach is the `remotes` and `delegate*` tools.
 
 ## Templates
 
@@ -465,9 +526,10 @@ key to the agent in the environment (or in the entry's `env`):
 ```sh
 script/build    # bundle to dist/herdr-swarm.js
 script/test     # vitest
-script/lint     # tsc, eslint, prettier
+script/lint     # tsc, eslint, prettier, then the mods' JSDoc types
 ```
 
 Tests drive the bridge from source with the scripted agent in
-`test/fake-agent.ts`. Node runs the `.ts` sources directly, so keep the
-code free of non-erasable TypeScript syntax.
+`test/fake-agent.ts` and herdr-core with the fake in `test/fake-hc.ts`;
+they never touch the real `hc`. Node runs the `.ts` sources directly, so
+keep the code free of non-erasable TypeScript syntax.
