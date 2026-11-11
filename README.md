@@ -183,7 +183,8 @@ support `agy` inside a third-party coding agent under consumer plans.
 - `tools/mock-bridge.mjs` speaks the bridge protocol without an agent, for
   mod development; the dialog offers it as agent `mock`, run from the repo
   `script/install` recorded in `~/.herdr/swarm/repo`. With `--shepherd` it
-  is a shepherd with three scripted members and a trickle of their events:
+  is a shepherd with three scripted members and one round of their events
+  (`--loop` replays the round for as long as it runs):
   pick `mock` with the Shepherd switch on, or start it by hand in a Herdr
   tab:
   `hc run --bg --label herdr.space=<id> --label herdr.tab=<id> -- node tools/mock-bridge.mjs --shepherd`.

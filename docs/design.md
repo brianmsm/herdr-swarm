@@ -859,7 +859,8 @@ What it does beyond that one connection:
   Herdr's `terminals()`. They are not members and have no events.
 
 `tools/mock-bridge.mjs --shepherd` serves a shepherd with scripted members
-and a trickle of events, for working on the console without agents.
+and one round of their events (`--loop` replays it without end), for
+working on the console without agents.
 
 ### The other mods
 
