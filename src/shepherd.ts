@@ -58,6 +58,8 @@ export interface Member {
   status: MemberStatus | null;
   msg: string | null;
   turn: number;
+  /** hc could not send it its first message and it has not been ready since: likely behind a dialog. */
+  task?: "not sent";
 }
 
 export type SwarmEventType = "joined" | "left" | "ready" | "done" | "blocked" | "error" | "exit";
@@ -599,14 +601,23 @@ export class Watcher {
       firstMessageKnown: false,
       taskUnsent: null,
     };
-    this.noteFirstMessage(t, info);
+    // Idle and never prompted: when hc gave up on its task, it sits ready without one.
+    const idleUnprompted = state === "idle" && turn === 0;
+    this.noteFirstMessage(t, info, idleUnprompted);
     this.describe(t);
     this.tracked.set(info.address, t);
     if (defer && state === null) this.armJoin(t, this.opts.joinSettleMs ?? JOIN_SETTLE_MS);
     // Found in a snapshot or by its label while hc is still trying its first message.
     else if (state === null && this.awaitsFirstMessage(t) && Date.now() < t.joinDeadline) {
       this.armJoin(t, this.opts.firstMessagePollMs ?? FIRST_MESSAGE_POLL_MS);
-    } else this.emit(t, "joined");
+    } else {
+      this.emit(t, "joined");
+      if (t.taskUnsent && idleUnprompted) {
+        // First seen when its dialog was gone already: no later `idle` would say so.
+        this.setUnsent(t, null);
+        this.emit(t, "ready", { task: "not sent" });
+      }
+    }
     return t;
   }
 
@@ -620,7 +631,15 @@ export class Watcher {
     if (t.firstMessageKnown || !first || typeof first.sent !== "boolean") return;
     t.firstMessageKnown = true;
     if (first.sent || (t.reported && !ready)) return;
-    t.taskUnsent = { reason: typeof first.reason === "string" ? first.reason : null };
+    this.setUnsent(t, { reason: typeof first.reason === "string" ? first.reason : null });
+  }
+
+  /** Set or clear the unsent task, on the member as well, where the console reads it. */
+  private setUnsent(t: Tracked, unsent: { reason: string | null } | null): void {
+    t.taskUnsent = unsent;
+    if (unsent) t.member.task = "not sent";
+    else delete t.member.task;
+    if (this.tracked.get(t.member.terminal) === t) this.membersChanged();
   }
 
   /** hc may still be trying to send this member its first message, or about to say it could not. */
@@ -714,12 +733,15 @@ export class Watcher {
     }
     this.describe(t);
     this.flushJoin(t);
-    this.membersChanged();
-    if (t.taskUnsent && next !== null && next !== "blocked" && next !== "error") {
-      // Working or done: the task arrived after all. Idle: it is ready, without one.
+    const wasUnsent =
+      t.taskUnsent !== null && next !== null && next !== "blocked" && next !== "error";
+    if (wasUnsent) {
       t.taskUnsent = null;
-      if (next === "idle") this.emit(t, "ready", { task: "not sent" });
+      delete t.member.task;
     }
+    this.membersChanged();
+    // Working or done: the task arrived after all. Idle: it is ready, without one.
+    if (wasUnsent && next === "idle") this.emit(t, "ready", { task: "not sent" });
     const msg = t.member.msg;
     if (next === "done") {
       if (prev !== "done" || (turn !== undefined && turn > t.doneTurn)) {

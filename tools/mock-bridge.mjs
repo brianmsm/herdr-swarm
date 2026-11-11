@@ -507,11 +507,11 @@ const ROUND = [
     },
   ],
   // A TUI child behind a dialog: hc could not send its task, and it reports nothing.
-  [2000, () => member("mock-4") ?? addMember({ terminal: "mock-4", name: "ui", agent: "claude-tui", kind: "tui", via: "child" }, { task: "not sent", reason: "it never reported its status, so it may be showing a dialog; check its screen (hc read mock-4), then hc send mock-4" })],
+  [2000, () => member("mock-4") ?? addMember({ terminal: "mock-4", name: "ui", agent: "claude-tui", kind: "tui", via: "child", task: "not sent" }, { task: "not sent", reason: "it never reported its status, so it may be showing a dialog; check its screen (hc read mock-4), then hc send mock-4" })],
   [
     3000,
     () => {
-      setMember("mock-4", { status: "idle" });
+      setMember("mock-4", { status: "idle", task: undefined });
       addEvent("ready", "mock-4", { task: "not sent" });
     },
   ],

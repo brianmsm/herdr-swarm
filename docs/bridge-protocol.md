@@ -273,7 +273,9 @@ Member = {
   via: "child"|"adopted",
   status: "idle"|"working"|"blocked"|"done"|"error"|null,   // null: none reported
   msg: string|null,                 // the status msg
-  turn: number                      // hc's turn counter
+  turn: number,                     // hc's turn counter
+  task?: "not sent"                 // hc could not send its first message and it
+                                    // has not been ready since: likely a dialog
 }
 Event = {
   id: number,                       // counts up from 1 per bridge

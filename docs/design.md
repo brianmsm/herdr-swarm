@@ -554,7 +554,10 @@ clears the dialog, the member reports `idle` at an empty prompt, and
 nothing woke the shepherd. So the first status of a member whose task was
 not sent, when it is `idle`, is the `ready` event, once. The watcher
 looks the record up at that moment too, in case hc gave up after the last
-look. A first status of `working` or `done` means the task arrived (a
+look. A member that is first seen `idle` with no turn behind it and a
+first message hc gave up on (adopted after its dialog was cleared, or
+found by a watcher that started late) gets `joined` and `ready` together,
+since no later `idle` would report it. A first status of `working` or `done` means the task arrived (a
 person typed it, or an agent sent it), and nothing is added. The
 shepherd's instructions say what to do: name the terminal to the user at
 `joined`, and at `ready` send the task again with `prompt`, with the
@@ -750,8 +753,9 @@ the person, by the agent in its reply; a blocked member is also in the
 shepherd mod's "Needs you" list. A dialog at startup is not even a
 `blocked` status: the member reports nothing, and the shepherd learns of
 it from `joined` with `task: "not sent"` and of its end from `ready`
-(see "Events"). Such a member is not in the "Needs you" list, which goes
-by status.
+(see "Events"). Such a member carries `task: "not sent"` in the member
+list until it is ready or working, and the "Needs you" list shows it
+with Open, so the person sees it even when the shepherd says nothing.
 
 ### The `keys` tool
 
@@ -815,7 +819,8 @@ members on the way out.
 The person's view of one shepherd, over one connection to its bridge:
 status with Pause or Resume, Stop and Kill; the goal and the latest
 message from the person; "Needs you" (blocked members and unanswered
-permissions, and members that failed); the members; the event feed; a
+permissions, members that failed, and members whose task was not sent);
+the members; the event feed; a
 prompt box; Adopt. It
 renders from `State.shepherd` and the `shepherd.*` notifications.
 
