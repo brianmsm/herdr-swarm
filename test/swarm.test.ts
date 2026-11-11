@@ -17,6 +17,7 @@ import {
   kill,
   listSwarm,
   pressKeys,
+  requireInSwarm,
   prompt,
   read,
   spawnChild,
@@ -555,6 +556,34 @@ describe("keys", () => {
     await expect(pressKeys(dialog, [])).rejects.toThrow(/at least one key/);
     await expect(pressKeys(dialog, ["enter", " "])).rejects.toThrow(/key name is empty/);
     await fake.cli(["kill", dialog]);
+  });
+
+  it("tells the caller's swarm from every other terminal", async () => {
+    const stranger = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"]))
+      .address as string;
+    const child = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"], "t1"))
+      .address as string;
+    const grandchild = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"], child))
+      .address as string;
+    await expect(requireInSwarm(child, "prompt")).resolves.toBeUndefined();
+    await expect(requireInSwarm(grandchild, "prompt")).resolves.toBeUndefined();
+    await expect(requireInSwarm(stranger, "prompt")).rejects.toThrow(
+      /is not in your swarm: prompt reaches only/,
+    );
+    await expect(requireInSwarm("t1", "kill")).rejects.toThrow(/your own terminal/);
+    await expect(requireInSwarm("t99", "kill")).rejects.toThrow(/no terminal t99/);
+    // What the caller started itself is its own, whatever hc says of its parent.
+    await expect(
+      requireInSwarm(stranger, "prompt", { own: new Set([stranger]) }),
+    ).resolves.toBeUndefined();
+    // Outside an hc terminal that is all there is.
+    await expect(requireInSwarm(child, "read", { caller: null })).rejects.toThrow(
+      /HC_TERMINAL_ID is not set\) read reaches only the terminals you spawned/,
+    );
+    await expect(
+      requireInSwarm(child, "read", { caller: null, own: new Set([child]) }),
+    ).resolves.toBeUndefined();
+    for (const t of [grandchild, child, stranger]) await fake.cli(["kill", t]);
   });
 
   it("refuses keys outside the caller's swarm, in a bridge and in its own terminal", async () => {

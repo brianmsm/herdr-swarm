@@ -464,12 +464,18 @@ mode, which the bridge switches on with `HERDR_SWARM_SHEPHERD=1`:
   may arrive twice (a member can also
   report with `hc send`); report to the user when the goal is met.
 
-`keys` is the one tool that checks whose terminal it is given: it presses
-keys only in a plain terminal agent of the caller's own swarm (a terminal
-started under the caller's, at any depth, or an adopted member of a
-shepherd), and returns the tail of the screen half a second after the
-keys. A bridge, the caller's own terminal and every terminal outside that
-swarm are refused. hc names the keys; an unknown name is hc's error.
+The tools that drive or read a terminal (`prompt`, `wait`, `read`,
+`cancel`, `kill`, `answer_permission`, `keys`) reach only the caller's own
+swarm: the terminals it spawned, the terminals started under its own at
+any depth, and, for a shepherd, its adopted members. Any other terminal,
+and the caller's own, is refused; `list` still shows every terminal, and a
+shepherd takes one in with `adopt`. An MCP server run outside a herdr-core
+terminal reaches only what it spawned. The commands (`herdr-swarm prompt`
+and the rest) are the person's and take any terminal, except `keys`.
+
+`keys` presses keys only in a plain terminal agent, and returns the tail
+of the screen half a second after the keys. A bridge is refused. hc names
+the keys; an unknown name is hc's error.
 
 In every mode, `list` gives a member of a live shepherd `shepherd` (the
 shepherd's terminal) and `via` (`child` or `adopted`).
