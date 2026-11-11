@@ -266,6 +266,43 @@ describe("herdr-swarm mcp", () => {
     await fake.cli(["kill", stranger]);
   });
 
+  it("drives and reads only terminals of its own swarm", async () => {
+    const stranger = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"]))
+      .address as string;
+    const sends = (): number =>
+      fake.state.commands.filter((c) => ["send", "interrupt", "kill"].includes(c[0]!)).length;
+    const before = sends();
+    const calls: [string, Record<string, unknown>][] = [
+      ["prompt", { terminal: stranger, text: "hello" }],
+      ["wait", { terminal: stranger, timeoutSeconds: 1 }],
+      ["wait", { terminals: [stranger], timeoutSeconds: 1 }],
+      ["read", { terminal: stranger }],
+      ["cancel", { terminal: stranger }],
+      ["kill", { terminal: stranger }],
+      ["answer_permission", { terminal: stranger, requestId: "r", optionId: "allow" }],
+    ];
+    for (const [name, args] of calls) {
+      const refused = await call(name, args);
+      expect(refused.isError, name).toBe(true);
+      expect(text(refused), name).toMatch(/is not in your swarm/);
+    }
+    expect(text(await call("kill", { terminal: "t1" }))).toMatch(/your own terminal/);
+    expect(sends()).toBe(before);
+    expect(fake.get(stranger)!.state).not.toBe("finished");
+    // list is not scoped: the stranger is still shown.
+    const listed = (await call("list", {})).structuredContent as {
+      terminals: { terminal: string }[];
+    };
+    expect(listed.terminals.map((t) => t.terminal)).toContain("t1");
+
+    // A terminal started under the caller's, by something other than this server.
+    const below = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"], "t1"))
+      .address as string;
+    expect((await call("read", { terminal: below })).isError).toBeFalsy();
+    expect((await call("kill", { terminal: below, graceful: false })).isError).toBeFalsy();
+    await fake.cli(["kill", stranger]);
+  }, 20_000);
+
   it("caps wait under the agent's tool timeout when the bridge passed one", async () => {
     // A child whose turn outlasts any cap; its env is set through the shell since
     // the library cannot set a child's environment.

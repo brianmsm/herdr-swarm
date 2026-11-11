@@ -207,7 +207,12 @@ describe("herdr-swarm mcp in shepherd mode", () => {
     expect(early.isError).toBe(true);
     expect(text(early)).toMatch(/is not in your swarm/);
 
+    const unread = await call("read", { terminal: dialog });
+    expect(unread.isError).toBe(true);
+    expect(text(unread)).toMatch(/is not in your swarm/);
+
     expect((await call("adopt", { terminal: dialog })).isError).toBeFalsy();
+    expect((await call("read", { terminal: dialog })).isError).toBeFalsy();
     const pressed = await call("keys", { terminal: dialog, keys: ["down", "enter"] });
     expect(pressed.isError).toBeFalsy();
     expect((pressed.structuredContent as { screen: string }).screen).toContain(
@@ -221,6 +226,7 @@ describe("herdr-swarm mcp in shepherd mode", () => {
 
     expect((await call("release", { terminal: dialog })).isError).toBeFalsy();
     expect((await call("keys", { terminal: dialog, keys: ["enter"] })).isError).toBe(true);
+    expect((await call("read", { terminal: dialog })).isError).toBe(true);
     expect(fake.get(dialog)!.keys).toEqual(["down", "enter"]);
     await fake.cli(["kill", dialog]);
   }, 20_000);

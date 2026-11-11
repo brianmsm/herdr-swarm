@@ -764,10 +764,8 @@ accepts Claude Code's "trust this folder" dialog and `enter` approves its
 Bash permission prompt. Key names go to hc as they are; an unknown one is
 hc's error.
 
-It is the one tool with a scope. `prompt`, `cancel`, `kill` and the rest
-take any terminal hc knows and check nothing. Keys typed blind into a
-terminal can do anything a person at its keyboard can, so `keys` reaches
-only the caller's own swarm:
+Keys typed blind into a terminal can do anything a person at its keyboard
+can, so `keys` reaches only the caller's own swarm:
 
 - a descendant: a terminal whose hc parent chain reaches the caller's
   terminal (`HC_TERMINAL_ID`);
@@ -783,6 +781,20 @@ refused too, with a pointer to `answer_permission` and `prompt`: its
 permissions are requests on its socket, and keys in its PTY would be
 read as a prompt. The check is a guard on the tool, not a sandbox: an
 agent with a shell can still run `hc keys` itself.
+
+### The scope of the other tools
+
+Since 2026-11-11 the MCP tools that drive or read a terminal (`prompt`,
+`wait`, `read`, `cancel`, `kill`, `answer_permission`) have the same
+scope as `keys`, plus the terminals the server spawned itself (which
+covers a server run outside an hc terminal, whose children have no
+parent). Before that they took any terminal hc knows, so an agent could
+prompt or kill a terminal a person was working in. The caller's own
+terminal is refused. `list` is not scoped, and `adopt` is how a shepherd
+takes in a terminal from outside. The check is in the MCP server only:
+the commands are the person's, the mods talk to the bridge socket, and
+`herdr-swarm` run on another machine through `hc exec` has no caller to
+check against. Like `keys`, it is a guard, not a sandbox.
 
 There is one route, hc, also for a terminal on another machine
 (`hc keys machine/tX`); no remote op is involved, because the target is

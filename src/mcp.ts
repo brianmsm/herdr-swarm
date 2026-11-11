@@ -24,6 +24,7 @@ import {
   release,
   spawnChild,
   wait,
+  requireInSwarm,
   whoami,
 } from "./swarm.ts";
 import { VERSION } from "./version.ts";
@@ -225,6 +226,7 @@ export async function buildInstructions(shepherd = shepherdMode()): Promise<stri
     "These tools run other coding agents as sub-agents, each in its own terminal.",
     "Workflow: spawn returns at once with the child's terminal; wait blocks until its turn ends, a permission is pending, it exits, or the timeout, and returns the reply; read gives the transcript; prompt sends a follow-up; kill ends it. list shows the swarm.",
     'With permissions "parent", wait returns pendingPermissions: answer each with answer_permission. show: true opens a Herdr tab for the child.',
+    `prompt, wait, read, cancel, kill, answer_permission and keys reach only your own swarm: the terminals you spawned${shepherd ? ", what was started under them and the members you adopted" : " and what was started under them"}. Any other terminal is refused; list still shows them all.`,
     "A plain terminal agent (a template whose command is the agent itself) has no permission requests: it shows dialogs on its screen. read gives the screen, and keys presses keys there to answer one.",
     ...(shepherd ? shepherdLines() : []),
     "",
@@ -257,6 +259,10 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
   const clampWait = (seconds: number): number => (cap === null ? seconds : Math.min(seconds, cap));
   const defaultWait = clampWait(DEFAULT_WAIT_SECONDS);
   const shepherd = opts.shepherd === true;
+  // The terminals this server started: in the caller's swarm whatever hc says of their parent.
+  const own = new Set<string>();
+  const mine = (terminal: string, toolName: string): Promise<void> =>
+    requireInSwarm(terminal, toolName, { own });
 
   server.registerTool(
     "spawn",
@@ -270,11 +276,13 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       const cwd = args.cwd ? path.resolve(process.cwd(), args.cwd) : undefined;
       // A shepherd answers its children's permissions; a template's command sets its own.
       const permissions = args.permissions ?? (shepherd && args.agent ? "parent" : undefined);
-      return spawnChild({
+      const child = await spawnChild({
         ...args,
         ...(cwd ? { cwd } : {}),
         ...(permissions ? { permissions } : {}),
       });
+      own.add(child.terminal);
+      return child;
     }),
   );
 
@@ -286,7 +294,10 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
         "Queue a prompt on a terminal. A bridge answers {turn}; any other terminal is typed into with hc send and answers {started, status, turn}. Follow with wait.",
       inputSchema: z.object({ terminal: terminalArg, text: z.string() }),
     },
-    tool((args) => prompt(args.terminal, args.text)),
+    tool(async (args) => {
+      await mine(args.terminal, "prompt");
+      return prompt(args.terminal, args.text);
+    }),
   );
 
   server.registerTool(
@@ -303,6 +314,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
     tool(async (args) => {
       const targets = args.terminals ?? (args.terminal ? [args.terminal] : []);
       if (targets.length === 0) throw new Error("wait needs terminal or terminals");
+      for (const target of targets) await mine(target, "wait");
       const results = await wait(targets, clampWait(args.timeoutSeconds ?? defaultWait));
       return args.terminals ? { results } : results[0];
     }),
@@ -325,12 +337,13 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
           .describe(`Cap on the text (default ${DEFAULT_READ_CHARS}).`),
       }),
     },
-    tool((args) =>
-      read(args.terminal, {
+    tool(async (args) => {
+      await mine(args.terminal, "read");
+      return read(args.terminal, {
         turns: args.turns ?? 1,
         maxChars: args.maxChars ?? DEFAULT_READ_CHARS,
-      }),
-    ),
+      });
+    }),
   );
 
   server.registerTool(
@@ -342,6 +355,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       inputSchema: z.object({ terminal: terminalArg }),
     },
     tool(async (args) => {
+      await mine(args.terminal, "cancel");
       await cancel(args.terminal);
       return null;
     }),
@@ -359,6 +373,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       }),
     },
     tool(async (args) => {
+      await mine(args.terminal, "kill");
       await kill(args.terminal, args.graceful ?? true);
       return null;
     }),
@@ -392,6 +407,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       }),
     },
     tool(async (args) => {
+      await mine(args.terminal, "answer_permission");
       await answerPermission(args.terminal, args.requestId, args.optionId);
       return null;
     }),

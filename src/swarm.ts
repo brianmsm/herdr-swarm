@@ -645,7 +645,7 @@ export interface KeysResult {
 }
 
 /**
- * Whether `caller` may press keys in the terminal `info`: it is a descendant
+ * Whether the terminal `info` is in `caller`'s swarm: it is a descendant
  * of the caller (its parent chain reaches the caller), or the caller is a
  * live shepherd and the terminal carries its `herdr.swarm.shepherd` label.
  */
@@ -662,6 +662,38 @@ async function inSwarmOf(caller: string, info: HcTerminal): Promise<boolean> {
     parent = (await hcGet(parent).catch(() => null))?.parent ?? null;
   }
   return false;
+}
+
+/**
+ * Refuse `terminal` unless it is in the caller's own swarm: a descendant of
+ * the caller's terminal, for a shepherd an adopted member, or one of `own`
+ * (terminals the caller started itself, which is all a caller outside an hc
+ * terminal has). The MCP tools that drive or read a terminal go through
+ * this; the commands do not, they are the person's.
+ */
+export async function requireInSwarm(
+  terminal: string,
+  tool: string,
+  opts: { caller?: string | null; own?: ReadonlySet<string> } = {},
+): Promise<void> {
+  const caller = opts.caller === undefined ? whoami() : opts.caller;
+  if (opts.own?.has(terminal)) return;
+  const info = await hcGet(terminal);
+  const address = info.address ?? terminal;
+  if (opts.own?.has(address)) return;
+  if (!caller) {
+    throw new Error(
+      `${terminal} was not started by you: outside a herdr-core terminal (HC_TERMINAL_ID is not set) ${tool} reaches only the terminals you spawned`,
+    );
+  }
+  if (address === caller || terminal === caller) {
+    throw new Error(`${terminal} is your own terminal`);
+  }
+  if (!(await inSwarmOf(caller, { ...info, address }))) {
+    throw new Error(
+      `${terminal} is not in your swarm: ${tool} reaches only terminals started under ${caller} and, for a shepherd, its adopted members`,
+    );
+  }
 }
 
 /**
