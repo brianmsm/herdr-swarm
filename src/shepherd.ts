@@ -35,6 +35,14 @@ const BACKOFF_MS = [1000, 2000, 5000, 10_000];
 /** A created child's `joined` waits this long for its labels and first status report. */
 const JOIN_SETTLE_MS = 1000;
 const ENRICH_TIMEOUT_MS = 15_000;
+/**
+ * A template child that reports no status may sit behind a dialog: hc tries
+ * its first message for up to 60 s and then records `first_message` on the
+ * terminal, with no event. Its `joined` waits for that record, looked up this
+ * often, for at most this long.
+ */
+const FIRST_MESSAGE_POLL_MS = 3000;
+const FIRST_MESSAGE_WAIT_MS = 70_000;
 
 export type MemberStatus = "idle" | "working" | "blocked" | "done" | "error";
 export type MemberKind = "bridge" | "tui";
@@ -52,7 +60,7 @@ export interface Member {
   turn: number;
 }
 
-export type SwarmEventType = "joined" | "left" | "done" | "blocked" | "error" | "exit";
+export type SwarmEventType = "joined" | "left" | "ready" | "done" | "blocked" | "error" | "exit";
 
 export interface EventPermission {
   requestId: string;
@@ -75,6 +83,9 @@ export interface SwarmEvent {
   truncated?: true;
   blocked?: OscKind;
   permissions?: EventPermission[];
+  /** joined, ready: hc could not send the member its first message (template body and task). */
+  task?: "not sent";
+  /** exit: hc's reason. joined with `task`: why hc did not send. */
   reason?: string;
   exitCode?: number | null;
   enrichError?: string;
@@ -88,6 +99,8 @@ export interface WatcherOptions {
   backoffMs?: number[];
   joinSettleMs?: number;
   enrichTimeoutMs?: number;
+  firstMessagePollMs?: number;
+  firstMessageWaitMs?: number;
 }
 
 export interface InterruptResult {
@@ -121,6 +134,17 @@ interface Tracked {
   seq: number;
   /** `joined` is still to go out. */
   joinTimer: NodeJS.Timeout | null;
+  /** A held `joined` goes out by then, whatever hc says about the first message. */
+  joinDeadline: number;
+  /** It reported a status at some point. */
+  reported: boolean;
+  /** hc's `first_message` was read: it is set once, when hc sent or gave up. */
+  firstMessageKnown: boolean;
+  /**
+   * hc gave up on the first message and the member has not worked since: its
+   * `joined` says so, and its first `idle` is a `ready` event.
+   */
+  taskUnsent: { reason: string | null } | null;
 }
 
 interface Stream {
@@ -229,7 +253,8 @@ export class Watcher {
 
   /**
    * An event is on its way that the member list does not show yet: one whose
-   * details are being fetched, or a new child's `joined` that is held back.
+   * details are being fetched, or a new child's `joined` that is held back
+   * (for a template child without a status, until hc settled its first message).
    */
   settling(): boolean {
     if (this.fetching > 0) return true;
@@ -536,7 +561,8 @@ export class Watcher {
   /**
    * Track `info` when it is a live child or carries this shepherd's label.
    * `defer` holds its `joined` back until its first status report or the
-   * settle time, so the event names the agent and kind its labels give it.
+   * settle time, so the event names the agent and kind its labels give it. A
+   * template member without a status is held until hc settled its first message.
    */
   private consider(info: HcTerminal, seq: number, defer: boolean): Tracked | null {
     if (info.address === this.me || info.state === "finished") return null;
@@ -566,16 +592,63 @@ export class Watcher {
       doneTurn: state === "done" ? turn : -1,
       seq,
       joinTimer: null,
+      joinDeadline:
+        (typeof info.created_ms === "number" ? info.created_ms : Date.now()) +
+        (this.opts.firstMessageWaitMs ?? FIRST_MESSAGE_WAIT_MS),
+      reported: state !== null,
+      firstMessageKnown: false,
+      taskUnsent: null,
     };
+    this.noteFirstMessage(t, info);
     this.describe(t);
     this.tracked.set(info.address, t);
-    if (defer && state === null) {
-      t.joinTimer = setTimeout(
-        () => this.handle(() => this.flushJoin(t)),
-        this.opts.joinSettleMs ?? JOIN_SETTLE_MS,
-      );
+    if (defer && state === null) this.armJoin(t, this.opts.joinSettleMs ?? JOIN_SETTLE_MS);
+    // Found in a snapshot or by its label while hc is still trying its first message.
+    else if (state === null && this.awaitsFirstMessage(t) && Date.now() < t.joinDeadline) {
+      this.armJoin(t, this.opts.firstMessagePollMs ?? FIRST_MESSAGE_POLL_MS);
     } else this.emit(t, "joined");
     return t;
+  }
+
+  /**
+   * Read hc's `first_message` from a record. `{sent: false}` on a member that
+   * has reported no status yet (or, with `ready`, only just its first `idle`)
+   * means its task is still undelivered: hc does not try again.
+   */
+  private noteFirstMessage(t: Tracked, record: HcTerminal, ready = false): void {
+    const first = record.first_message;
+    if (t.firstMessageKnown || !first || typeof first.sent !== "boolean") return;
+    t.firstMessageKnown = true;
+    if (first.sent || (t.reported && !ready)) return;
+    t.taskUnsent = { reason: typeof first.reason === "string" ? first.reason : null };
+  }
+
+  /** hc may still be trying to send this member its first message, or about to say it could not. */
+  private awaitsFirstMessage(t: Tracked): boolean {
+    return Boolean(t.info.template) && !t.firstMessageKnown;
+  }
+
+  private armJoin(t: Tracked, ms: number): void {
+    t.joinTimer = setTimeout(() => this.handle(() => this.joinDue(t)), ms);
+  }
+
+  /**
+   * The settle time of a held `joined` is over. A template child that still
+   * reports nothing is looked up for hc's verdict on its first message, and
+   * `joined` waits on while hc has none.
+   */
+  private async joinDue(t: Tracked): Promise<void> {
+    if (!t.joinTimer) return;
+    if (this.awaitsFirstMessage(t)) {
+      const record = await this.lookup(t.member.terminal);
+      if (!t.joinTimer) return;
+      if (record) this.noteFirstMessage(t, record);
+      if (!t.firstMessageKnown && Date.now() < t.joinDeadline) {
+        this.armJoin(t, this.opts.firstMessagePollMs ?? FIRST_MESSAGE_POLL_MS);
+        return;
+      }
+    }
+    this.flushJoin(t);
   }
 
   /** Name, agent, kind and via from the record. */
@@ -608,6 +681,7 @@ export class Watcher {
     t.child = record.parent === this.me;
     this.relabel(t, record.labels ?? {});
     if (!this.tracked.has(t.member.terminal)) return;
+    this.noteFirstMessage(t, record);
     const turn = typeof record.turn === "number" ? record.turn : t.member.turn;
     await this.applyStatus(t, record.status ?? null, turn);
   }
@@ -616,7 +690,8 @@ export class Watcher {
    * A status report. `working` and `idle` are tracked only. `done` is an
    * event when the status becomes done (hc repeats reports) or, from a
    * record, when the turn moved on; `blocked` and `error` when the status, or
-   * what it says, changed.
+   * what it says, changed. The first `idle` of a member whose first message
+   * hc could not send is the `ready` event.
    */
   private async applyStatus(t: Tracked, status: HcStatus | null, turn?: number): Promise<void> {
     const prev = t.member.status;
@@ -630,9 +705,21 @@ export class Watcher {
     // hc counts a turn when the status leaves `working`; its `turn` event follows the report.
     if (turn !== undefined) t.member.turn = turn;
     else if (prev === "working" && next !== "working" && next !== null) t.member.turn += 1;
+    const first = !t.reported && next !== null;
+    if (next !== null) t.reported = true;
+    if (first && next === "idle" && this.awaitsFirstMessage(t)) {
+      // hc may have given up since the last look, and says so on the record only.
+      const record = await this.lookup(t.member.terminal);
+      if (record) this.noteFirstMessage(t, record, true);
+    }
     this.describe(t);
     this.flushJoin(t);
     this.membersChanged();
+    if (t.taskUnsent && next !== null && next !== "blocked" && next !== "error") {
+      // Working or done: the task arrived after all. Idle: it is ready, without one.
+      t.taskUnsent = null;
+      if (next === "idle") this.emit(t, "ready", { task: "not sent" });
+    }
     const msg = t.member.msg;
     if (next === "done") {
       if (prev !== "done" || (turn !== undefined && turn > t.doneTurn)) {
@@ -669,6 +756,10 @@ export class Watcher {
     if (type !== "joined") this.flushJoin(t);
     const { terminal, name, agent, kind, via } = t.member;
     const event: SwarmEvent = { type, at: Date.now(), terminal, name, agent, kind, via, ...extra };
+    if (type === "joined" && t.taskUnsent) {
+      event.task = "not sent";
+      if (t.taskUnsent.reason) event.reason = t.taskUnsent.reason;
+    }
     try {
       this.opts.onEvent?.(event);
     } catch {
@@ -779,6 +870,7 @@ export function formatEventPrompt(events: SwarmEvent[]): string {
     if (e.turn !== undefined) attrs.push(["turn", String(e.turn)]);
     if (e.blocked) attrs.push(["blocked", e.blocked]);
     if (e.msg && e.type !== "done") attrs.push(["msg", e.msg]);
+    if (e.task) attrs.push(["task", e.task]);
     if (e.reason) attrs.push(["reason", e.reason]);
     if (e.exitCode !== undefined && e.exitCode !== null) attrs.push(["code", String(e.exitCode)]);
     if (e.truncated) attrs.push(["truncated", "true"]);

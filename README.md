@@ -213,7 +213,9 @@ herdr-core terminal. What it does is under How it works.
 With `--shepherd` the bridge watches its members: the terminals started
 under it, plus those labelled `herdr.swarm.shepherd=<its address>`. What
 happens to them (a member joined, left, finished a turn, is blocked,
-failed or exited) is collected and run as one prompt, a `<swarm-events>`
+failed or exited; a member whose first message hc could not send, because
+it started behind a dialog, joins with `task="not sent"` and is reported
+`ready` once it is at its prompt) is collected and run as one prompt, a `<swarm-events>`
 block, whenever the agent is idle and no other prompt is queued; a
 finished turn comes with the member's reply. The bridge labels its
 terminal `herdr.swarm.role=shepherd` and reports `working`
@@ -614,7 +616,12 @@ A role is a herdr-core template, `~/.config/herdr-core/templates/<name>.md`:
 frontmatter `name`, `description`, `command`; the body is the role prompt.
 `hc run <name> "<task>"`, or the `spawn` tool with `template`, starts the
 command and, once it reports status, types the body plus the task as the
-first message in one bracketed paste. `templates/` ships `reviewer`
+first message in one bracketed paste. A program that reports no status
+within 60 s, such as a TUI behind a "trust this folder" dialog, never
+gets that message: `spawn` returns `firstMessage: {sent: false, reason}`,
+and a shepherd is told in the member's `joined` event and again, as
+`ready`, when the member reaches its prompt, so it can send the task
+itself. `templates/` ships `reviewer`
 (read-only findings as `file:line`), `implementer` (make the change, run
 the tests, report) and `researcher` (answer from code and docs, no edits),
 each running `herdr-swarm run claude-acp`; `shepherd`

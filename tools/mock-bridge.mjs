@@ -15,7 +15,8 @@
 // `--shepherd` makes it a shepherd, for the shepherd mod: `State.shepherd`,
 // three scripted members (`mock-1` and `mock-2` bridges as children, `mock-3`
 // a TUI agent, adopted) and a trickle of their events (joined, done, blocked
-// with a permission, error, exit), delivered as event turns with a short
+// with a permission, error, exit; and `mock-4`, a TUI child that joins with
+// its task not sent, turns ready and exits), delivered as event turns with a short
 // canned answer. Pause, resume, stop, adopt and release answer as the bridge
 // does. The members are not terminals: nothing is started, labelled or
 // interrupted, so a member's Open and permission buttons have nothing to
@@ -357,10 +358,10 @@ function setMember(address, patch) {
   settle(false);
 }
 
-function addMember(m) {
+function addMember(m, extra) {
   sh.members.push({ status: null, msg: null, turn: 0, ...m });
   membersChanged();
-  addEvent("joined", m.terminal);
+  addEvent("joined", m.terminal, extra);
   return member(m.terminal);
 }
 
@@ -416,6 +417,7 @@ function takeEvents(turn) {
       ["turn", e.turn],
       ["blocked", e.blocked],
       ["msg", e.type === "done" ? null : e.msg],
+      ["task", e.task],
       ["reason", e.reason],
       ["code", e.exitCode],
       ["truncated", e.truncated ? "true" : null],
@@ -501,6 +503,16 @@ const ROUND = [
       setMember("mock-2", { status: "working", msg: null });
     },
   ],
+  // A TUI child behind a dialog: hc could not send its task, and it reports nothing.
+  [2000, () => member("mock-4") ?? addMember({ terminal: "mock-4", name: "ui", agent: "claude-tui", kind: "tui", via: "child" }, { task: "not sent", reason: "it never reported its status, so it may be showing a dialog; check its screen (hc read mock-4), then hc send mock-4" })],
+  [
+    3000,
+    () => {
+      setMember("mock-4", { status: "idle" });
+      addEvent("ready", "mock-4", { task: "not sent" });
+    },
+  ],
+  [2000, () => removeMember("mock-4", "exit", { reason: "killed", exitCode: null })],
 ];
 
 async function trickle() {

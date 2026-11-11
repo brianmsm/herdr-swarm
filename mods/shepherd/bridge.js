@@ -37,7 +37,7 @@ import { Buffer } from "buffer";
  * @typedef {object} ShepherdEvent
  * @property {number} id
  * @property {number} at ms since the epoch
- * @property {"joined" | "left" | "done" | "blocked" | "error" | "exit"} type
+ * @property {"joined" | "left" | "ready" | "done" | "blocked" | "error" | "exit"} type
  * @property {string} terminal
  * @property {string | null} name
  * @property {string} agent
@@ -51,7 +51,8 @@ import { Buffer } from "buffer";
  * @property {true} [truncated]
  * @property {string} [blocked] the OSC 7501 kind
  * @property {EventPermission[]} [permissions]
- * @property {string} [reason]
+ * @property {"not sent"} [task] joined, ready: hc could not send the member its first message
+ * @property {string} [reason] exit: hc's reason; joined with `task`: why hc did not send
  * @property {number | null} [exitCode]
  * @property {string} [enrichError]
  */

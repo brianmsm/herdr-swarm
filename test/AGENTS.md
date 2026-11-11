@@ -11,14 +11,17 @@
 - `fake-hc.ts`: `startFakeHc`: an in-process fake herdr-core plus the `hc`
   shim it writes into the sandbox's `bin/`. Simulates terminals, labels,
   templates and machines (`--on`, `machine/tX`, `exec`, `file write`,
-  `machine ls`), with and without herdr-swarm installed there. Serves
+  `machine ls`), with and without herdr-swarm installed there. A template
+  program that reports no status within `fake.settings.statusWaitMs` gets
+  `first_message: {sent: false, reason}` and never its first message. Serves
   `hc events` as a stream fed by every change it makes, and finishes a
   killed or exited terminal's descendants. `fake.eventStreams()` lists the
   open streams; `fake.endEventStreams()` cuts them like a core restart.
 - `fake-hc.test.ts`: the fake's event stream through the `hc` shim:
   snapshot, each event type, the filters, the kill cascade.
 - `shepherd.test.ts`: the `Watcher` in process against the fake hc, with
-  probe programs (TUI members) and real bridges as members.
+  probe programs (TUI members), template programs and real bridges as
+  members.
 - `bridge.test.ts`: the bridge end to end over its socket and PTY.
 - `bridge-shepherd.test.ts`: a `--shepherd` bridge in a fake hc terminal
   with probe and bridge members: event turns, batching, the status rule,

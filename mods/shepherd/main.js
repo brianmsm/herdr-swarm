@@ -118,7 +118,11 @@ const cut = (text, max) => {
  * @param {ShepherdEvent} e
  */
 function summary(e) {
-  if (e.type === "joined") return e.via === "adopted" ? "adopted" : "started";
+  if (e.type === "joined") {
+    const how = e.via === "adopted" ? "adopted" : "started";
+    return e.task ? `${how}, task ${e.task}${e.reason ? `: ${e.reason}` : ""}` : how;
+  }
+  if (e.type === "ready") return e.task ? `at its prompt, task ${e.task}` : "at its prompt";
   if (e.type === "left") return "released";
   if (e.type === "done") return firstLine(e.reply) || e.msg || e.enrichError || "";
   if (e.type === "blocked") return [e.blocked, e.msg].filter(Boolean).join(": ");
@@ -906,7 +910,7 @@ export default class Shepherd extends View {
    */
   event(t, e) {
     const open = this.open.has(e.id);
-    const color = e.type === "done" ? t.done : e.type === "blocked" ? t.blocked : e.type === "error" ? t.ansi1 : t.muted;
+    const color = e.type === "done" ? t.done : e.type === "blocked" || e.task ? t.blocked : e.type === "error" ? t.ansi1 : t.muted;
     const where = e.dropped ? "dropped" : e.batch === null ? "held" : `#${e.batch}`;
     const lines = String(e.reply ?? "")
       .replace(/\n+$/, "")
