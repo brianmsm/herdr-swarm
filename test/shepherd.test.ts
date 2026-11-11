@@ -359,6 +359,8 @@ describe("shepherd watcher", () => {
         reason,
       });
       expect(w.watcher.settling()).toBe(false);
+      // The member list says so too, for the console's "Needs you".
+      expect(w.watcher.members()[0]).toMatchObject({ terminal: child, task: "not sent" });
 
       // A watcher that starts now reads the same from its snapshot.
       const late = await watch({}, w.me);
@@ -370,6 +372,14 @@ describe("shepherd watcher", () => {
       expect(ready).toMatchObject({ terminal: child, name: "ui", kind: "tui", task: "not sent" });
       expect(ready.reason).toBeUndefined();
       await late.next("ready", child);
+      expect(w.watcher.members()[0]!.task).toBeUndefined();
+      expect(late.watcher.members()[0]!.task).toBeUndefined();
+
+      // A watcher that first sees it idle, never prompted: joined and ready together.
+      const later = await watch({}, w.me);
+      expect(await later.next("joined", child)).toMatchObject({ task: "not sent", reason });
+      expect(await later.next("ready", child)).toMatchObject({ task: "not sent" });
+      expect(later.watcher.members()[0]!.task).toBeUndefined();
 
       // Once: neither a repeated report nor a later turn's end is another.
       tell(child, "idle");
@@ -378,6 +388,11 @@ describe("shepherd watcher", () => {
       await until(() => w.watcher.members()[0]?.turn === 1, "the turn");
       expect(await settled(w)).toEqual([`joined ${child}`, `ready ${child}`]);
       expect(await settled(late)).toEqual([`joined ${child}`, `ready ${child}`]);
+      expect(await settled(later)).toEqual([`joined ${child}`, `ready ${child}`]);
+      // After a turn it is a member like any other: a new watcher has nothing to add.
+      const last = await watch({}, w.me);
+      expect((await last.next("joined", child)).task).toBeUndefined();
+      expect(await settled(last)).toEqual([`joined ${child}`]);
     } finally {
       fake.settings.statusWaitMs = 5000;
     }

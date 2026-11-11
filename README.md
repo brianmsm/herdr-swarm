@@ -154,8 +154,9 @@ support `agy` inside a third-party coding agent under consumer plans.
 - `mods/shepherd`: the console of one shepherd (`run --shepherd`). Header
   with status, Adopt, Pause or Resume, Stop and Kill (a second click
   within 3 s confirms); the goal and your latest message; "Needs you":
-  the shepherd's own permission requests and every blocked or failed
-  member, with Open (a peek at the terminal) and, for a bridge member, the
+  the shepherd's own permission requests, every blocked or failed member
+  and every member whose task was not sent (it is likely showing a
+  dialog), with Open (a peek at the terminal) and, for a bridge member, the
   permission's option buttons, answered on that member's bridge; the
   members, each with the terminals it started under it, Open (an `acp`
   tab for a bridge, a peek for a TUI agent) and Release for an adopted

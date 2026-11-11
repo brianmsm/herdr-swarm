@@ -806,7 +806,7 @@ export default class Shepherd extends View {
 
   /**
    * Who is waiting for the person: the shepherd's own requests, then every
-   * blocked or failed member.
+   * blocked or failed member and every member whose task hc could not send.
    * @param {Theme} t
    * @param {Member[]} waiting
    */
@@ -837,7 +837,13 @@ export default class Shepherd extends View {
                     .truncate()
                     .text_size(11)
                     .text_color(m.status === "error" ? t.ansi1 : t.blocked)
-                    .child(m.status === "error" ? `error${m.msg ? `: ${m.msg}` : ""}` : [`blocked${kind ? `: ${kind}` : ""}`, perms.length ? "" : m.msg].filter(Boolean).join(" · ")),
+                    .child(
+                      m.status === "error"
+                        ? `error${m.msg ? `: ${m.msg}` : ""}`
+                        : m.status === "blocked"
+                          ? [`blocked${kind ? `: ${kind}` : ""}`, perms.length ? "" : m.msg].filter(Boolean).join(" · ")
+                          : "task not sent: it may be showing a dialog",
+                    ),
                 )
                 .child(this.button(`shepherd-need-open-${m.terminal}`, "Open", t, () => run("terminal.peek", { terminal: m.terminal }))),
             )
@@ -1159,7 +1165,7 @@ export default class Shepherd extends View {
     const ended = this.phase === "ended" || this.model.ended || (Boolean(term) && term.state !== "live");
     const st = ended ? "ended" : this.phase === "connected" ? (s.status?.state ?? "idle") : "idle";
     const trouble = this.error || s.error || (this.model.exit ? `bridge exited: ${this.model.exit.reason ?? this.model.exit.code}` : null);
-    const waiting = ended ? [] : sh.members.filter((m) => m.status === "blocked" || m.status === "error");
+    const waiting = ended ? [] : sh.members.filter((m) => m.status === "blocked" || m.status === "error" || m.task === "not sent");
     const needs = !ended && (waiting.length > 0 || s.pendingPermissions?.length > 0);
     const rows = ended ? [] : this.rows();
     const events = [...sh.events].reverse();

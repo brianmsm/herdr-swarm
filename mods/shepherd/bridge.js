@@ -31,6 +31,7 @@ import { Buffer } from "buffer";
  * @property {"idle" | "working" | "blocked" | "done" | "error" | null} status
  * @property {string | null} msg
  * @property {number} turn
+ * @property {"not sent"} [task] hc could not send its first message and it has not been ready since
  */
 /**
  * What happened to a member.
