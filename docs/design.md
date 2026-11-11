@@ -520,15 +520,15 @@ The watcher turns hc events into seven kinds. `working` and `idle` are
 tracked on the member and produce nothing, except for the one `idle`
 that is `ready`.
 
-| Event     | When                                              | Carries                                                   |
-| --------- | ------------------------------------------------- | --------------------------------------------------------- |
+| Event     | When                                              | Carries                                                  |
+| --------- | ------------------------------------------------- | -------------------------------------------------------- |
 | `joined`  | a child is created, or a terminal gains the label | the member; `task: "not sent"` and hc's reason, see below |
-| `left`    | an adopted member loses the label                 | the member                                                |
-| `ready`   | a member whose task was not sent reports `idle`   | `task: "not sent"`                                        |
-| `done`    | a member's status becomes `done`                  | status msg, turn, the reply                               |
-| `blocked` | a member's status becomes `blocked`               | kind, status msg, a bridge's pending permission requests  |
-| `error`   | a member's status becomes `error`                 | status msg                                                |
-| `exit`    | a member's terminal finishes or is removed        | reason, exit code                                         |
+| `left`    | an adopted member loses the label                 | the member                                               |
+| `ready`   | a member whose task was not sent reports `idle`   | `task: "not sent"`                                       |
+| `done`    | a member's status becomes `done`                  | status msg, turn, the reply                              |
+| `blocked` | a member's status becomes `blocked`               | kind, status msg, a bridge's pending permission requests |
+| `error`   | a member's status becomes `error`                 | status msg                                               |
+| `exit`    | a member's terminal finishes or is removed        | reason, exit code                                        |
 
 A created child's `joined` waits for its first status report, at most
 1 s, and goes out before any other event about it: a bridge started from
