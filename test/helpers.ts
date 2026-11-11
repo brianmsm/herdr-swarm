@@ -219,3 +219,19 @@ export async function connectBridge(
 export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
+
+/**
+ * A program that shows a dialog, as a TUI at its start: it reports no status
+ * and answers every Enter with `answered <the bytes typed so far, as JSON>`.
+ * Run it with `[process.execPath, "-e", DIALOG]`.
+ */
+export const DIALOG = `
+process.stdout.write("Do you trust the files in this folder?\\n> 1. Yes\\n  2. No\\n");
+let typed = "";
+process.stdin.on("data", (d) => {
+  typed += d.toString("utf8");
+  if (!typed.includes("\\r")) return;
+  process.stdout.write("answered " + JSON.stringify(typed) + "\\n");
+  typed = "";
+});
+`;

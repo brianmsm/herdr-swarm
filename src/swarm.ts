@@ -12,7 +12,16 @@ import {
   type BridgeClient,
   type NotificationListener,
 } from "./ctl.ts";
-import { hc, hcGet, hcJson, hcTemplates, isRemote, splitAddress, type HcTerminal } from "./hc.ts";
+import {
+  hc,
+  hcGet,
+  hcJson,
+  hcKeys,
+  hcTemplates,
+  isRemote,
+  splitAddress,
+  type HcTerminal,
+} from "./hc.ts";
 import type { Status } from "./osc.ts";
 import { resolveAgent } from "./registry.ts";
 import {
@@ -26,7 +35,7 @@ import {
 import type { Member } from "./shepherd.ts";
 import { buildSpawnArgs, buildTemplateArgs, type HcRunOptions } from "./spawn.ts";
 import { toolCallLine, type PermissionRequest, type State } from "./state.ts";
-import { sleep } from "./util.ts";
+import { errorMessage, sleep } from "./util.ts";
 
 export const CLIENT_NAME = "herdr-swarm mcp";
 /** `reply` keeps this many characters of the last turn's agent text. */
@@ -611,6 +620,103 @@ export async function pendingPermissions(terminal: string): Promise<PermissionRe
     }),
   );
   return remote === NO_SWARM ? [] : remote.pendingPermissions;
+}
+
+// ---- keys -----------------------------------------------------------------------------
+
+/** A TUI repaints after a key: the screen is read this long after the last one. */
+const KEYS_SETTLE_MS = 500;
+const KEYS_SCREEN_CHARS = 4000;
+const KEYS_MAX = 64;
+/** A parent chain longer than this is not followed. */
+const ANCESTORS_MAX = 64;
+
+export interface KeysResult {
+  terminal: string;
+  /** The keys as they were pressed. */
+  keys: string[];
+  /** hc's answer: the terminal's status and turn after the keys. */
+  status: string | null;
+  turn: number | null;
+  /** The tail of the screen shortly after the keys. */
+  screen?: string;
+  /** Reading the screen failed; the keys were pressed all the same. */
+  screenError?: string;
+}
+
+/**
+ * Whether `caller` may press keys in the terminal `info`: it is a descendant
+ * of the caller (its parent chain reaches the caller), or the caller is a
+ * live shepherd and the terminal carries its `herdr.swarm.shepherd` label.
+ */
+async function inSwarmOf(caller: string, info: HcTerminal): Promise<boolean> {
+  if (info.labels?.[SHEPHERD_LABEL] === caller) {
+    const mine = await hcGet(caller).catch(() => null);
+    if (mine?.state !== "finished" && mine?.labels?.[ROLE_LABEL] === "shepherd") return true;
+  }
+  const seen = new Set<string>();
+  let parent = info.parent ?? null;
+  while (parent && !seen.has(parent) && seen.size < ANCESTORS_MAX) {
+    if (parent === caller) return true;
+    seen.add(parent);
+    parent = (await hcGet(parent).catch(() => null))?.parent ?? null;
+  }
+  return false;
+}
+
+/**
+ * Press keys in a plain terminal agent, to answer a dialog it shows, and read
+ * its screen afterwards. Only for a terminal of the caller's own swarm: its
+ * descendants and, for a shepherd, its adopted members. `caller` is the
+ * terminal this process runs in. A bridge is refused: it has no dialogs, its
+ * permissions are answered over its socket. There is one route, hc, which
+ * reaches a terminal on another machine too.
+ */
+export async function pressKeys(
+  terminal: string,
+  keys: string[],
+  caller: string | null = whoami(),
+): Promise<KeysResult> {
+  if (keys.length === 0) throw new Error("keys needs at least one key");
+  if (keys.length > KEYS_MAX) throw new Error(`keys takes at most ${KEYS_MAX} keys at a time`);
+  if (keys.some((key) => typeof key !== "string" || key.trim() === "")) {
+    throw new Error("keys: a key name is empty");
+  }
+  if (!caller) {
+    throw new Error(
+      "keys works only from inside a herdr-core terminal (HC_TERMINAL_ID is not set): it presses keys in the caller's own swarm",
+    );
+  }
+  const info = await hcGet(terminal);
+  const address = info.address ?? terminal;
+  if (address === caller || terminal === caller) {
+    throw new Error(`${terminal} is your own terminal`);
+  }
+  if (!(await inSwarmOf(caller, { ...info, address }))) {
+    throw new Error(
+      `${terminal} is not in your swarm: keys reaches only terminals started under ${caller} and, for a shepherd, its adopted members`,
+    );
+  }
+  if (info.state === "finished") throw new Error(`${terminal} has finished`);
+  if (isBridge(info)) {
+    throw new Error(
+      `${terminal} is a bridge, not a plain terminal agent: answer its permission requests with answer_permission and send it text with prompt`,
+    );
+  }
+  const pressed = await hcKeys(terminal, keys);
+  const result: KeysResult = {
+    terminal,
+    keys,
+    status: pressed.status ?? null,
+    turn: typeof pressed.turn === "number" ? pressed.turn : null,
+  };
+  await sleep(KEYS_SETTLE_MS);
+  try {
+    result.screen = await readScreen(terminal, KEYS_SCREEN_CHARS);
+  } catch (err) {
+    result.screenError = errorMessage(err);
+  }
+  return result;
 }
 
 // ---- a shepherd's controls ------------------------------------------------------------

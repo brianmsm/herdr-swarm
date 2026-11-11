@@ -5,7 +5,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
-import { CLI, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
+import { CLI, DIALOG, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
 
 interface ToolResult {
   content: { type: string; text?: string }[];
@@ -78,7 +78,7 @@ afterAll(async () => {
 });
 
 describe("herdr-swarm mcp", () => {
-  it("lists the twelve tools and tells the agent its terminal, agents, templates and remotes", async () => {
+  it("lists the thirteen tools and tells the agent its terminal, agents, templates and remotes", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
@@ -87,6 +87,7 @@ describe("herdr-swarm mcp", () => {
         "delegate",
         "delegate_cancel",
         "delegate_wait",
+        "keys",
         "kill",
         "list",
         "prompt",
@@ -222,6 +223,47 @@ describe("herdr-swarm mcp", () => {
     expect(unknown.isError).toBe(true);
     expect(text(unknown)).toMatch(/no terminal t99/);
     expect(stderr).not.toMatch(/Error:/);
+  });
+
+  it("presses keys in a plain terminal child, and in nothing outside its swarm", async () => {
+    const tool = (await client.listTools()).tools.find((t) => t.name === "keys")!;
+    expect(tool.inputSchema).toMatchObject({ type: "object", required: ["terminal", "keys"] });
+    const dialog = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"], "t1"))
+      .address as string;
+    const pressed = await call("keys", { terminal: dialog, keys: ["down", "enter"] });
+    expect(pressed.isError).toBeFalsy();
+    expect(pressed.structuredContent).toMatchObject({
+      terminal: dialog,
+      keys: ["down", "enter"],
+      status: null,
+      turn: 0,
+    });
+    expect((pressed.structuredContent as { screen: string }).screen).toContain(
+      String.raw`answered "\u001b[B\r"`,
+    );
+    expect(fake.get(dialog)!.keys).toEqual(["down", "enter"]);
+
+    const stranger = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"]))
+      .address as string;
+    const refused = await call("keys", { terminal: stranger, keys: ["enter"] });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toMatch(/is not in your swarm/);
+    // The caller's own terminal is a bridge, and its own.
+    expect(text(await call("keys", { terminal: "t1", keys: ["enter"] }))).toMatch(
+      /your own terminal/,
+    );
+    const unknown = await call("keys", { terminal: dialog, keys: ["bogus"] });
+    expect(unknown.isError).toBe(true);
+    expect(text(unknown)).toMatch(/unknown key .*bogus/);
+    const none = await call("keys", { terminal: dialog, keys: [] }).catch((err: unknown) => ({
+      isError: true,
+      content: [{ type: "text", text: String(err) }],
+    }));
+    expect(none.isError).toBe(true);
+    expect(fake.get(stranger)!.keys).toEqual([]);
+    expect(fake.get(dialog)!.keys).toEqual(["down", "enter"]);
+    await fake.cli(["kill", dialog]);
+    await fake.cli(["kill", stranger]);
   });
 
   it("caps wait under the agent's tool timeout when the bridge passed one", async () => {

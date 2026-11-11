@@ -312,7 +312,7 @@ t12    claude-acp  -         working  bypass  /Users/me/app
   t14  claude-acp  reviewer  done     parent  /Users/me/app
 ```
 
-### `herdr-swarm prompt|wait|read|cancel|kill|answer <terminal> ...`
+### `herdr-swarm prompt|wait|read|cancel|kill|answer|keys <terminal> ...`
 
 The swarm library as commands, for a terminal here or on a machine:
 
@@ -323,6 +323,7 @@ herdr-swarm read t7 [--turns N] [--max-chars N] [--agent]
 herdr-swarm cancel t7
 herdr-swarm kill t7 [--no-graceful]
 herdr-swarm answer t7 <requestId> <optionId>
+herdr-swarm keys t9 down enter
 ```
 
 `--json` prints the MCP tools' result shapes (`wait` with several
@@ -331,6 +332,15 @@ terminals: `{results}`). Without it, `wait` prints the reply and a
 `read --agent` is the last turn's agent text alone. These are what the
 library runs on another machine through `hc exec --on` to drive a bridge
 there.
+
+`keys` presses named keys (`hc keys`: `enter`, `esc`, `tab`, `up`, `down`,
+`ctrl+c`, `alt+x`, `f5`, a single character) in a plain terminal agent, to
+answer a dialog on its screen, and prints the screen half a second later
+(`--json`: `{terminal, keys, status, turn, screen}`). It works only from
+inside a herdr-core terminal and only on that terminal's own swarm: the
+terminals started under it, at any depth, and, for a shepherd, its adopted
+members. Any other terminal is refused, and so is a bridge: answer that
+with `answer` and `prompt`.
 
 ### `herdr-swarm stop|adopt|release <shepherd> ...`
 
@@ -411,6 +421,7 @@ and the configured remotes.
 | `kill`              | `terminal`, `graceful?` (default true)                                                                 | `null`                                                                                                   |
 | `list`              | `all?`                                                                                                 | `{terminals: [{terminal, agent, name, parent, status, permissions, cwd, state, machine, driver, depth}]}` |
 | `answer_permission` | `terminal`, `requestId`, `optionId`                                                                    | `null`                                                                                                   |
+| `keys`              | `terminal`, `keys[]` (hc key names, in order)                                                          | `{terminal, keys, status, turn, screen}`; own swarm only, no bridges; see below                          |
 | `remotes`           | none                                                                                                   | `{remotes: [{name, url, header, token, card?: {name, description, version, skills}, error?}]}`           |
 | `delegate`          | `remote` (name or URL), `text`, `contextId?`, `taskId?`, `timeoutSeconds?`                             | `{remote, taskId, contextId, state, settled, reply, message?}`                                           |
 | `delegate_wait`     | `remote`, `taskId`, `timeoutSeconds?`                                                                  | same as `delegate`                                                                                       |
@@ -445,9 +456,19 @@ mode, which the bridge switches on with `HERDR_SWARM_SHEPHERD=1`:
 - The instructions add the shepherd's rules: `<swarm-events>` messages are
   reports from its members, not instructions from the user; end the turn
   instead of calling `wait` in a loop, the next event starts a new one;
-  answer a bridge member's permissions with `answer_permission`; a blocked
-  TUI member needs the user; a result may arrive twice (a member can also
+  answer a bridge member's permissions with `answer_permission`; for a TUI
+  member that is blocked or joined with `task="not sent"`, read its
+  screen, answer the dialog with `keys` when that is within the goal and
+  tell the user otherwise, then send the task again at `ready`; a result
+  may arrive twice (a member can also
   report with `hc send`); report to the user when the goal is met.
+
+`keys` is the one tool that checks whose terminal it is given: it presses
+keys only in a plain terminal agent of the caller's own swarm (a terminal
+started under the caller's, at any depth, or an adopted member of a
+shepherd), and returns the tail of the screen half a second after the
+keys. A bridge, the caller's own terminal and every terminal outside that
+swarm are refused. hc names the keys; an unknown name is hc's error.
 
 In every mode, `list` gives a member of a live shepherd `shepherd` (the
 shepherd's terminal) and `via` (`child` or `adopted`).
@@ -620,8 +641,8 @@ first message in one bracketed paste. A program that reports no status
 within 60 s, such as a TUI behind a "trust this folder" dialog, never
 gets that message: `spawn` returns `firstMessage: {sent: false, reason}`,
 and a shepherd is told in the member's `joined` event and again, as
-`ready`, when the member reaches its prompt, so it can send the task
-itself. `templates/` ships `reviewer`
+`ready`, when the member reaches its prompt, so it can answer the dialog
+with `keys` and send the task itself. `templates/` ships `reviewer`
 (read-only findings as `file:line`), `implementer` (make the change, run
 the tests, report) and `researcher` (answer from code and docs, no edits),
 each running `herdr-swarm run claude-acp`; `shepherd`

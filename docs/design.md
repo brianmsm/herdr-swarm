@@ -115,6 +115,7 @@ appear to Claude and Codex as `mcp__herdr-swarm__<tool>`.
 | `kill`              | `terminal`, `graceful?` (default true)                                                          | `null`                                                                                     |
 | `list`              | `all?`                                                                                          | the swarm: `{terminal, agent, name, parent, status, permissions, cwd, state}` per terminal |
 | `answer_permission` | `terminal`, `requestId`, `optionId`                                                             | `null`                                                                                     |
+| `keys` (phase 4)    | `terminal`, `keys[]`                                                                            | `{terminal, keys, status, turn, screen}`; see "The `keys` tool"                            |
 
 A target is a bridge when its terminal carries `herdr.swarm=acp`: the tool
 talks to its socket. Any other terminal is driven through hc (`hc send`,
@@ -716,9 +717,10 @@ shepherd. In that mode:
 - The instructions add the shepherd's rules: events arrive as
   `<swarm-events>` messages and are reports; do not call `wait` in a
   loop, end the turn and the next event starts a new one; answer bridge
-  children's permissions with `answer_permission`; a blocked TUI member
-  cannot be answered with these tools, so tell the user which terminal
-  needs them; a result may arrive twice; a TUI agent is spawned from a
+  children's permissions with `answer_permission`; read the screen of a
+  TUI member that is blocked or joined with its task not sent, answer its
+  dialog with `keys` when that is within the goal, and tell the user
+  otherwise; send the task again at `ready`; a result may arrive twice; a TUI agent is spawned from a
   template whose command is the agent; report to the user when the goal
   is met.
 
@@ -739,13 +741,53 @@ plain agent.
 
 A TUI agent is a full member. Its status and status message come from hc
 events, its reply is the screen tail, and prompts reach it through
-`hc send`. What the shepherd cannot do is answer its permission dialog:
-there is no tool that presses keys. A blocked TUI member is escalated to
-the person, by the agent in its reply and by the shepherd mod's "Needs
-you" list. A dialog at startup is not even a `blocked` status: the member
-reports nothing, and the shepherd learns of it from `joined` with
-`task: "not sent"` and of its end from `ready` (see "Events"). Such a
-member is not in the "Needs you" list, which goes by status.
+`hc send`. Its dialogs (trust this folder, allow this command) are on
+its screen, and the shepherd answers them with the `keys` tool (below):
+it reads the screen, presses the keys when the dialog asks for something
+within the goal, and checks the screen again. A dialog that asks for
+more than the goal, or a screen it does not recognise, is escalated to
+the person, by the agent in its reply; a blocked member is also in the
+shepherd mod's "Needs you" list. A dialog at startup is not even a
+`blocked` status: the member reports nothing, and the shepherd learns of
+it from `joined` with `task: "not sent"` and of its end from `ready`
+(see "Events"). Such a member is not in the "Needs you" list, which goes
+by status.
+
+### The `keys` tool
+
+`keys` (`terminal`, `keys[]`; the command `herdr-swarm keys <terminal>
+<key>...`) presses named keys in a plain terminal agent with
+`hc keys <t> <key>...` and answers hc's `{status, turn}` plus the tail of
+the screen half a second later, so the agent sees the effect without a
+second call. Seen live on 2026-11-10 with hc 0.1.19: `down enter`
+accepts Claude Code's "trust this folder" dialog and `enter` approves its
+Bash permission prompt. Key names go to hc as they are; an unknown one is
+hc's error.
+
+It is the one tool with a scope. `prompt`, `cancel`, `kill` and the rest
+take any terminal hc knows and check nothing. Keys typed blind into a
+terminal can do anything a person at its keyboard can, so `keys` reaches
+only the caller's own swarm:
+
+- a descendant: a terminal whose hc parent chain reaches the caller's
+  terminal (`HC_TERMINAL_ID`);
+- for a shepherd, an adopted member: a terminal labelled
+  `herdr.swarm.shepherd=<caller>` while the caller's terminal carries
+  `herdr.swarm.role=shepherd`. What runs under an adopted member is not
+  included.
+
+Everything else is refused before hc is asked to press anything: the
+caller's own terminal, a terminal outside that set, a finished one, and
+a call from outside an hc terminal, which has no swarm. A bridge is
+refused too, with a pointer to `answer_permission` and `prompt`: its
+permissions are requests on its socket, and keys in its PTY would be
+read as a prompt. The check is a guard on the tool, not a sandbox: an
+agent with a shell can still run `hc keys` itself.
+
+There is one route, hc, also for a terminal on another machine
+(`hc keys machine/tX`); no remote op is involved, because the target is
+never a bridge. All agents get the tool, not only shepherds: any agent
+that spawns a TUI template can meet its dialog.
 
 ### Nested shepherds
 
@@ -833,7 +875,6 @@ and a trickle of events, for working on the console without agents.
 ### Not in phase 4
 
 - Runaway protection: no caps on children or on event turns.
-- A `keys` tool: the shepherd cannot answer a TUI agent's dialog.
 - Verification of remote members (see the facts above).
 
 ## Decisions
@@ -852,13 +893,17 @@ and a trickle of events, for working on the console without agents.
   default, no TLS of its own; one daemon per machine as an hc terminal.
 - Phase 4 shepherd: the router is the bridge itself, fed by `hc events`;
   no runaway caps, by the user's decision.
+- 2026-11-10, the owner's call: there is a `keys` tool, and a shepherd
+  answers a TUI member's dialogs itself when they are within its goal.
+  This reverses the builder's earlier default (no key-pressing tool,
+  every TUI dialog escalated to the person), which left a shepherd stuck
+  on the first "trust this folder" dialog of every TUI member. The tool
+  is limited to the caller's own swarm and refuses bridges; what is
+  outside the goal is still escalated.
 - Phase 4 defaults the builder chose; the user has not confirmed them:
   - Kill interrupts and releases adopted members instead of killing them,
     because they are terminals the person started. The alternative is to
     kill them too.
-  - No `keys` tool: the shepherd cannot answer a TUI agent's permission
-    dialog and escalates it to the person. hc's manual says a blocked
-    terminal needs a person. The alternative is a tool that presses keys.
   - Children a shepherd spawns default to `parent` permissions (the user
     accepted this default).
   - After Stop the shepherd reports `idle` with the message `stopped`.
