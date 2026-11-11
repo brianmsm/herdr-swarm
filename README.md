@@ -183,7 +183,8 @@ support `agy` inside a third-party coding agent under consumer plans.
 - `tools/mock-bridge.mjs` speaks the bridge protocol without an agent, for
   mod development; the dialog offers it as agent `mock`, run from the repo
   `script/install` recorded in `~/.herdr/swarm/repo`. With `--shepherd` it
-  is a shepherd with three scripted members and a trickle of their events:
+  is a shepherd with three scripted members and one round of their events
+  (`--loop` replays the round for as long as it runs):
   pick `mock` with the Shepherd switch on, or start it by hand in a Herdr
   tab:
   `hc run --bg --label herdr.space=<id> --label herdr.tab=<id> -- node tools/mock-bridge.mjs --shepherd`.
@@ -411,21 +412,21 @@ permission prompt. The server's instructions tell the agent its own
 terminal, the workflow, the installed agents, the templates, the machines
 and the configured remotes.
 
-| Tool                | Input                                                                                                  | Result                                                                                                   |
-| ------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions}`; returns at once                                     |
-| `prompt`            | `terminal`, `text`                                                                                     | `{turn}` (bridge) or hc's `{started, status, turn}`                                                      |
-| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600, capped; see below)                        | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`                           |
-| `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                          | `{terminal, text}`: the last turns (bridge) or the screen (`hc read`)                                    |
-| `cancel`            | `terminal`                                                                                             | `null`                                                                                                   |
-| `kill`              | `terminal`, `graceful?` (default true)                                                                 | `null`                                                                                                   |
+| Tool                | Input                                                                                                  | Result                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions}`; returns at once                                      |
+| `prompt`            | `terminal`, `text`                                                                                     | `{turn}` (bridge) or hc's `{started, status, turn}`                                                       |
+| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600, capped; see below)                        | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`                            |
+| `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                          | `{terminal, text}`: the last turns (bridge) or the screen (`hc read`)                                     |
+| `cancel`            | `terminal`                                                                                             | `null`                                                                                                    |
+| `kill`              | `terminal`, `graceful?` (default true)                                                                 | `null`                                                                                                    |
 | `list`              | `all?`                                                                                                 | `{terminals: [{terminal, agent, name, parent, status, permissions, cwd, state, machine, driver, depth}]}` |
-| `answer_permission` | `terminal`, `requestId`, `optionId`                                                                    | `null`                                                                                                   |
-| `keys`              | `terminal`, `keys[]` (hc key names, in order)                                                          | `{terminal, keys, status, turn, screen}`; own swarm only, no bridges; see below                          |
-| `remotes`           | none                                                                                                   | `{remotes: [{name, url, header, token, card?: {name, description, version, skills}, error?}]}`           |
-| `delegate`          | `remote` (name or URL), `text`, `contextId?`, `taskId?`, `timeoutSeconds?`                             | `{remote, taskId, contextId, state, settled, reply, message?}`                                           |
-| `delegate_wait`     | `remote`, `taskId`, `timeoutSeconds?`                                                                  | same as `delegate`                                                                                       |
-| `delegate_cancel`   | `remote`, `taskId`                                                                                     | `{remote, taskId, state}`                                                                                |
+| `answer_permission` | `terminal`, `requestId`, `optionId`                                                                    | `null`                                                                                                    |
+| `keys`              | `terminal`, `keys[]` (hc key names, in order)                                                          | `{terminal, keys, status, turn, screen}`; own swarm only, no bridges; see below                           |
+| `remotes`           | none                                                                                                   | `{remotes: [{name, url, header, token, card?: {name, description, version, skills}, error?}]}`            |
+| `delegate`          | `remote` (name or URL), `text`, `contextId?`, `taskId?`, `timeoutSeconds?`                             | `{remote, taskId, contextId, state, settled, reply, message?}`                                            |
+| `delegate_wait`     | `remote`, `taskId`, `timeoutSeconds?`                                                                  | same as `delegate`                                                                                        |
+| `delegate_cancel`   | `remote`, `taskId`                                                                                     | `{remote, taskId, state}`                                                                                 |
 
 `spawn` starts `hc run --bg --json --no-notify` from the agent's own
 terminal (`HC_TERMINAL_ID`), so children get it as `parent` and end with it
@@ -446,10 +447,10 @@ mode, which the bridge switches on with `HERDR_SWARM_SHEPHERD=1`:
   a template's own command decides for a template.
 - Two more tools:
 
-  | Tool      | Input      | Result                                                                                |
-  | --------- | ---------- | ------------------------------------------------------------------------------------- |
+  | Tool      | Input      | Result                                                                                  |
+  | --------- | ---------- | --------------------------------------------------------------------------------------- |
   | `adopt`   | `terminal` | the member, `{terminal, name, agent, kind, via, status, msg, turn}`; refusals as errors |
-  | `release` | `terminal` | `null`                                                                                |
+  | `release` | `terminal` | `null`                                                                                  |
 
   They ask the agent's own bridge, like `herdr-swarm adopt|release`.
 

@@ -3,7 +3,7 @@
 // an agent, for developing the mods. Node 24, no dependencies.
 //
 //   hc run --bg --label herdr.space=<id> --label herdr.tab=<id> -- \
-//     node tools/mock-bridge.mjs [--permissions bypass|parent] [--task "..."] [--agent mock] [--shepherd]
+//     node tools/mock-bridge.mjs [--permissions bypass|parent] [--task "..."] [--agent mock] [--shepherd [--loop]]
 //
 // Each prompt streams one canned turn: a thought, a markdown answer in chunks
 // over about two seconds, a three-item plan, an edit tool call that goes
@@ -20,7 +20,9 @@
 // canned answer. Pause, resume, stop, adopt and release answer as the bridge
 // does. The members are not terminals: nothing is started, labelled or
 // interrupted, so a member's Open and permission buttons have nothing to
-// reach, and `shepherd.adopt` takes any address as a new member.
+// reach, and `shepherd.adopt` takes any address as a new member. The round of
+// events plays once and the mock then sits idle with its members; `--loop`
+// replays it for as long as the mock runs.
 
 import net from "node:net";
 import fs from "node:fs";
@@ -45,6 +47,7 @@ const task = flag("--task", null);
 const cwd = flag("--cwd", process.cwd());
 const pace = Number(flag("--pace", "1")) || 1;
 const shepherd = argv.includes("--shepherd");
+const loop = argv.includes("--loop");
 
 const terminal = process.env.HC_TERMINAL_ID || null;
 const tokenDir = path.join(os.homedir(), ".herdr", "swarm");
@@ -459,7 +462,7 @@ function settle(turnEnded) {
 const SCREEN = Array.from({ length: 14 }, (_, i) => (i === 13 ? "⏺ Found the caller: src/hello.ts:12 passes no flag." : `  src/file-${i + 1}.ts: ${i * 3 + 2} matches`)).join("\n");
 const turnOf = (address) => (member(address)?.turn ?? 0) + 1;
 
-// What the members do, round after round: wait, then act.
+// What the members do in one round: wait, then act.
 const ROUND = [
   [
     3000,
@@ -520,14 +523,14 @@ async function trickle() {
   addMember({ terminal: "mock-1", name: "tests", agent: "claude-acp", kind: "bridge", via: "child", status: "working" });
   addMember({ terminal: "mock-2", name: "fix", agent: "codex-acp", kind: "bridge", via: "child", status: "working" });
   addMember({ terminal: "mock-3", name: "scout", agent: "claude", kind: "tui", via: "adopted", status: "working" });
-  for (;;) {
+  do {
     for (const [ms, step] of ROUND) {
       await sleep(ms);
       while (stopped && !exiting) await sleep(300);
       if (exiting) return;
       step();
     }
-  }
+  } while (loop);
 }
 
 // The soft killswitch: hold delivery, cancel, drop what was buffered, still the members.

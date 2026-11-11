@@ -122,6 +122,7 @@ describe("tools/mock-bridge.mjs", () => {
   it("serves a shepherd: members, event turns, pause, stop, adopt and release", async () => {
     const { c, hello } = await startMock([
       "--shepherd",
+      "--loop",
       "--pace",
       "0.02",
       "--task",
@@ -270,6 +271,20 @@ describe("tools/mock-bridge.mjs", () => {
     expect(model.goal).toBe("Ship the greeting");
     expect(model.latest).toBe("and say it loudly");
     c.end();
+  });
+
+  it("plays its round of events once without --loop", async () => {
+    const { c } = await startMock(["--shepherd", "--pace", "0.02"]);
+    const events = async () => ((await c.call("state")) as State).shepherd!.events;
+    const lastExits = async () =>
+      (await events()).filter((e) => e.type === "exit" && e.terminal === "mock-4").length;
+    await until("the round's last event", async () => (await lastExits()) === 1);
+    // A round takes about 0.6 s at this pace: three more would have played by now.
+    await sleep(2000);
+    expect(await lastExits()).toBe(1);
+    expect(
+      (await events()).filter((e) => e.type === "done" && e.terminal === "mock-1").length,
+    ).toBe(1);
   });
 
   it("marks an event turn for the acp pane, live and from a snapshot", async () => {
