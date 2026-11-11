@@ -8,12 +8,16 @@
   socket client), `TestClient`.
 - `fake-agent.ts`: a scripted ACP agent over stdio. Its behaviour is set by
   `FAKE_*` environment variables, listed in its header comment.
+- `helpers.ts` also has `DIALOG`, a program that shows a dialog and prints
+  the bytes typed at each Enter, for the `keys` tests.
 - `fake-hc.ts`: `startFakeHc`: an in-process fake herdr-core plus the `hc`
   shim it writes into the sandbox's `bin/`. Simulates terminals, labels,
   templates and machines (`--on`, `machine/tX`, `exec`, `file write`,
   `machine ls`), with and without herdr-swarm installed there. A template
   program that reports no status within `fake.settings.statusWaitMs` gets
-  `first_message: {sent: false, reason}` and never its first message. Serves
+  `first_message: {sent: false, reason}` and never its first message.
+  `hc keys` types each key's bytes and records its name in the terminal's
+  `keys`. Serves
   `hc events` as a stream fed by every change it makes, and finishes a
   killed or exited terminal's descendants. `fake.eventStreams()` lists the
   open streams; `fake.endEventStreams()` cuts them like a core restart.

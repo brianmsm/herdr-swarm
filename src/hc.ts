@@ -232,6 +232,21 @@ export async function hcLabel(
   }
 }
 
+/** `hc keys --json`: the terminal's status and turn after the keys went in. */
+export interface HcKeysResult {
+  status?: string | null;
+  turn?: number;
+}
+
+/**
+ * Press named keys in a terminal (`enter`, `esc`, `down`, `ctrl+c`, `a`, ...).
+ * The names go to hc as they are: an unknown one is hc's error.
+ */
+export async function hcKeys(terminal: string, keys: string[]): Promise<HcKeysResult> {
+  // Flags before `--`, as for `send`: a key may be `-`.
+  return hcJson<HcKeysResult>(["keys", terminal, "--json", "--", ...keys]);
+}
+
 export async function hcGet(terminal: string): Promise<HcTerminal> {
   return hcJson<HcTerminal>(["get", terminal, "--json"]);
 }

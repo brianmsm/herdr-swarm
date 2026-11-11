@@ -13,6 +13,9 @@
  * reason}` on its record, and the message is never sent, as with hc and a
  * program behind a dialog.
  *
+ * Keys: `hc keys <t> <key>...` types each key's bytes into the program and
+ * records its name in the terminal's `keys`; an unknown name is refused.
+ *
  * Events: `hc events [--json] [--terminal t] [--children-of t] [--label k=v]...`
  * prints a snapshot line `{channel: null, seq, terminals}` and then one
  * `{"jsonrpc": "2.0", "method": "event", "params": {type, terminal, seq, data}}`
@@ -98,6 +101,8 @@ export interface FakeTerminal {
   template: string | null;
   turn: number;
   first_message?: Record<string, unknown>;
+  /** Every key name `hc keys` pressed here, oldest first. */
+  keys: string[];
   child: ChildProcess | null;
   output: string;
   pendingOsc: string;
@@ -305,6 +310,31 @@ function parseTemplate(file: string): Template {
     command: fields.command,
     body: m[2]!.trim(),
   };
+}
+
+const NAMED_KEYS: Record<string, string> = {
+  enter: "\r",
+  esc: "\x1b",
+  tab: "\t",
+  space: " ",
+  backspace: "\x7f",
+  up: "\x1b[A",
+  down: "\x1b[B",
+  right: "\x1b[C",
+  left: "\x1b[D",
+};
+
+/** The bytes of a key name as `hc keys` takes them, or null for a name hc would refuse. */
+function keyBytes(name: string): string | null {
+  const key = name.toLowerCase();
+  if (NAMED_KEYS[key] !== undefined) return NAMED_KEYS[key];
+  if ([...name].length === 1) return name;
+  const ctrl = /^ctrl\+([a-z])$/.exec(key);
+  if (ctrl) return String.fromCharCode(ctrl[1]!.charCodeAt(0) - 96);
+  const alt = /^alt\+(.)$/.exec(name);
+  if (alt) return `\x1b${alt[1]!}`;
+  if (/^f([1-9]|1[0-2])$/.test(key)) return `\x1b[${key}~`;
+  return null;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -569,6 +599,8 @@ class Core {
         return this.read(flags);
       case "wait":
         return this.wait(flags, signal);
+      case "keys":
+        return this.keys(flags);
       case "interrupt": {
         const t = this.requireLive(flags.rest[0]);
         this.type(t, "\x1b");
@@ -642,6 +674,7 @@ class Core {
       name: flags.values.name ?? null,
       template: null,
       turn: 0,
+      keys: [],
       child: null,
       output: "",
       pendingOsc: "",
@@ -1027,6 +1060,28 @@ class Core {
     this.type(t, t.paste ? `${PASTE_START}${text}${PASTE_END}` : text);
     await sleep(ENTER_DELAY_MS);
     this.type(t, "\r");
+  }
+
+  /**
+   * `hc keys [--json] <terminal> <keys...>`: each named key goes to the program
+   * as the bytes a terminal sends for it, and is kept in the terminal's `keys`.
+   * An unknown name fails the whole call; nothing is pressed.
+   */
+  private keys(flags: Flags): string {
+    const t = this.requireLive(flags.rest[0]);
+    const names = flags.rest.slice(1);
+    if (names.length === 0) throw new FakeError("usage", "keys needs at least one key");
+    const bytes = names.map((name) => {
+      const b = keyBytes(name);
+      if (b === null) throw new FakeError("usage", `unknown key "${name}"`, "see hc keys --help");
+      return b;
+    });
+    for (const [i, b] of bytes.entries()) {
+      t.keys.push(names[i]!);
+      this.type(t, b);
+    }
+    const result = { status: t.status?.state ?? null, turn: t.turn };
+    return flags.bools.has("json") ? `${JSON.stringify(result)}\n` : "";
   }
 
   private async send(flags: Flags, caller: string | undefined): Promise<string> {

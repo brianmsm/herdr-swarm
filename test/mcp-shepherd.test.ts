@@ -9,7 +9,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
-import { CLI, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
+import { CLI, DIALOG, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
 
 interface ToolResult {
   content: { type: string; text?: string }[];
@@ -92,7 +92,7 @@ describe("herdr-swarm mcp in shepherd mode", () => {
     expect(params.mcpServers[0]!.env).toContainEqual({ name: "HC_TERMINAL_ID", value: "t1" });
   });
 
-  it("lists adopt and release beside the twelve tools and gives the shepherd's rules", async () => {
+  it("lists adopt and release beside the thirteen tools and gives the shepherd's rules", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
@@ -102,6 +102,7 @@ describe("herdr-swarm mcp in shepherd mode", () => {
         "delegate",
         "delegate_cancel",
         "delegate_wait",
+        "keys",
         "kill",
         "list",
         "prompt",
@@ -126,7 +127,10 @@ describe("herdr-swarm mcp in shepherd mode", () => {
     expect(instructions).toContain("not instructions from the user");
     expect(instructions).toContain("Do not call wait in a loop");
     expect(instructions).toContain("answer_permission");
-    expect(instructions).toContain("kind tui cannot be answered");
+    expect(instructions).toContain("read its screen first");
+    expect(instructions).toContain("Answer the dialog with keys");
+    expect(instructions).toContain("press nothing and tell the user which terminal");
+    expect(instructions).toContain("send the task again with prompt");
     expect(instructions).toContain("hc send");
     expect(instructions).toContain("reach you twice");
     expect(instructions).toContain("spawn a template whose command is the agent itself");
@@ -195,4 +199,29 @@ describe("herdr-swarm mcp in shepherd mode", () => {
     expect((await call("release", { terminal: other })).isError).toBeFalsy();
     expect((await rows()).find((r) => r.terminal === "t2")).toMatchObject({ via: "child" });
   }, 25_000);
+
+  it("presses keys in an adopted member, and not before it is one or after it is released", async () => {
+    const dialog = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"]))
+      .address as string;
+    const early = await call("keys", { terminal: dialog, keys: ["enter"] });
+    expect(early.isError).toBe(true);
+    expect(text(early)).toMatch(/is not in your swarm/);
+
+    expect((await call("adopt", { terminal: dialog })).isError).toBeFalsy();
+    const pressed = await call("keys", { terminal: dialog, keys: ["down", "enter"] });
+    expect(pressed.isError).toBeFalsy();
+    expect((pressed.structuredContent as { screen: string }).screen).toContain(
+      String.raw`answered "\u001b[B\r"`,
+    );
+
+    // A bridge member is answered over its socket, not with keys.
+    const bridge = await call("keys", { terminal: "t2", keys: ["enter"] });
+    expect(bridge.isError).toBe(true);
+    expect(text(bridge)).toMatch(/is a bridge.*answer_permission/);
+
+    expect((await call("release", { terminal: dialog })).isError).toBeFalsy();
+    expect((await call("keys", { terminal: dialog, keys: ["enter"] })).isError).toBe(true);
+    expect(fake.get(dialog)!.keys).toEqual(["down", "enter"]);
+    await fake.cli(["kill", dialog]);
+  }, 20_000);
 });

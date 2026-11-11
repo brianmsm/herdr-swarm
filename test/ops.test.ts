@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { formatWait } from "../src/ops.ts";
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
-import { CLI, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
+import { CLI, DIALOG, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -100,8 +100,43 @@ describe("the CLI ops", () => {
     expect(fake.get("t2")!.exit_code).toBe(1);
   }, 30_000);
 
+  it("keys presses keys in a plain terminal under the caller and prints the screen", async () => {
+    const dialog = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"], "t1"))
+      .address as string;
+    const pressed = (await op("keys", dialog, "down", "enter")) as Record<string, unknown>;
+    expect(pressed).toMatchObject({
+      terminal: dialog,
+      keys: ["down", "enter"],
+      status: null,
+      turn: 0,
+    });
+    expect(pressed.screen).toContain(String.raw`answered "\u001b[B\r"`);
+    expect(fake.get(dialog)!.keys).toEqual(["down", "enter"]);
+    // Without --json: the screen.
+    const plain = await execFileAsync(process.execPath, [CLI, "keys", dialog, "enter"], { env });
+    expect(plain.stdout).toContain(String.raw`answered "\r"`);
+
+    // Outside the caller's swarm, and without a terminal of its own: refused, nothing pressed.
+    const stranger = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"]))
+      .address as string;
+    await expect(
+      execFileAsync(process.execPath, [CLI, "keys", stranger, "enter"], { env }),
+    ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("is not in your swarm") });
+    const outside = { ...env };
+    delete outside.HC_TERMINAL_ID;
+    await expect(
+      execFileAsync(process.execPath, [CLI, "keys", dialog, "enter"], { env: outside }),
+    ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("HC_TERMINAL_ID") });
+    await expect(
+      execFileAsync(process.execPath, [CLI, "keys", dialog, "bogus"], { env }),
+    ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("unknown key") });
+    expect(fake.get(stranger)!.keys).toEqual([]);
+    expect(fake.get(dialog)!.keys).toEqual(["down", "enter", "enter"]);
+  });
+
   it("rejects bad arguments with the usage and exit 1", async () => {
     for (const args of [
+      ["keys", "t2"],
       ["prompt", "t2"],
       ["wait"],
       ["read"],

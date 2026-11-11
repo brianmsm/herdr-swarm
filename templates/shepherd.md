@@ -24,17 +24,22 @@ Act on each one: check the result against the goal, send a follow-up with
 next piece, or end an agent that is done with `kill`. Do not wait in a
 loop; the next event wakes you.
 
-When an agent is blocked on something you cannot answer, such as a dialog
-in a plain terminal agent, tell the user which terminal needs them and
-why.
+A plain terminal agent shows its dialogs on its screen. When one is
+blocked, or joined with `task="not sent"` (it never got its first
+message, most likely because it started behind a dialog such as a prompt
+to trust the folder), read its screen first with `read`. Answer the
+dialog with `keys` when what it asks is within the goal: a trust dialog
+for the folder you started the agent in, a permission prompt for a
+command that fits the agent's task. Then check the screen that `keys`
+returns. When the dialog asks for something outside the goal, or the
+screen is not what you expected, press nothing and tell the user which
+terminal needs them and why.
 
-A `joined` event with `task="not sent"` means the agent never got its
-first message: it most likely sits behind a dialog, such as a prompt to
-trust the folder. Nothing will send that message later. Tell the user
-which terminal needs them. When a `ready` event says the agent is at its
-prompt, send the task again with `prompt`, and put the instructions the
-agent needs into it (its scope, how to check its work, how to report):
-the template's role text was not delivered either.
+A first message that was not sent is never sent later. Once the dialog
+is gone, a `ready` event says the agent is at its prompt: send the task
+again with `prompt`, and put the instructions the agent needs into it
+(its scope, how to check its work, how to report), because the
+template's role text was not delivered either.
 
 When the goal is met, or you cannot get further, report to the user:
 what was done, by which agent, what you verified, and what is left.

@@ -20,7 +20,7 @@ usage:
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
   herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--shepherd]
   herdr-swarm ls [--json] [--all]
-  herdr-swarm prompt|wait|read|cancel|kill|answer <terminal> ... [--json]  (prompt --help)
+  herdr-swarm prompt|wait|read|cancel|kill|answer|keys <terminal> ... [--json]  (prompt --help)
   herdr-swarm stop <shepherd> | adopt <shepherd> <terminal> | release <shepherd> <terminal> [--json]
   herdr-swarm mcp
   herdr-swarm a2a start|stop|status|serve|remotes|card|send|task|cancel ... (a2a --help)
@@ -97,6 +97,7 @@ async function main(argv: string[]): Promise<number> {
     case "cancel":
     case "kill":
     case "answer":
+    case "keys":
     case "stop":
     case "adopt":
     case "release":

@@ -16,6 +16,7 @@ import {
   isBridge,
   kill,
   listSwarm,
+  pressKeys,
   prompt,
   read,
   spawnChild,
@@ -23,7 +24,7 @@ import {
   whoami,
 } from "../src/swarm.ts";
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
-import { CLI, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
+import { CLI, DIALOG, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -519,5 +520,81 @@ describe("wait with a caller's signal", () => {
       expect(idle).toMatchObject({ terminal: "t1", settled: true });
     }
     expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+  });
+});
+
+describe("keys", () => {
+  it("presses keys in a plain terminal of its own swarm and returns the screen", async () => {
+    const dialog = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"], "t1"))
+      .address as string;
+    const pressed = await pressKeys(dialog, ["down", "enter"]);
+    expect(pressed).toMatchObject({ terminal: dialog, keys: ["down", "enter"], turn: 0 });
+    expect(pressed.status).toBeNull();
+    // What the program got, on the screen read after the keys.
+    expect(pressed.screen).toContain("Do you trust the files in this folder?");
+    expect(pressed.screen).toContain(String.raw`answered "\u001b[B\r"`);
+    expect(pressed.screenError).toBeUndefined();
+    expect(fake.get(dialog)!.keys).toEqual(["down", "enter"]);
+    expect(fake.state.commands.filter((c) => c[0] === "keys").at(-1)).toEqual([
+      "keys",
+      dialog,
+      "--json",
+      "--",
+      "down",
+      "enter",
+    ]);
+
+    // A descendant further down is in the swarm too.
+    const deep = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"], dialog))
+      .address as string;
+    expect((await pressKeys(deep, ["enter"])).screen).toContain(String.raw`answered "\r"`);
+
+    // hc refuses a key it does not know, and presses none of the call's keys.
+    await expect(pressKeys(dialog, ["down", "bogus"])).rejects.toThrow(/unknown key .*bogus/);
+    expect(fake.get(dialog)!.keys).toEqual(["down", "enter"]);
+    await expect(pressKeys(dialog, [])).rejects.toThrow(/at least one key/);
+    await expect(pressKeys(dialog, ["enter", " "])).rejects.toThrow(/key name is empty/);
+    await fake.cli(["kill", dialog]);
+  });
+
+  it("refuses keys outside the caller's swarm, in a bridge and in its own terminal", async () => {
+    const before = fake.state.commands.filter((c) => c[0] === "keys").length;
+    // A terminal somebody else started: no parent chain to t1.
+    const stranger = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"]))
+      .address as string;
+    const below = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"], stranger))
+      .address as string;
+    for (const terminal of [stranger, below]) {
+      await expect(pressKeys(terminal, ["enter"])).rejects.toThrow(/is not in your swarm/);
+    }
+    await expect(pressKeys("t1", ["enter"])).rejects.toThrow(/your own terminal/);
+    await expect(pressKeys("t99", ["enter"])).rejects.toThrow(/no terminal t99/);
+    // Without a terminal of its own the caller has no swarm.
+    await expect(pressKeys(stranger, ["enter"], null)).rejects.toThrow(/HC_TERMINAL_ID/);
+
+    // The shepherd label counts only for a live shepherd: t1 is none.
+    await fake.cli(["label", stranger, "herdr.swarm.shepherd=t1"]);
+    await expect(pressKeys(stranger, ["enter"])).rejects.toThrow(/is not in your swarm/);
+    await fake.cli(["label", "t1", "herdr.swarm.role=shepherd"]);
+    try {
+      // An adopted member of the shepherd t1; what runs under it is not adopted.
+      expect((await pressKeys(stranger, ["enter"])).screen).toContain("answered");
+      await expect(pressKeys(below, ["enter"])).rejects.toThrow(/is not in your swarm/);
+    } finally {
+      await fake.cli(["label", "t1", "herdr.swarm.role="]);
+    }
+
+    // A bridge has no dialogs: its permissions go over its socket.
+    const bridge = await bridgeWithEnv({});
+    await expect(pressKeys(bridge, ["enter"])).rejects.toThrow(
+      /is a bridge.*answer_permission.*prompt/,
+    );
+    await kill(bridge, false);
+    await expect(pressKeys(bridge, ["enter"])).rejects.toThrow(/has finished/);
+
+    expect(fake.get(below)!.keys).toEqual([]);
+    expect(fake.get(stranger)!.keys).toEqual(["enter"]);
+    expect(fake.state.commands.filter((c) => c[0] === "keys")).toHaveLength(before + 1);
+    await fake.cli(["kill", stranger]);
   });
 });

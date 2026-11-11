@@ -1,5 +1,5 @@
 /**
- * `herdr-swarm prompt|wait|read|cancel|kill|answer <terminal> ...` and a
+ * `herdr-swarm prompt|wait|read|cancel|kill|answer|keys <terminal> ...` and a
  * shepherd's `stop|adopt|release <shepherd> ...`: the swarm library as
  * commands with stable JSON (`--json`), the shapes of the MCP tools. A bridge on another machine is driven by running these there
  * through `hc exec --on`; they work on local terminals just the same.
@@ -12,6 +12,7 @@ import {
   cancel,
   kill,
   lastAgentText,
+  pressKeys,
   prompt,
   read,
   release,
@@ -27,6 +28,7 @@ export const OPS = [
   "cancel",
   "kill",
   "answer",
+  "keys",
   "stop",
   "adopt",
   "release",
@@ -40,6 +42,7 @@ export const OPS_USAGE = `usage:
   herdr-swarm cancel <terminal> [--json]
   herdr-swarm kill <terminal> [--no-graceful] [--json]
   herdr-swarm answer <terminal> <requestId> <optionId> [--json]
+  herdr-swarm keys <terminal> <key>... [--json]
   herdr-swarm stop <shepherd> [--json]
   herdr-swarm adopt <shepherd> <terminal> [--json]
   herdr-swarm release <shepherd> <terminal> [--json]`;
@@ -167,6 +170,20 @@ export async function runOp(op: Op, args: string[]): Promise<number> {
       }
       await answerPermission(terminal, requestId, optionId);
       if (values.json) print(null);
+      return 0;
+    }
+    case "keys": {
+      const { values, positionals } = parseArgs({
+        args,
+        allowPositionals: true,
+        options: { json: { type: "boolean" } },
+      });
+      const [terminal, ...keys] = positionals;
+      if (!terminal || keys.length === 0)
+        throw new Error(`keys takes a terminal and at least one key\n${OPS_USAGE}`);
+      const result = await pressKeys(terminal, keys);
+      if (values.json) print(result);
+      else process.stdout.write(`${result.screen ?? result.screenError ?? ""}\n`);
       return 0;
     }
     case "stop": {

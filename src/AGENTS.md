@@ -4,7 +4,7 @@
 
 - `cli.ts`: the only entry point; dispatches `run`, `agents`, `ctl`,
   `spawn`, `ls`, `mcp`, `a2a` and the ops (`prompt`, `wait`, `read`,
-  `cancel`, `kill`, `answer`, and a shepherd's `stop`, `adopt`,
+  `cancel`, `kill`, `answer`, `keys`, and a shepherd's `stop`, `adopt`,
   `release`).
 - `bridge.ts`: `run`, one process per agent: spawns the adapter, the ACP
   client, the turn queue, permissions, PTY stdin/stdout, signals, exit
@@ -24,8 +24,9 @@
 - `handlers.ts`: ACP client handlers `fs/*` and `terminal/*`.
 - `ring.ts`: byte ring buffer.
 - `swarm.ts`: the swarm library: list, spawn, prompt, wait, read, cancel,
-  kill, answer a permission, list pending permissions, format a
-  transcript, and a shepherd's stop, adopt and release. `listSwarm` marks
+  kill, answer a permission, list pending permissions, press keys in a
+  plain terminal of the caller's swarm (`pressKeys`, the one op that
+  checks whose terminal it is), format a transcript, and a shepherd's stop, adopt and release. `listSwarm` marks
   the members of live shepherds (`shepherd`, `via`). Picks the route per
   target (see Conventions).
 - `shepherd.ts`: `Watcher`, a shepherd's members (children plus terminals
@@ -37,7 +38,7 @@
   `formatEventPrompt`, the text of an event turn.
 - `remote.ts`: driving a bridge on another machine by running
   `herdr-swarm <op> tX --json` there with `hc exec --on`.
-- `ops.ts`: the CLI ops `prompt|wait|read|cancel|kill|answer` and a
+- `ops.ts`: the CLI ops `prompt|wait|read|cancel|kill|answer|keys` and a
   shepherd's `stop|adopt|release` with stable JSON; the MCP tools return
   the same shapes. `remote.ts` runs these on a machine, so an op added
   here is one a remote route can use.
@@ -80,7 +81,7 @@
   another machine through `remote.ts`, falling back to hc when herdr-swarm
   is not installed there (`NoSwarmThere`); any other terminal through hc
   (`hc send`, `wait`, `read`, `interrupt`, `kill`). A new operation needs
-  all three. The shepherd's controls have the first two only: nothing but
+  all three; `keys` has the hc route only, since it refuses a bridge. The shepherd's controls have the first two only: nothing but
   its bridge holds the buffer and the members.
 - The bridge publishes itself through labels on its own terminal
   (`herdr.swarm.port`, `.agent`, `.session`, `.permissions`, `.role`);
