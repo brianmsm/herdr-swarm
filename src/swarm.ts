@@ -7,7 +7,7 @@ import path from "node:path";
 
 import type { Permissions } from "./bridge.ts";
 import { answer, parse, plan, refusal, type Answer, type MenuIo } from "./gsd/menu.ts";
-import { denyReason, isDiscussionMenu } from "./gsd/policy.ts";
+import { denyReason, isDiscussionMenu, splitScreen } from "./gsd/policy.ts";
 import {
   connectBridge,
   resolveEndpoint,
@@ -19,6 +19,7 @@ import {
   hcGet,
   hcJson,
   hcKeys,
+  hcSendUntagged,
   hcTemplates,
   isRemote,
   splitAddress,
@@ -1064,6 +1065,144 @@ export async function answerMenu(
     result.screenError = errorMessage(err);
   }
   return result;
+}
+
+// ---- command ---------------------------------------------------------------------------
+
+/** After the probe key and after its backspace (shepherd's actuator waits 0.7 s). */
+const PROBE_SETTLE_MS = 700;
+/** How long `command` looks for the turn its send started, past hc's own wait. */
+const COMMAND_START_WAIT_MS = 5_000;
+const COMMAND_MAX_CHARS = 1_000;
+/** A slash command (Claude Code, `/`) or a Codex skill (`$`): one line. */
+const COMMAND_RE = /^[/$][A-Za-z0-9]/;
+
+export interface CommandResult {
+  terminal: string;
+  command: string;
+  /** The text was typed and Enter pressed. */
+  sent: true;
+  /**
+   * A turn started. A command the agent runs itself, such as `/clear`,
+   * starts none: false is no failure there.
+   */
+  started: boolean;
+  /** What the input box held before, when it held something: a suggestion, cleared by typing. */
+  suggestion?: string;
+  status: string | null;
+  turn: number | null;
+}
+
+/** The screen (no history) and keys of a terminal, through hc, for the probe. */
+interface CommandIo {
+  screen: () => Promise<string>;
+  press: (key: string) => Promise<void>;
+}
+
+function hcCommandIo(terminal: string): CommandIo {
+  return {
+    screen: async () =>
+      (await hcJson<{ text?: string }>(["read", terminal, "--json", "--lines", "0"])).text ?? "",
+    press: async (key) => {
+      await hcKeys(terminal, [key]);
+      await sleep(PROBE_SETTLE_MS);
+    },
+  };
+}
+
+/**
+ * Tell Claude Code's suggested next prompt (grey text in the input box)
+ * from a person's unsent draft, as shepherd's actuator does: type one key
+ * and read the box. A suggestion is replaced (`x`), a draft grows (`<draft>x`).
+ * The key is always taken back.
+ */
+async function probeInput(
+  io: CommandIo,
+  before: string,
+): Promise<"suggestion" | "draft" | "unknown"> {
+  await io.press("x");
+  let after: string | null;
+  try {
+    after = splitScreen(await io.screen()).input;
+  } finally {
+    await io.press("backspace");
+  }
+  if (after === "x") return "suggestion";
+  if (after === `${before}x`) return "draft";
+  return "unknown";
+}
+
+/**
+ * Type a slash command into a plain terminal agent and press Enter,
+ * untagged: `prompt` wraps its text in `<hc from=...>`, which the agent reads
+ * as chat, so a built-in command such as `/clear` never runs that way. Only
+ * a `done` or `idle` terminal, and only one `keys` may reach. A non-empty
+ * input box is probed first; a draft, or a box the probe cannot read, refuses
+ * before anything is sent. `io` is for tests.
+ */
+export async function sendCommand(
+  terminal: string,
+  command: string,
+  caller: string | null = whoami(),
+  io: CommandIo = hcCommandIo(terminal),
+): Promise<CommandResult> {
+  const text = command.trim();
+  if (!COMMAND_RE.test(text) || /[\r\n]/.test(text)) {
+    throw new Error(
+      `command takes one line that starts with / (or $ for Codex), such as /clear; send other text with prompt`,
+    );
+  }
+  if (text.length > COMMAND_MAX_CHARS) {
+    throw new Error(`command takes at most ${COMMAND_MAX_CHARS} characters`);
+  }
+  const info = await requireKeysTarget(terminal, caller, "command");
+  const state = info.status?.state ?? null;
+  if (state !== "done" && state !== "idle") {
+    throw new Error(
+      state === "blocked"
+        ? `${terminal} is blocked: answer its dialog first (read, keys or answer_menu)`
+        : `${terminal} is ${state ?? "not reporting a status"}: send a command only when it is done or idle (wait first)`,
+    );
+  }
+  const box = splitScreen(await io.screen()).input;
+  if (box === null) throw new Error(`${terminal}: no input box on its screen; nothing sent`);
+  let suggestion: string | undefined;
+  if (box) {
+    const kind = await probeInput(io, box);
+    if (kind === "draft") {
+      throw new Error(
+        `${terminal}: its input box holds an unsent draft, nothing sent: ${box.slice(0, 200)}`,
+      );
+    }
+    if (kind !== "suggestion") {
+      throw new Error(
+        `${terminal}: could not tell what its input box holds, nothing sent: ${box.slice(0, 200)}`,
+      );
+    }
+    suggestion = box;
+  }
+  const before = typeof info.turn === "number" ? info.turn : 0;
+  const sent = await hcSendUntagged(terminal, text);
+  let started = sent.started === true;
+  let status = sent.status ?? null;
+  let turn = typeof sent.turn === "number" ? sent.turn : null;
+  const deadline = Date.now() + COMMAND_START_WAIT_MS;
+  while (!started && Date.now() < deadline) {
+    await sleep(250);
+    const now = await hcGet(terminal);
+    status = now.status?.state ?? null;
+    turn = typeof now.turn === "number" ? now.turn : null;
+    started = (turn ?? 0) > before || status === "working" || status === "blocked";
+  }
+  return {
+    terminal,
+    command: text,
+    sent: true,
+    started,
+    ...(suggestion !== undefined ? { suggestion } : {}),
+    status,
+    turn,
+  };
 }
 
 // ---- a shepherd's controls ------------------------------------------------------------

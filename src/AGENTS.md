@@ -4,7 +4,7 @@
 
 - `cli.ts`: the only entry point; dispatches `run`, `agents`, `ctl`,
   `spawn`, `ls`, `mcp`, `a2a` and the ops (`prompt`, `wait`, `read`,
-  `cancel`, `kill`, `answer`, `keys`, `answer-menu`, `config`, and a
+  `cancel`, `kill`, `answer`, `keys`, `answer-menu`, `command`, `config`, and a
   shepherd's `stop`, `adopt`, `release`).
 - `bridge.ts`: `run`, one process per agent: spawns the adapter, the ACP
   client, the turn queue, permissions, PTY stdin/stdout, signals, exit
@@ -51,7 +51,7 @@
   `formatEventPrompt`, the text of an event turn, with its `<next>` line.
 - `remote.ts`: driving a bridge on another machine by running
   `herdr-swarm <op> tX --json` there with `hc exec --on`.
-- `ops.ts`: the CLI ops `prompt|wait|read|cancel|kill|answer|keys|answer-menu|config` and a
+- `ops.ts`: the CLI ops `prompt|wait|read|cancel|kill|answer|keys|answer-menu|command|config` and a
   shepherd's `stop|adopt|release` with stable JSON; the MCP tools return
   the same shapes. `remote.ts` runs these on a machine, so an op added
   here is one a remote route can use.
@@ -69,7 +69,7 @@
 - `a2a.ts`: the `a2a` CLI (`start`, `stop`, `status`, `serve`, `remotes`,
   `card`, `send`, `task`, `cancel`).
 - `hc.ts`: every `hc` invocation (`hc`, `hcJson`, `hcGet`, `hcExec`,
-  `hcMachines`, the long-lived `hcEvents`), `HcError` with hc's error
+  `hcMachines`, `hcSendUntagged`, the long-lived `hcEvents`), `HcError` with hc's error
   `kind`, and address helpers (`splitAddress`: `machine/tX`).
 - `spawn.ts`: builds `hc run --bg --json` argument lists for agents and
   templates.
@@ -112,8 +112,9 @@
   another machine through `remote.ts`, falling back to hc when herdr-swarm
   is not installed there (`NoSwarmThere`); any other terminal through hc
   (`hc send`, `wait`, `read`, `interrupt`, `kill`). A new operation needs
-  all three; `keys` and `answer_menu` have the hc route only, since they
-  refuse a bridge. The shepherd's controls have the first two only: nothing but
+  all three; `keys`, `answer_menu` and `command` have the hc route only,
+  since they refuse a bridge. `command` sends untagged (`hcSendUntagged`,
+  no `HC_TERMINAL_ID`): a wrapped slash command reaches the agent as chat. The shepherd's controls have the first two only: nothing but
   its bridge holds the buffer and the members. `config` has the first two
   only as well: a terminal that is not a bridge has no config options.
 - The bridge publishes itself through labels on its own terminal

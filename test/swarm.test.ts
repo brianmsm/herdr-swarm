@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { splitScreen } from "../src/gsd/policy.ts";
 import type { State } from "../src/state.ts";
 import {
   answerMenu,
@@ -23,6 +24,7 @@ import {
   requireInSwarm,
   prompt,
   read,
+  sendCommand,
   setConfig,
   spawnChild,
   wait,
@@ -32,6 +34,7 @@ import { startFakeHc, type FakeHc } from "./fake-hc.ts";
 import {
   CLI,
   DIALOG,
+  inputBoxArgv,
   makeSandbox,
   menuArgv,
   sleep,
@@ -623,6 +626,77 @@ describe("wait with a caller's signal", () => {
       expect(idle).toMatchObject({ terminal: "t1", settled: true });
     }
     expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+  });
+});
+
+describe("command", () => {
+  /** What the program got: each `submitted` line on its screen. */
+  async function submitted(terminal: string): Promise<string[]> {
+    const text = fake.get(terminal)!.output;
+    return [...text.matchAll(/^submitted (.*)$/gm)].map((m) => JSON.parse(m[1]!) as string);
+  }
+
+  it("types a slash command untagged into an empty box and sees the turn start", async () => {
+    const t = (await fake.run(inputBoxArgv(), ["--no-notify"], "t1")).address as string;
+    await sleep(200);
+    const res = await sendCommand(t, "/gsd-progress --next");
+    expect(res).toMatchObject({
+      terminal: t,
+      command: "/gsd-progress --next",
+      sent: true,
+      started: true,
+    });
+    expect(res.suggestion).toBeUndefined();
+    // As typed, not wrapped in <hc from=...>: the agent runs it as a command.
+    expect(await submitted(t)).toEqual(["/gsd-progress --next"]);
+    expect(fake.get(t)!.keys).toEqual([]);
+    await fake.cli(["kill", t]);
+  });
+
+  it("types over Claude Code's suggestion after probing it, and /clear starts no turn", async () => {
+    const t = (await fake.run(inputBoxArgv("/gsd-progress --next", true), ["--no-notify"], "t1"))
+      .address as string;
+    await sleep(200);
+    const cleared = await sendCommand(t, "/clear");
+    expect(cleared).toMatchObject({
+      sent: true,
+      started: false,
+      suggestion: "/gsd-progress --next",
+    });
+    expect(fake.get(t)!.keys).toEqual(["x", "backspace"]);
+    const res = await sendCommand(t, "/gsd-progress --next");
+    expect(res).toMatchObject({ started: true });
+    expect(await submitted(t)).toEqual(["/clear", "/gsd-progress --next"]);
+    await fake.cli(["kill", t]);
+  }, 20_000);
+
+  it("refuses over a draft, leaving it as it was, and sends nothing", async () => {
+    const t = (await fake.run(inputBoxArgv("half a thought"), ["--no-notify"], "t1"))
+      .address as string;
+    await sleep(200);
+    await expect(sendCommand(t, "/clear")).rejects.toThrow(
+      /holds an unsent draft, nothing sent: half a thought/,
+    );
+    expect(fake.get(t)!.keys).toEqual(["x", "backspace"]);
+    expect(splitScreen(fake.get(t)!.output).input).toBe("half a thought");
+    expect(await submitted(t)).toEqual([]);
+    await fake.cli(["kill", t]);
+  });
+
+  it("refuses what is no slash command, a busy terminal, and what keys refuses", async () => {
+    const t = (await fake.run(inputBoxArgv(), ["--no-notify"], "t1")).address as string;
+    await sleep(200);
+    await expect(sendCommand(t, "run the tests")).rejects.toThrow(/starts with \//);
+    await expect(sendCommand(t, "/clear\n/exit")).rejects.toThrow(/one line/);
+    const dialog = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"], "t1"))
+      .address as string;
+    await expect(sendCommand(dialog, "/clear")).rejects.toThrow(/not reporting a status/);
+    const stranger = (await fake.run(inputBoxArgv(), ["--no-notify"])).address as string;
+    await expect(sendCommand(stranger, "/clear")).rejects.toThrow(/is not in your swarm: command/);
+    await fake.cli(["label", t, "shepherd=auto"]);
+    await expect(sendCommand(t, "/clear")).rejects.toThrow(/driven by the GSD supervisor/);
+    expect(await submitted(t)).toEqual([]);
+    for (const x of [t, dialog, stranger]) await fake.cli(["kill", x]);
   });
 });
 

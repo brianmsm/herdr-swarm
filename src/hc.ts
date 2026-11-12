@@ -31,6 +31,19 @@ export interface HcTerminal {
 export interface HcOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
+  /**
+   * Run hc without `HC_TERMINAL_ID`: `send` then types the text as it is,
+   * not wrapped in `<hc from=...>`, which turns a slash command into chat.
+   */
+  untagged?: boolean;
+}
+
+/** The environment hc runs with: this process's, less `HC_TERMINAL_ID` when untagged. */
+function hcEnv(opts: HcOptions): NodeJS.ProcessEnv {
+  if (!opts.untagged) return process.env;
+  const env = { ...process.env };
+  delete env.HC_TERMINAL_ID;
+  return env;
 }
 
 export function hcPath(): string | null {
@@ -81,7 +94,7 @@ export async function hc(args: string[], opts: HcOptions = {}): Promise<string> 
     const { stdout } = await execFileAsync(bin, args, {
       timeout: opts.timeoutMs ?? 15_000,
       maxBuffer: 64 * 1024 * 1024,
-      env: process.env,
+      env: hcEnv(opts),
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
     return stdout;
@@ -111,7 +124,7 @@ export function hcRaw(args: string[], opts: HcOptions = {}): Promise<HcRawResult
       {
         timeout: opts.timeoutMs ?? 15_000,
         maxBuffer: 64 * 1024 * 1024,
-        env: process.env,
+        env: hcEnv(opts),
         ...(opts.signal ? { signal: opts.signal } : {}),
       },
       (err, stdout, stderr) => {
@@ -245,6 +258,23 @@ export interface HcKeysResult {
 export async function hcKeys(terminal: string, keys: string[]): Promise<HcKeysResult> {
   // Flags before `--`, as for `send`: a key may be `-`.
   return hcJson<HcKeysResult>(["keys", terminal, "--json", "--", ...keys]);
+}
+
+export interface HcSendResult {
+  started?: boolean;
+  status?: string | null;
+  turn?: number;
+}
+
+/**
+ * `hc send --json -- <text>` untagged: paste the text as it is and press
+ * Enter, as a person typing it. Plain prompts go through `prompt`, tagged.
+ */
+export async function hcSendUntagged(terminal: string, text: string): Promise<HcSendResult> {
+  return hcJson<HcSendResult>(["send", terminal, "--json", "--", text], {
+    untagged: true,
+    timeoutMs: 30_000,
+  });
 }
 
 export async function hcGet(terminal: string): Promise<HcTerminal> {

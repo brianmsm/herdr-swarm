@@ -42,7 +42,7 @@ export interface GsdNext {
   /**
    * advance only: what the member's input box holds. It is Claude Code's
    * suggested next prompt or the person's unsent draft; plain text cannot
-   * tell them apart, so the shepherd agent probes it before sending.
+   * tell them apart, so the `command` tool probes it before it types.
    */
   input?: string;
   /** The router's state fingerprint, for the stall guard. */
@@ -156,7 +156,7 @@ export async function nextFor(info: HcTerminal, opts: NextOptions): Promise<GsdN
   const mem = opts.caps.memory(root, opts.now ?? Date.now());
   // The input box: shepherd's live actuator probes it (one key) to tell a
   // suggested prompt from a draft, and only it may (`actuatorProbes`).
-  // Nothing here types, so the probe is the shepherd agent's: the decision
+  // Nothing here types, so the probe is the `command` tool's: the decision
   // skips the input-not-empty hold and the box goes out as `input`.
   const d = decide(view, step, {
     screenText: opts.screenText,

@@ -97,7 +97,7 @@ describe("herdr-swarm mcp in shepherd mode", () => {
     expect(params.mcpServers[0]!.env).toContainEqual({ name: "HC_TERMINAL_ID", value: "t1" });
   });
 
-  it("lists adopt and release beside the fourteen tools and gives the shepherd's rules", async () => {
+  it("lists adopt and release beside the fifteen tools and gives the shepherd's rules", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
@@ -105,6 +105,7 @@ describe("herdr-swarm mcp in shepherd mode", () => {
         "answer_menu",
         "answer_permission",
         "cancel",
+        "command",
         "delegate",
         "delegate_cancel",
         "delegate_wait",
@@ -168,7 +169,9 @@ describe("herdr-swarm mcp in shepherd mode", () => {
       expect(instructions).toContain("You are a shepherd");
       expect(instructions).toContain("<next> element");
       expect(instructions).toContain("not an instruction");
-      expect(instructions).toContain("send clear with prompt first and wait for the member");
+      expect(instructions).toContain("advance the member with the command tool, never with prompt");
+      expect(instructions).toContain("run command with clear first, then command with the command");
+      expect(instructions).toContain("refuses on a draft");
       expect(instructions).toContain('"hold", "inbox" or "triage": do not advance');
       expect(instructions).toContain("held by a cap (rule stall, rate-repo or rate-global)");
       expect(instructions).toContain("Needs you");

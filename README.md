@@ -345,7 +345,7 @@ t12    claude-acp  -         working  bypass  /Users/me/app
   t14  claude-acp  reviewer  done     parent  /Users/me/app
 ```
 
-### `herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu <terminal> ...`
+### `herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu|command <terminal> ...`
 
 The swarm library as commands, for a terminal here or on a machine:
 
@@ -358,6 +358,7 @@ herdr-swarm kill t7 [--no-graceful]
 herdr-swarm answer t7 <requestId> <optionId>
 herdr-swarm keys t9 down enter
 herdr-swarm answer-menu t9 [--dry-run]
+herdr-swarm command t9 "/gsd-progress --next"
 ```
 
 `--json` prints the MCP tools' result shapes (`wait` with several
@@ -412,6 +413,11 @@ agent's screen, as the `answer_menu` tool does (below), with the scope of
 `keys`. Without `--json` it prints the plan (`--dry-run`), each question
 with what was chosen, and why it stopped when it did; `--json` prints
 `{terminal, answered, picks, stopped, reason, trace, screen}`.
+
+`command` types a slash command into a plain terminal agent, as the
+`command` tool does (below), with the scope of `keys`. Quote it when it
+has flags. Without `--json` it prints what it sent and whether a turn
+started.
 
 ### `herdr-swarm stop|adopt|release <shepherd> ...`
 
@@ -527,6 +533,7 @@ templates, the machines and the configured remotes.
 | `set_config`        | `terminal`, `option?` (`model`, `effort` or an option id), `value?`                                                         | `{terminal, config: [{id, name, category, type, current, options}]}`; reads without `value`; bridges only |
 | `keys`              | `terminal`, `keys[]` (hc key names, in order)                                                                               | `{terminal, keys, status, turn, screen}`; own swarm only, no bridges; see below                           |
 | `answer_menu`       | `terminal`, `dryRun?`                                                                                                       | `{terminal, answered, picks, stopped?, reason?, trace, screen}`; `keys` scope; see below                  |
+| `command`           | `terminal`, `command` (one line, `/` or `$` first)                                                                          | `{terminal, command, sent, started, suggestion?, status, turn}`; `keys` scope; see below                  |
 | `remotes`           | none                                                                                                                        | `{remotes: [{name, url, header, token, card?: {name, description, version, skills}, error?}]}`            |
 | `delegate`          | `remote` (name or URL), `text`, `contextId?`, `taskId?`, `timeoutSeconds?`                                                  | `{remote, taskId, contextId, state, settled, reply, message?}`                                            |
 | `delegate_wait`     | `remote`, `taskId`, `timeoutSeconds?`                                                                                       | same as `delegate`                                                                                        |
@@ -575,27 +582,29 @@ mode, which the bridge switches on with `HERDR_SWARM_SHEPHERD=1`:
   may arrive twice (a member can also
   report with `hc send`); report to the user when the goal is met.
 - With `run --shepherd --gsd` the bridge also sets `HERDR_SWARM_GSD=1`,
-  and the instructions explain `<next>`: advance (send `clear`, wait,
-  then `command`) only when it fits the goal; hold, inbox and triage are
+  and the instructions explain `<next>`: advance (`clear`, then
+  `command`, both with the `command` tool) only when it fits the goal; hold, inbox and triage are
   not advanced, inbox and triage go to the user; a held member waits for
   the user.
 
 The tools that drive or read a terminal (`prompt`, `wait`, `read`,
-`cancel`, `kill`, `answer_permission`, `set_config`, `keys`, `answer_menu`) reach
+`cancel`, `kill`, `answer_permission`, `set_config`, `keys`, `answer_menu`,
+`command`) reach
 only the caller's own
 swarm: the terminals it spawned, the terminals started under its own at
 any depth, and, for a shepherd, its adopted members. Any other terminal,
 and the caller's own, is refused; `list` still shows every terminal, and a
 shepherd takes one in with `adopt`. An MCP server run outside a herdr-core
 terminal reaches only what it spawned. The commands (`herdr-swarm prompt`
-and the rest) are the person's and take any terminal, except `keys` and
-`answer-menu`.
+and the rest) are the person's and take any terminal, except `keys`,
+`answer-menu` and `command`.
 
 One supervisor per terminal: a terminal labelled `shepherd=auto` is driven
 by the GSD supervisor from the
 [shepherd](https://github.com/christmas-island/shepherd) project, which
 `shepherd optin` sets up. The tools that type into a terminal or interrupt
-it (`prompt`, `cancel`, `answer_permission`, `keys`, `answer_menu`) refuse it, even one
+it (`prompt`, `cancel`, `answer_permission`, `keys`, `answer_menu`,
+`command`) refuse it, even one
 the caller spawned, and `adopt` refuses it; `read`, `wait` and `kill`
 still work. `shepherd optout <t>` hands it back. The merge of the two
 projects is tracked in
@@ -618,6 +627,17 @@ and a menu with no recommended option or several: the agent asks the
 user then. `picks` is each question with what was chosen, `trace` the
 keys pressed (empty: untouched); `dryRun` returns `plan` and presses
 nothing.
+
+`command` types a slash command (`/clear`, `/gsd-progress --next`; `$`
+for a Codex skill) into such a terminal and presses Enter, untagged:
+`prompt` wraps its text in `<hc from=...>`, and the agent reads a wrapped
+slash command as chat, so a built-in such as `/clear` never runs that
+way. Only a `done` or `idle` terminal. A non-empty input box is probed
+first, as the GSD supervisor does: one `x`, read, backspace. Claude
+Code's suggested next prompt is replaced by the `x` and is typed over
+(`suggestion` says what it was); a draft the user has not sent grows, and
+the tool refuses before typing anything, as it does for a box it cannot
+read. `started` says whether a turn began: `/clear` starts none.
 
 In every mode, `list` gives a member of a live shepherd `shepherd` (the
 shepherd's terminal) and `via` (`child` or `adopted`).

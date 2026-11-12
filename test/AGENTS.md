@@ -13,7 +13,9 @@
 - `helpers.ts` also has `DIALOG`, a program that shows a dialog and prints
   the bytes typed at each Enter, for the `keys` tests, and `MENU`
   (`menuArgv`), a scripted Claude Code AskUserQuestion dialog that redraws
-  on each key, for the `answer_menu` tests.
+  on each key, for the `answer_menu` tests, and `INPUT_BOX`
+  (`inputBoxArgv`), Claude Code's input box holding a suggestion or a
+  draft, for the `command` tests.
 - `fake-hc.ts`: `startFakeHc`: an in-process fake herdr-core plus the `hc`
   shim it writes into the sandbox's `bin/`. Simulates terminals, labels,
   templates and machines (`--on`, `machine/tX`, `exec`, `file write`,
@@ -21,7 +23,8 @@
   program that reports no status within `fake.settings.statusWaitMs` gets
   `first_message: {sent: false, reason}` and never its first message.
   `hc keys` types each key's bytes and records its name in the terminal's
-  `keys`. Serves
+  `keys`. `hc send` wraps the text in `<hc from=...>` only when the caller has
+  an `HC_TERMINAL_ID`, as hc does. Serves
   `hc events` as a stream fed by every change it makes, and finishes a
   killed or exited terminal's descendants. `fake.eventStreams()` lists the
   open streams; `fake.endEventStreams()` cuts them like a core restart.
@@ -40,7 +43,8 @@
   adopt and release over the socket, the `stop|adopt|release` commands;
   `--gsd` refused without `--shepherd`; and the event prompt's text,
   `<next>` included.
-- `swarm.test.ts`: the swarm library and `ls` against the fake hc.
+- `swarm.test.ts`: the swarm library and `ls` against the fake hc,
+  `command` (untagged send, the input-box probe) included.
 - `mcp.test.ts`: the MCP server through an MCP client over stdio.
   `mcp-shepherd.test.ts`: the same in shepherd mode, as the agent of a
   real `--shepherd` bridge: the tool list, the instructions, the `spawn`

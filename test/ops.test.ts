@@ -5,7 +5,15 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { formatWait } from "../src/ops.ts";
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
-import { CLI, DIALOG, makeSandbox, menuArgv, sleep, type Sandbox } from "./helpers.ts";
+import {
+  CLI,
+  DIALOG,
+  inputBoxArgv,
+  makeSandbox,
+  menuArgv,
+  sleep,
+  type Sandbox,
+} from "./helpers.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -204,6 +212,25 @@ describe("the CLI ops", () => {
     await fake.cli(["kill", stranger]);
   }, 20_000);
 
+  it("command types a slash command untagged, with the keys scope", async () => {
+    const t = (await fake.run(inputBoxArgv("/gsd-progress --next", true), ["--no-notify"], "t1"))
+      .address as string;
+    for (let i = 0; i < 50 && fake.get(t)?.status?.state !== "done"; i++) await sleep(50);
+    const plain = await execFileAsync(process.execPath, [CLI, "command", t, "/clear"], { env });
+    expect(plain.stdout).toBe(`sent /clear to ${t} (no turn started)\n`);
+    expect(fake.get(t)!.keys).toEqual(["x", "backspace"]);
+    const sent = (await op("command", t, "/gsd-progress --next")) as Record<string, unknown>;
+    expect(sent).toMatchObject({ terminal: t, command: "/gsd-progress --next", started: true });
+    expect(fake.get(t)!.output).toContain('submitted "/gsd-progress --next"');
+    expect(fake.get(t)!.output).not.toContain("<hc from");
+    const stranger = (await fake.run(inputBoxArgv(), ["--no-notify"])).address as string;
+    await expect(
+      execFileAsync(process.execPath, [CLI, "command", stranger, "/clear"], { env }),
+    ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("is not in your swarm") });
+    await fake.cli(["kill", t]);
+    await fake.cli(["kill", stranger]);
+  }, 20_000);
+
   it("rejects bad arguments with the usage and exit 1", async () => {
     for (const args of [
       ["keys", "t2"],
@@ -212,6 +239,7 @@ describe("the CLI ops", () => {
       ["config", "t2", "model", "large", "extra"],
       ["answer-menu"],
       ["answer-menu", "t2", "t3"],
+      ["command", "t2"],
       ["prompt", "t2"],
       ["wait"],
       ["read"],

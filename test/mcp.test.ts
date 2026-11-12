@@ -78,13 +78,14 @@ afterAll(async () => {
 });
 
 describe("herdr-swarm mcp", () => {
-  it("lists the fourteen tools and tells the agent its terminal, agents, templates and remotes", async () => {
+  it("lists the fifteen tools and tells the agent its terminal, agents, templates and remotes", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
         "answer_menu",
         "answer_permission",
         "cancel",
+        "command",
         "delegate",
         "delegate_cancel",
         "delegate_wait",

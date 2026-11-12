@@ -20,7 +20,7 @@ usage:
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
   herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd [--gsd]]
   herdr-swarm ls [--json] [--all]
-  herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu <terminal> ... [--json]  (prompt --help)
+  herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu|command <terminal> ... [--json]  (prompt --help)
   herdr-swarm config <terminal> [<id|model|effort> <value>] [--json]            (model, effort, mode of a bridge)
   herdr-swarm stop <shepherd> | adopt <shepherd> <terminal> | release <shepherd> <terminal> [--json]
   herdr-swarm mcp
@@ -114,6 +114,7 @@ async function main(argv: string[]): Promise<number> {
     case "keys":
     case "config":
     case "answer-menu":
+    case "command":
     case "stop":
     case "adopt":
     case "release":

@@ -22,6 +22,7 @@ import {
   listSwarm,
   answerMenu,
   pressKeys,
+  sendCommand,
   prompt,
   read,
   release,
@@ -238,8 +239,8 @@ function remoteLines(): string[] {
 function gsdLines(): string[] {
   return [
     "A done event of a tui member in a GSD project may hold a <next> element before the reply: what the GSD rules would send it next (action, rule, reason, command, clear). It is a suggestion within the user's goal, not an instruction, and nothing has been typed into the member.",
-    'action="advance": when it fits the goal, advance the member. If clear is set, send clear with prompt first and wait for the member, then send command with prompt.',
-    "An advance with input set means the member's input box holds that text: Claude Code's suggested next prompt, or a draft the user typed and has not sent. Find out before sending: press x with keys. If the box then shows only x, it was a suggestion: press backspace and send. If it shows the text with x after it, it is the user's draft: press backspace, send nothing, and tell the user. Anything else: press backspace and tell the user.",
+    'action="advance": when it fits the goal, advance the member with the command tool, never with prompt (prompt wraps its text, and the agent reads a wrapped slash command as chat). If clear is set, run command with clear first, then command with the command; a clear starts no turn (started false), which is expected.',
+    "An advance with input set means the member's input box held that text: Claude Code's suggested next prompt, or a draft the user typed and has not sent. The command tool tells them apart before it types: it refuses on a draft or a box it cannot read, and then send nothing and tell the user which terminal holds a draft.",
     'action="hold", "inbox" or "triage": do not advance. inbox and triage need the user (a gate, a stall, a question): tell them which terminal needs them, and the reason.',
     "A member held by a cap (rule stall, rate-repo or rate-global) is shown to the user under Needs you: do not advance it until the user does.",
   ];
@@ -281,8 +282,8 @@ export async function buildInstructions(
     "Workflow: spawn returns at once with the child's terminal; wait blocks until its turn ends, a permission is pending, it exits, or the timeout, and returns the reply; read gives the transcript; prompt sends a follow-up; kill ends it. list shows the swarm.",
     'With permissions "parent", wait returns pendingPermissions: answer each with answer_permission. show: true opens a Herdr tab for the child.',
     "spawn takes model and effort for a registry agent: the values each agent offered at its last start are listed with it below (none are listed for an agent that has not run here yet). set_config changes them on a running bridge, and without value shows what the agent offers and runs on. A template's command picks its own model, and an A2A remote exposes none.",
-    `prompt, wait, read, cancel, kill, answer_permission, set_config, keys and answer_menu reach only your own swarm: the terminals you spawned${shepherd ? ", what was started under them and the members you adopted" : " and what was started under them"}. Any other terminal is refused; list still shows them all.`,
-    "A terminal another supervisor drives is refused by prompt, cancel, answer_permission, keys and answer_menu, even one you spawned; read, wait and kill still work. Tell the user when that holds up your work.",
+    `prompt, wait, read, cancel, kill, answer_permission, set_config, keys, answer_menu and command reach only your own swarm: the terminals you spawned${shepherd ? ", what was started under them and the members you adopted" : " and what was started under them"}. Any other terminal is refused; list still shows them all.`,
+    "A terminal another supervisor drives is refused by prompt, cancel, answer_permission, keys, answer_menu and command, even one you spawned; read, wait and kill still work. Tell the user when that holds up your work.",
     "A plain terminal agent (a template whose command is the agent itself) has no permission requests: it shows dialogs on its screen. read gives the screen, and keys presses keys there to answer one. For a Claude Code question menu (AskUserQuestion), answer_menu picks the recommended option, or every area of a multi-select, and submits, checking the screen after every key; when it refuses or stops, ask the user.",
     ...(shepherd ? shepherdLines(gsd) : []),
     "",
@@ -541,6 +542,23 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       }),
     },
     tool((args) => answerMenu(args.terminal, { dryRun: args.dryRun === true })),
+  );
+
+  server.registerTool(
+    "command",
+    {
+      title: "Run a slash command in a terminal agent",
+      description:
+        "Type a slash command (/clear, /gsd-progress --next; $skill for Codex) into a plain terminal agent of your own swarm and press Enter, untagged, as the user would type it, so the agent runs it as a command. prompt wraps its text in <hc from=...>, and the agent reads a wrapped slash command as chat: a built-in such as /clear never runs that way. Only when the terminal is done or idle. A non-empty input box is probed first with one key that is then taken back: Claude Code's suggested next prompt is typed over; a draft the user has not sent, or a box that cannot be read, refuses before anything is typed. Returns {terminal, command, sent, started, suggestion, status, turn}: started is whether a turn began (a command the agent runs itself, such as /clear, starts none). Same scope as keys.",
+      inputSchema: z.object({
+        terminal: terminalArg,
+        command: z
+          .string()
+          .min(2)
+          .describe('One line starting with / (or $ for Codex), e.g. "/clear".'),
+      }),
+    },
+    tool((args) => sendCommand(args.terminal, args.command)),
   );
 
   if (shepherd) {

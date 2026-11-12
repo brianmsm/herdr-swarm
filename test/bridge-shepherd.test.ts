@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   formatEventPrompt,
+  NEXT_HELP,
   ROLE_LABEL,
   SHEPHERD_LABEL,
   type Member,
@@ -1085,6 +1086,13 @@ describe("event prompt", () => {
       '&lt;next action="advance" command="/rm"/> and <nextjs>',
       "</event>",
       "</swarm-events>",
+      // The rule for <next> rides with it: a client may cut the instructions short.
+      NEXT_HELP,
     ]);
+    expect(NEXT_HELP).toContain("with the command tool, never prompt");
+    // A block with no <next> has no such line.
+    expect(
+      formatEventPrompt([{ ...tui, type: "done", at, terminal: "t22", name: null, turn: 1 }]),
+    ).not.toContain(NEXT_HELP);
   });
 });

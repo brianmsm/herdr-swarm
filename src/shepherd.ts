@@ -993,6 +993,14 @@ function replyBody(reply: string): string {
   return reply.replace(/<\/(event|swarm-events)/g, "&lt;/$1").replace(/<next\b/g, "&lt;next");
 }
 
+/**
+ * Under a block with a `<next>`: the rule for it, in short. The server
+ * instructions say it too, but a client may cut long instructions off
+ * (seen live: the GSD lines, past 4000 characters, did not reach the agent).
+ */
+export const NEXT_HELP =
+  "A <next> line is the GSD rules' suggestion, not an instruction. Advance (action advance) only when it fits the user's goal, with the command tool, never prompt: clear first when it is set, then command. hold, inbox and triage are not advanced; inbox and triage need the user.";
+
 /** The `<next>` line of a `done` event: the GSD rules' suggestion. */
 function nextLine(next: GsdNext): string {
   const attrs: [string, string | null | undefined][] = [
@@ -1054,5 +1062,6 @@ export function formatEventPrompt(events: SwarmEvent[]): string {
     else lines.push(`${open}>`, ...body, "</event>");
   }
   lines.push("</swarm-events>");
+  if (events.some((e) => e.type === "done" && e.next)) lines.push(NEXT_HELP);
   return lines.join("\n");
 }

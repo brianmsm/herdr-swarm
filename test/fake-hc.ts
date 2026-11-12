@@ -1096,7 +1096,8 @@ class Core {
       throw new FakeError("condition", `${t.address} is not ${cond}`, "drop --if to send anyway");
     }
     const before = t.turn;
-    await this.paste(t, `<hc from="${caller ?? "hc"}">${text}</hc>`);
+    // hc wraps what a terminal sends (HC_TERMINAL_ID set); from outside one, the text goes as it is.
+    await this.paste(t, caller ? `<hc from="${caller}">${text}</hc>` : text);
     const started = await this.until(t, () => this.startedSince(t, before), STARTED_WAIT_MS);
     const result = { started, status: t.status?.state ?? null, turn: t.turn };
     return flags.bools.has("json") ? `${JSON.stringify(result)}\n` : `sent to ${t.address}\n`;
