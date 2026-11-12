@@ -53,6 +53,9 @@
   the mock's notifications against its `state`; the acp mod's `Model` and
   `eventSummary` (`mods/acp/bridge.js`) on the mock's event turns; the
   mock's `config.set` and both mods' `config` folding and `configOption`.
+- `gsd-*.test.ts`: `src/gsd` case for case against shepherd's Python
+  suites, with `gsd-helpers.ts` faking the runner and fs and the fixtures in
+  `fixtures/gsd/`; nothing runs git, node or python3.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`: unit suites.
 
 ## Conventions

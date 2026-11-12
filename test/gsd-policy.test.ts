@@ -1,0 +1,309 @@
+// Port of shepherd tests/test_policy.py, plus the policy-only cases of test_menu.py
+// (GoldenPolicy, DiscussionAreas).
+
+import { describe, expect, it } from "vitest";
+
+import {
+  ADVANCE,
+  ANSWER,
+  decide,
+  denyReason,
+  endsWithQuestion,
+  GOLDEN_REPLY,
+  HOLD,
+  INBOX,
+  isDiscussionMenu,
+  menuDeny,
+  menuOptions,
+  menuQuestion,
+  REPLY,
+  splitScreen,
+  TRIAGE,
+} from "../src/gsd/policy.ts";
+import {
+  GATE_APPROVAL,
+  GATE_HUMAN,
+  GATE_NONE,
+  makeStep,
+  type Gate,
+  type NextStep,
+} from "../src/gsd/types.ts";
+import { view } from "./gsd-helpers.ts";
+
+function step(
+  over: { gate?: Gate; command?: string | null; skill?: string | null; fp?: string } = {},
+): NextStep {
+  return makeStep({
+    workflow: "core",
+    root: "/tmp/demo",
+    situation: "executing",
+    gate: over.gate ?? GATE_NONE,
+    reason: "r",
+    command: over.command === undefined ? "/gsd-progress --next" : over.command,
+    skill: over.skill ?? null,
+    fingerprint: over.fp ?? "f1",
+  });
+}
+
+const CLEAN_SCREEN =
+  "⏺ Plan 03 complete. All tests pass.\n\n────────\n❯ \n────────\n  ⏵⏵ bypass permissions on\n";
+const QUESTION_SCREEN =
+  "⏺ Plan 03 complete.\n\nWant me to continue with plan 04?\n\n────────\n❯ \n────────\n";
+const MENU_SCREEN = "Which approach?\n❯ 1. Keep the index (Recommended)\n  2. Drop it\n";
+
+describe("decide", () => {
+  it("advances on a clean done", () => {
+    const d = decide(view(), step(), { screenText: CLEAN_SCREEN });
+    expect([d.action, d.command]).toEqual([ADVANCE, "/gsd-progress --next"]);
+  });
+
+  it("pause holds", () => {
+    expect(decide(view(), step(), { paused: true }).action).toBe(HOLD);
+  });
+
+  it("only done is acted on", () => {
+    for (const state of ["idle", "working", null]) {
+      expect(decide(view({ state }), step()).action, String(state)).toBe(HOLD);
+    }
+  });
+
+  it("blocked permission and auth go to the inbox", () => {
+    for (const kind of ["permission", "auth"]) {
+      const d = decide(view({ state: "blocked", kind, msg: "allow?" }), step());
+      expect(d.action, kind).toBe(INBOX);
+    }
+  });
+
+  it("a prod question is never triaged", () => {
+    const msg =
+      "Migration 443 runs on prod users at the next deploy. Approve it as designed? " +
+      "(Approve 443 as designed (Recommended) · Hold)";
+    const d = decide(view({ state: "blocked", kind: "question", msg }), step());
+    expect([d.action, d.rule]).toEqual([INBOX, "blocked-deny-pattern"]);
+  });
+
+  it("a routine question goes to triage", () => {
+    const d = decide(
+      view({ state: "blocked", kind: "question", msg: "Continue to plan 04?" }),
+      step(),
+    );
+    expect(d.action).toBe(TRIAGE);
+  });
+
+  it("an error goes to the inbox", () => {
+    expect(decide(view({ state: "error", msg: "boom" }), step()).action).toBe(INBOX);
+  });
+
+  it("gates go to the inbox with the command", () => {
+    for (const gate of [GATE_HUMAN, GATE_APPROVAL] as const) {
+      const d = decide(view(), step({ gate }));
+      expect([d.action, d.rule]).toEqual([INBOX, `gate-${gate}`]);
+      expect(d.command).toBe("/gsd-progress --next");
+    }
+  });
+
+  it("detects a stall", () => {
+    let h = { recentAdvanceFingerprints: ["f1", "f1"] };
+    expect(decide(view(), step({ fp: "f1" }), { history: h }).rule).toBe("stall");
+    h = { recentAdvanceFingerprints: ["f0", "f1"] };
+    expect(
+      decide(view(), step({ fp: "f1" }), { history: h, screenText: CLEAN_SCREEN }).action,
+    ).toBe(ADVANCE);
+  });
+
+  it("rate limits", () => {
+    expect(decide(view(), step(), { history: { advancesLastHourRepo: 6 } }).rule).toBe("rate-repo");
+    expect(decide(view(), step(), { history: { advancesLastHourGlobal: 20 } }).rule).toBe(
+      "rate-global",
+    );
+  });
+
+  it("a prose question is triaged", () => {
+    for (const screen of [QUESTION_SCREEN, MENU_SCREEN]) {
+      expect(decide(view(), step(), { screenText: screen }).rule).toBe("prose-question");
+    }
+  });
+
+  it("renders the Path skill per agent", () => {
+    const s = step({ command: null, skill: "gsd-path" });
+    expect(decide(view(), s, { screenText: CLEAN_SCREEN }).command).toBe("/gsd-path");
+    expect(decide(view({ app: "codex" }), s, { screenText: CLEAN_SCREEN }).command).toBe(
+      "$gsd-path",
+    );
+  });
+});
+
+// Modelled on real Claude Code screens captured 2026-11-04 (noren t1z, Didja t28), content
+// replaced.
+const SEP = "─".repeat(60);
+const FOOTER =
+  "  ⬆ /gsd-update │ Opus 5.5 │ v1.1 Web Client [██████░░░░] 69% · executing │ demo ░░ 8%\n" +
+  "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 1 agent\n" +
+  "                                     ✔ Update installed · /restart to apply\n";
+const DRAFT_SCREEN = `  5. Pending todos are listed above.\n✻ Cogitated for 46s · done 6:13 PM\n${SEP}\n❯ /gsd-discuss-phase 16.2\n${SEP}\n${FOOTER}`;
+const EMPTY_BOX_SCREEN = `  All five plans have summaries.\n✻ Baked for 38s\n${SEP}\n❯ \n${SEP}\n${FOOTER}`;
+const QUESTION_BOX_SCREEN = `  Plan 03 is done.\n  Should I start plan 04?\n${SEP}\n❯ \n${SEP}\n${FOOTER}`;
+
+describe("input box", () => {
+  it("split finds the draft", () => {
+    const { output, input } = splitScreen(DRAFT_SCREEN);
+    expect(input).toBe("/gsd-discuss-phase 16.2");
+    expect(output).not.toContain("bypass permissions");
+  });
+
+  it("a draft blocks the advance", () => {
+    const d = decide(view(), step(), { screenText: DRAFT_SCREEN });
+    expect([d.action, d.rule]).toEqual([HOLD, "input-not-empty"]);
+  });
+
+  it("an empty box advances", () => {
+    expect(splitScreen(EMPTY_BOX_SCREEN).input).toBe("");
+    expect(decide(view(), step(), { screenText: EMPTY_BOX_SCREEN }).action).toBe(ADVANCE);
+  });
+
+  it("the footer does not hide a question", () => {
+    expect(decide(view(), step(), { screenText: QUESTION_BOX_SCREEN }).rule).toBe("prose-question");
+  });
+
+  it("an unknown TUI has no input", () => {
+    expect(splitScreen("plain output\nno box here\n").input).toBeNull();
+  });
+});
+
+describe("heuristic", () => {
+  it("a numbered summary is not a menu", () => {
+    const screen =
+      "Where things stand:\n  1. Phase 16 done.\n  2. Todos filed.\n  3. Password rotation pending.\n✻ Cogitated for 46s · done 6:13 PM\n";
+    expect(endsWithQuestion(screen)).toBe(false);
+  });
+
+  it("a numbered menu after a question", () => {
+    const screen =
+      "How do you want to proceed?\n  1. Check first.\n  2. Run it now.\n  3. Go back.\n✻ Cogitated for 2m 10s · done\n";
+    expect(endsWithQuestion(screen)).toBe(true);
+  });
+
+  it("a question far above is ignored", () => {
+    const screen =
+      "Should I?\n" + Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n") + "\nDone.\n";
+    expect(endsWithQuestion(screen)).toBe(false);
+  });
+});
+
+// test_menu.py GoldenPolicy, without its actuator case (wants_clear is not ported).
+describe("golden policy", () => {
+  const goldenStep = () =>
+    makeStep({
+      workflow: "core",
+      root: "/r",
+      situation: "executing",
+      gate: GATE_NONE,
+      reason: "r",
+      command: "/gsd-progress --next",
+      phase: "2",
+      fingerprint: "fp",
+    });
+  const blocked = (msg: string) => view({ state: "blocked", kind: "question", msg });
+
+  it("a menu is answered on the golden path", () => {
+    const d = decide(
+      blocked("answer: How should I clear it? (Archive (Recommended) · Bypass once with --force)"),
+      goldenStep(),
+      { golden: true },
+    );
+    expect([d.action, d.rule]).toEqual([ANSWER, "golden-menu"]);
+  });
+
+  it("off the golden path nothing changes", () => {
+    const d = decide(blocked("answer: Which fruit? (Apple · Banana (Recommended))"), goldenStep());
+    expect(d.action).toBe(TRIAGE);
+  });
+
+  it("a never-auto question still goes to the inbox", () => {
+    const d = decide(
+      blocked("answer: Run the prod migration now? (Yes (Recommended) · No)"),
+      goldenStep(),
+      { golden: true },
+    );
+    expect(d.rule).toBe("blocked-deny-pattern");
+  });
+
+  it("a sibling and a moved branch hold answers", () => {
+    const msg = "answer: Which fruit? (Apple · Banana (Recommended))";
+    expect(decide(blocked(msg), goldenStep(), { golden: true, sibling: "t2 busy" }).rule).toBe(
+      "sibling-active",
+    );
+    expect(decide(blocked(msg), goldenStep(), { golden: true, branchMoved: "moved" }).rule).toBe(
+      "branch-moved",
+    );
+  });
+
+  it("prose with a recommended option gets the reply", () => {
+    const sep = "─".repeat(40);
+    const screen = `Continue to plan 04? (Yes (Recommended) / Stop)\n${sep}\n❯ \n${sep}\n`;
+    const d = decide(view(), goldenStep(), { screenText: screen, golden: true });
+    expect([d.action, d.command]).toEqual([REPLY, GOLDEN_REPLY]);
+    const plain = `Which database should we use?\n${sep}\n❯ \n${sep}\n`;
+    expect(decide(view(), goldenStep(), { screenText: plain, golden: true }).action).toBe(TRIAGE);
+  });
+
+  it("msg helpers", () => {
+    const msg = "answer: Which fruit? (Apple · Banana (Recommended) · Cherry)";
+    expect(menuQuestion(msg)).toBe("Which fruit?");
+    expect(menuOptions(msg)).toEqual(["Apple", "Banana (Recommended)", "Cherry"]);
+  });
+});
+
+// test_menu.py DiscussionAreas, the policy cases (the answerer's are step 2).
+describe("discussion areas (D13b)", () => {
+  it("detects discuss-phase area menus", () => {
+    const yes = [
+      "Which areas do you want to discuss for Phase 10 (Shared Identity & Allowlist Gate)?",
+      "Which areas do you want to discuss?",
+      "What gray areas should we discuss for the prod cutover phase?",
+      "Which topics do you want to discuss before planning?",
+    ];
+    const no = [
+      "Beyond signature, iss, aud and exp, which tokens should be rejected outright?",
+      "Deploy to production now?",
+      "Which area should the migration touch first?",
+      "Which fruit?",
+    ];
+    for (const q of yes) {
+      expect(isDiscussionMenu(q), q).toBe(true);
+      expect(menuDeny(q.replace("Phase 10", "the prod token phase")), q).toBeNull();
+    }
+    for (const q of no) expect(isDiscussionMenu(q), q).toBe(false);
+    expect(menuDeny("Deploy to production now?")).toBe("Deploy");
+  });
+
+  it("the policy answers an area menu naming prod", () => {
+    const st = makeStep({
+      workflow: "core",
+      root: "/r",
+      situation: "discussing",
+      gate: GATE_NONE,
+      reason: "r",
+      command: "/gsd-progress --next",
+      phase: "10",
+      fingerprint: "fp",
+    });
+    const msg =
+      "answer: Which areas do you want to discuss for Phase 14 (prod cutover)? (Token trust rules · Rollback)";
+    const d = decide(view({ state: "blocked", kind: "question", msg }), st, { golden: true });
+    expect([d.action, d.rule]).toEqual([ANSWER, "golden-menu"]);
+  });
+});
+
+// Not in the Python suite: Python's `\b` and `\w` are Unicode-aware, so a never-auto word glued
+// to a non-ASCII letter is not a word, and one inside a non-ASCII word is not matched either.
+describe("deny pattern word boundaries", () => {
+  it("follows Python's Unicode word rules", () => {
+    expect(denyReason("prodé")).toBeNull();
+    expect(denyReason("éprod")).toBeNull();
+    expect(denyReason("deployé now")).toBe("deployé");
+    expect(denyReason("go to prod.")).toBe("prod");
+    expect(denyReason("MERGE INTO MAIN")).toBe("MERGE INTO MAIN");
+    expect(denyReason("productive")).toBeNull();
+  });
+});

@@ -1,0 +1,51 @@
+{
+  "situation": "executing",
+  "recommended": "progress-next",
+  "summary": "Phase 4 of 7 · 0% · executing",
+  "signals": {
+    "current_phase": "04",
+    "total_phases": 7,
+    "status": "executing",
+    "progress": 0,
+    "has_planning": true,
+    "has_roadmap": true,
+    "git_dirty": true,
+    "git_unpushed": true,
+    "paused": false,
+    "blockers": [],
+    "has_git": true,
+    "verify_failed": false,
+    "stale_activity": false,
+    "roadmap_total_phases": 7,
+    "roadmap_completed_phases": null,
+    "milestone_phases": ["1", "2", "3", "4", "5", "6", "7"],
+    "state_commits_behind": 5,
+    "state_commit_stale": true
+  },
+  "actions": [
+    {
+      "id": "progress-next",
+      "label": "Advance to the next step",
+      "command": "/gsd-progress --next",
+      "recommended": true
+    },
+    {
+      "id": "execute-phase",
+      "label": "Continue executing phase 04",
+      "command": "/gsd-execute-phase",
+      "recommended": false
+    },
+    {
+      "id": "quick",
+      "label": "Quick task",
+      "command": "/gsd-quick",
+      "recommended": false
+    },
+    {
+      "id": "code-review",
+      "label": "Review recent work",
+      "command": "/gsd-code-review",
+      "recommended": false
+    }
+  ]
+}
