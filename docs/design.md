@@ -688,8 +688,9 @@ ignore.
 `herdr-swarm adopt <shepherd> <terminal>`, the MCP tool `adopt`, the mod's
 Adopt button). It is refused for the shepherd itself, for a finished
 terminal, for a terminal that has another live shepherd (it carries that
-shepherd's label, or is its child, which needs no label), and for a
-terminal on another machine: the label holds the shepherd's address as
+shepherd's label, or is its child, which needs no label), for a
+terminal the GSD supervisor drives (below), and for a terminal on another
+machine: the label holds the shepherd's address as
 its own machine writes it, and there `t7` names a different terminal,
 which could be a shepherd itself. A stale label is overwritten. Adoption
 buffers a `joined` event, so the agent learns about its new member. Once
@@ -798,7 +799,9 @@ covers a server run outside an hc terminal, whose children have no
 parent). Before that they took any terminal hc knows, so an agent could
 prompt or kill a terminal a person was working in. The caller's own
 terminal is refused. `list` is not scoped, and `adopt` is how a shepherd
-takes in a terminal from outside. The check is in the MCP server only:
+takes in a terminal from outside. A terminal the GSD supervisor drives
+is refused by the tools that type into it (see "One supervisor per
+terminal"). The check is in the MCP server only:
 the commands are the person's, the mods talk to the bridge socket, and
 `herdr-swarm` run on another machine through `hc exec` has no caller to
 check against. Like `keys`, it is a guard, not a sandbox.
@@ -807,6 +810,29 @@ There is one route, hc, also for a terminal on another machine
 (`hc keys machine/tX`); no remote op is involved, because the target is
 never a bridge. All agents get the tool, not only shepherds: any agent
 that spawns a TUI template can meet its dialog.
+
+### One supervisor per terminal
+
+The GSD supervisor of the shepherd project (christmas-island/shepherd, a
+daemon that advances GSD sessions from their state on disk) drives the
+terminals a person opts in with `shepherd optin`, which labels them
+`shepherd=auto`. Two supervisors on one terminal would both type into the
+same turn, and a lock would only take turns, so each side refuses what the
+other holds (#19, step 0):
+
+- here: `adopt` refuses a `shepherd=auto` terminal, and the tools that type
+  into a terminal or interrupt it (`prompt`, `cancel`, `answer_permission`,
+  `keys`) refuse it, even one the server spawned itself. `read`, `wait` and
+  `kill` are not refused: they do not compete for the turn, and a parent
+  may still end its child. The `keys` command goes through the same check;
+  the other commands are the person's and are not checked.
+- there: `shepherd optin` refuses a bridge (`herdr.swarm=acp`), a live
+  shepherd's child and a terminal whose `herdr.swarm.shepherd` label names a
+  live shepherd; its daemon holds a terminal that became one of these after
+  it was opted in.
+
+`shepherd optout <t>` removes the label and hands the terminal back. The
+plan to merge the GSD supervisor into this project is #19.
 
 ### Nested shepherds
 

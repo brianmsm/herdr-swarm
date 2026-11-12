@@ -261,6 +261,7 @@ export async function buildInstructions(shepherd = shepherdMode()): Promise<stri
     'With permissions "parent", wait returns pendingPermissions: answer each with answer_permission. show: true opens a Herdr tab for the child.',
     "spawn takes model and effort for a registry agent: the values each agent offered at its last start are listed with it below (none are listed for an agent that has not run here yet). set_config changes them on a running bridge, and without value shows what the agent offers and runs on. A template's command picks its own model, and an A2A remote exposes none.",
     `prompt, wait, read, cancel, kill, answer_permission, set_config and keys reach only your own swarm: the terminals you spawned${shepherd ? ", what was started under them and the members you adopted" : " and what was started under them"}. Any other terminal is refused; list still shows them all.`,
+    "A terminal another supervisor drives is refused by prompt, cancel, answer_permission and keys, even one you spawned; read, wait and kill still work. Tell the user when that holds up your work.",
     "A plain terminal agent (a template whose command is the agent itself) has no permission requests: it shows dialogs on its screen. read gives the screen, and keys presses keys there to answer one.",
     ...(shepherd ? shepherdLines() : []),
     "",

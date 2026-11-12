@@ -566,6 +566,15 @@ describe("shepherd watcher", () => {
     expect(await w.watcher.adopt(taken)).toMatchObject({ terminal: taken, via: "adopted" });
     expect(fake.get(taken)!.labels[LABEL]).toBe(w.me);
 
+    // The GSD supervisor drives a terminal labelled shepherd=auto: one supervisor per terminal.
+    const driven = await probe();
+    await fake.cli(["label", driven, "shepherd=auto"]);
+    await expect(w.watcher.adopt(driven)).rejects.toThrow(
+      new RegExp(`${driven} is driven by the GSD supervisor.*shepherd optout ${driven}`),
+    );
+    expect(fake.get(driven)!.labels[LABEL]).toBeUndefined();
+    await fake.cli(["kill", driven]);
+
     // A child is a member already: nothing changes, no label.
     expect(await w.watcher.adopt(child)).toMatchObject({ terminal: child, via: "child" });
     expect(fake.get(child)!.labels[LABEL]).toBeUndefined();
