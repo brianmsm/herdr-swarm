@@ -676,6 +676,24 @@ describe("keys", () => {
     await expect(
       requireInSwarm(child, "read", { caller: null, own: new Set([child]) }),
     ).resolves.toBeUndefined();
+
+    // A terminal the GSD supervisor drives: nothing types into it, own or not; reading,
+    // waiting and killing stay allowed.
+    await fake.cli(["label", child, "shepherd=auto"]);
+    for (const tool of ["prompt", "cancel", "answer_permission", "keys"]) {
+      await expect(requireInSwarm(child, tool), tool).rejects.toThrow(
+        new RegExp(`${child} is driven by the GSD supervisor.*shepherd optout ${child}`),
+      );
+      await expect(
+        requireInSwarm(child, tool, { caller: null, own: new Set([child]) }),
+        tool,
+      ).rejects.toThrow(/driven by the GSD supervisor/);
+    }
+    for (const tool of ["read", "wait", "kill"]) {
+      await expect(requireInSwarm(child, tool), tool).resolves.toBeUndefined();
+    }
+    await fake.cli(["label", child, "shepherd="]);
+    await expect(requireInSwarm(child, "prompt")).resolves.toBeUndefined();
     for (const t of [grandchild, child, stranger]) await fake.cli(["kill", t]);
   });
 
@@ -705,6 +723,16 @@ describe("keys", () => {
     } finally {
       await fake.cli(["label", "t1", "herdr.swarm.role="]);
     }
+
+    // A terminal the GSD supervisor drives gets no keys, in the swarm or not.
+    const driven = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"], "t1"))
+      .address as string;
+    await fake.cli(["label", driven, "shepherd=auto"]);
+    await expect(pressKeys(driven, ["enter"])).rejects.toThrow(
+      /driven by the GSD supervisor.*shepherd optout/,
+    );
+    expect(fake.get(driven)!.keys ?? []).toEqual([]);
+    await fake.cli(["kill", driven]);
 
     // A bridge has no dialogs: its permissions go over its socket.
     const bridge = await bridgeWithEnv({});
