@@ -34,7 +34,13 @@ import {
 } from "./remote.ts";
 import type { Member } from "./shepherd.ts";
 import { buildSpawnArgs, buildTemplateArgs, type HcRunOptions } from "./spawn.ts";
-import { toolCallLine, type PermissionRequest, type State } from "./state.ts";
+import {
+  findConfigOption,
+  toolCallLine,
+  type ConfigOption,
+  type PermissionRequest,
+  type State,
+} from "./state.ts";
 import { errorMessage, sleep } from "./util.ts";
 
 export const CLIENT_NAME = "herdr-swarm mcp";
@@ -279,6 +285,10 @@ export interface SpawnChildOptions {
   outlive?: boolean;
   parent?: string;
   on?: string;
+  /** A value of the agent's model option (`--model`); a registry agent only. */
+  model?: string;
+  /** A value of the agent's thought-level option (`--effort`); a registry agent only. */
+  effort?: string;
 }
 
 export interface SpawnChildResult {
@@ -290,6 +300,11 @@ export interface SpawnChildResult {
   permissions: Permissions | null;
   template?: string;
   firstMessage?: Record<string, unknown>;
+  /** A local bridge: the model and effort it runs on; null when the agent has no such option. */
+  model?: string | null;
+  effort?: string | null;
+  /** A `model` or `effort` that was asked for and is not what the agent runs on. */
+  warnings?: string[];
 }
 
 interface HcRunJson {
@@ -306,6 +321,11 @@ export async function spawnChild(opts: SpawnChildOptions): Promise<SpawnChildRes
   }
   if (opts.permissions && opts.permissions !== "bypass" && opts.permissions !== "parent") {
     throw new Error(`permissions must be bypass or parent, not ${String(opts.permissions)}`);
+  }
+  if (opts.template && (opts.model || opts.effort)) {
+    throw new Error(
+      `model and effort apply to a registry agent only: the command of the template "${opts.template}" picks its own model`,
+    );
   }
   const parent = parentOn(opts.on, opts.parent);
   const common: HcRunOptions = {
@@ -329,11 +349,13 @@ export async function spawnChild(opts: SpawnChildOptions): Promise<SpawnChildRes
       agent: opts.agent,
       ...(opts.task !== undefined ? { task: opts.task } : {}),
       ...(opts.permissions ? { permissions: opts.permissions } : {}),
+      ...(opts.model ? { model: opts.model } : {}),
+      ...(opts.effort ? { effort: opts.effort } : {}),
       ...common,
     });
     const started = await hcJson<HcRunJson>(args);
-    const info = await waitForBridge(started.address);
-    return {
+    const { info, config } = await waitForBridge(started.address);
+    const result: SpawnChildResult = {
       terminal: started.address,
       agent: opts.agent,
       name: info.name ?? opts.name ?? null,
@@ -341,6 +363,24 @@ export async function spawnChild(opts: SpawnChildOptions): Promise<SpawnChildRes
       cwd: info.cwd ?? started.cwd ?? "",
       permissions: opts.permissions ?? "bypass",
     };
+    // A bridge on a machine is not asked: its start does not wait on an exec.
+    if (config) {
+      const warnings: string[] = [];
+      for (const key of ["model", "effort"] as const) {
+        const current = findConfigOption(config, key)?.current;
+        result[key] = typeof current === "string" ? current : null;
+        const wanted = opts[key];
+        if (wanted && wanted !== current) {
+          warnings.push(
+            `${key} ${wanted} was not set (${opts.agent} ${
+              current === undefined ? `has no ${key} option` : `runs on ${String(current)}`
+            }); set_config on ${started.address} lists what it offers`,
+          );
+        }
+      }
+      if (warnings.length > 0) result.warnings = warnings;
+    }
+    return result;
   }
 
   await requireTemplate(opts.template!, opts.on);
@@ -400,9 +440,12 @@ function permissionsLabel(info: HcTerminal | null): Permissions | null {
 /**
  * Poll until the bridge in `address` has published its port, then until its
  * session accepts prompts (the first `status` report), or until it exits.
+ * `config` is what a local bridge's session offers, read once it is ready.
  */
-async function waitForBridge(address: string): Promise<HcTerminal> {
-  if (isRemote(address)) return waitForRemoteBridge(address);
+async function waitForBridge(
+  address: string,
+): Promise<{ info: HcTerminal; config: ConfigOption[] | null }> {
+  if (isRemote(address)) return { info: await waitForRemoteBridge(address), config: null };
   const deadline = Date.now() + SPAWN_TIMEOUT_MS;
   let info: HcTerminal;
   for (;;) {
@@ -413,10 +456,20 @@ async function waitForBridge(address: string): Promise<HcTerminal> {
     await sleep(SPAWN_POLL_MS);
   }
   let first: FirstReport;
+  let config: ConfigOption[] | null = null;
   try {
-    first = await withBridge(info, (_client, hello, inbox) => {
-      if (hello.state.sessionId) return Promise.resolve({ status: hello.state.status });
-      return firstReport(inbox, Math.max(1000, deadline - Date.now()));
+    first = await withBridge(info, async (client, hello, inbox) => {
+      if (hello.state.sessionId) {
+        config = hello.state.config ?? [];
+        return { status: hello.state.status };
+      }
+      const report = await firstReport(inbox, Math.max(1000, deadline - Date.now()));
+      if (report && "status" in report && report.status.state !== "error") {
+        // The hello came before the session: what it offers is in the state by now.
+        const state = (await client.request("state").catch(() => null)) as State | null;
+        config = state?.config ?? [];
+      }
+      return report;
     });
   } catch (err) {
     const now = await hcGet(address).catch(() => info);
@@ -430,7 +483,7 @@ async function waitForBridge(address: string): Promise<HcTerminal> {
       `${address}: the agent failed to start: ${first.status.msg ?? "unknown reason"}`,
     );
   }
-  return info;
+  return { info, config };
 }
 
 /**
@@ -620,6 +673,108 @@ export async function pendingPermissions(terminal: string): Promise<PermissionRe
     }),
   );
   return remote === NO_SWARM ? [] : remote.pendingPermissions;
+}
+
+// ---- config -------------------------------------------------------------------------
+
+/** A bridge's session config options: `{terminal, config}`, the shape of the `config` command. */
+export interface ConfigResult {
+  terminal: string;
+  config: ConfigOption[];
+}
+
+function requireLiveBridge(terminal: string, info: HcTerminal): void {
+  if (!isBridge(info)) {
+    throw new Error(
+      `${terminal} is not a bridge: only an ACP agent under a bridge has config options (the command line of a plain terminal agent picks its model)`,
+    );
+  }
+  if (info.state === "finished") throw new Error(`${terminal} has finished`);
+}
+
+/**
+ * What the agent in `terminal` offers and runs on (model, effort, mode,
+ * ...). A bridge here over its socket, a bridge on a machine through
+ * `herdr-swarm config` there; nothing else has config options.
+ */
+export async function getConfig(terminal: string): Promise<ConfigResult> {
+  const info = await hcGet(terminal);
+  requireLiveBridge(terminal, info);
+  if (isRemote(terminal)) {
+    const remote = await remoteOp<ConfigResult>(terminal, "config");
+    return { terminal, config: remote.config };
+  }
+  const state = (await withBridge(info, (c) => c.request("state"))) as State;
+  // A bridge from before config options has no such field.
+  return { terminal, config: state.config ?? [] };
+}
+
+/**
+ * Set one config option of the agent in `terminal`. `key` is `model` or
+ * `effort` (found by category, since the option id differs per agent), an
+ * option id, or a category. Answers the full list afterwards.
+ */
+export async function setConfig(
+  terminal: string,
+  key: string,
+  value: string | boolean,
+): Promise<ConfigResult> {
+  const info = await hcGet(terminal);
+  requireLiveBridge(terminal, info);
+  if (isRemote(terminal)) {
+    const remote = await remoteOp<ConfigResult>(terminal, "config", ["--", key, String(value)]);
+    return { terminal, config: remote.config };
+  }
+  return withBridge(info, async (client) => {
+    const state = (await client.request("state")) as State;
+    const config = state.config ?? [];
+    const option = findConfigOption(config, key);
+    if (!option) {
+      const known = config.map((o) => o.id).join(", ");
+      throw new Error(
+        known
+          ? `${terminal} has no option ${key} (it has: ${known})`
+          : `${terminal}: the agent offers no config options`,
+      );
+    }
+    const res = (await client.request("config.set", {
+      id: option.id,
+      value: configValue(option, value),
+    })) as { config: ConfigOption[] };
+    return { terminal, config: res.config };
+  });
+}
+
+/** `value` as the option's type takes it: a command line gives a boolean option text. */
+function configValue(option: ConfigOption, value: string | boolean): string | boolean {
+  if (option.type !== "boolean" || typeof value === "boolean") return value;
+  const text = value.toLowerCase();
+  if (["true", "on", "yes", "1"].includes(text)) return true;
+  if (["false", "off", "no", "0"].includes(text)) return false;
+  throw new Error(`${option.id} takes true or false, not ${value}`);
+}
+
+/** `herdr-swarm config` text: one row per option, the current value and what else it offers. */
+export function formatConfig(config: ConfigOption[]): string {
+  if (config.length === 0) return "the agent offers no config options";
+  const rows = [
+    ["OPTION", "CATEGORY", "CURRENT", "VALUES"],
+    ...config.map((o) => [
+      o.id,
+      o.category ?? "-",
+      String(o.current),
+      o.type === "boolean" ? "true, false" : o.options.map((v) => v.value).join(", "),
+    ]),
+  ];
+  const widths = rows[0]!.map((_, i) => Math.max(...rows.map((r) => r[i]!.length)));
+  return rows
+    .map((row) =>
+      row
+        .map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!)))
+        .join("  ")
+        .trimEnd(),
+    )
+    .join("\n");
 }
 
 // ---- keys -----------------------------------------------------------------------------

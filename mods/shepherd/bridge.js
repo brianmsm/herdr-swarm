@@ -57,6 +57,14 @@ import { Buffer } from "buffer";
  * @property {number | null} [exitCode]
  * @property {string} [enrichError]
  */
+/** One value of a `select` config option; `group` is the name of the group the agent listed it under. */
+/** @typedef {{ value: string, name: string, description?: string, group?: string }} ConfigValue */
+/**
+ * One of the agent's session config options (`State.config`): its model, its
+ * effort (category `thought_level`), its mode. The id differs per agent; the
+ * category does not. A `boolean` option has no `options`.
+ * @typedef {{ id: string, name: string, category: string | null, type: "select" | "boolean", current: string | boolean, options: ConfigValue[] }} ConfigOption
+ */
 /** `State.shepherd`. */
 /** @typedef {{ paused: boolean, members: Member[], pending: number, events: ShepherdEvent[] }} Shepherd */
 /**
@@ -69,6 +77,7 @@ import { Buffer } from "buffer";
  * @property {Entry[]} transcript
  * @property {PermissionRequest[]} pendingPermissions
  * @property {string | null} error
+ * @property {ConfigOption[]} config the agent's config options; empty when it offers none
  * @property {Shepherd | null} [shepherd] null or missing when the bridge is not a shepherd
  */
 /** What `hello` says about the bridge. */
@@ -202,7 +211,24 @@ const EVENTS_MAX = 200;
 
 /** @returns {State} */
 export function emptyState() {
-  return { status: { state: "idle" }, turn: 0, running: false, queued: 0, transcript: [], pendingPermissions: [], error: null, shepherd: null };
+  return { status: { state: "idle" }, turn: 0, running: false, queued: 0, transcript: [], pendingPermissions: [], error: null, config: [], shepherd: null };
+}
+
+/** The config categories the console names by a word of its own. */
+/** @type {Record<string, string>} */
+const CONFIG_ALIASES = { model: "model", effort: "thought_level" };
+
+/**
+ * The option `key` names: `model` and `effort` by category (the option id
+ * differs per agent), else by id.
+ * @param {ConfigOption[] | null | undefined} config
+ * @param {string} key
+ * @returns {ConfigOption | undefined}
+ */
+export function configOption(config, key) {
+  const list = Array.isArray(config) ? config : [];
+  const category = CONFIG_ALIASES[key];
+  return (category ? list.find((o) => o?.category === category) : undefined) ?? list.find((o) => o?.id === key);
 }
 
 /**
@@ -218,7 +244,8 @@ export class Model {
   /** @param {Partial<State>} [state] the snapshot `hello` or `state` gave */
   reset(state) {
     /** @type {State} */
-    this.state = { ...emptyState(), ...state };
+    // An older bridge has no `config`.
+    this.state = { ...emptyState(), ...state, config: Array.isArray(state?.config) ? state.config : [] };
     /** @type {Shepherd} */
     this.shepherd = { paused: false, pending: 0, ...(this.state.shepherd ?? {}), members: [...(this.state.shepherd?.members ?? [])], events: [...(this.state.shepherd?.events ?? [])] };
     /** @type {string | null} */
@@ -292,6 +319,10 @@ export class Model {
         return true;
       case "permission.answered":
         s.pendingPermissions = s.pendingPermissions.filter((r) => r.requestId !== p.requestId);
+        return true;
+      case "config":
+        // The full list, sent whenever an option or its values changed.
+        s.config = Array.isArray(p.config) ? p.config : [];
         return true;
       case "shepherd.event": {
         /** @type {ShepherdEvent | undefined} */

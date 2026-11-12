@@ -53,6 +53,40 @@ async function op(...args: string[]): Promise<unknown> {
 }
 
 describe("the CLI ops", () => {
+  it("config prints a bridge's options and sets one", async () => {
+    const shown = (await op("config", "t2")) as {
+      terminal: string;
+      config: { id: string; category: string | null; current: unknown }[];
+    };
+    expect(shown.terminal).toBe("t2");
+    expect(shown.config.map((o) => [o.id, o.category, o.current])).toEqual([
+      ["model", "model", "medium"],
+      ["reasoning", "thought_level", "medium"],
+      ["mode", "mode", "normal"],
+      ["fast", "model_config", false],
+    ]);
+    const set = (await op("config", "t2", "effort", "high")) as typeof shown;
+    expect(set.terminal).toBe("t2");
+    expect(set.config.find((o) => o.id === "reasoning")!.current).toBe("high");
+    await op("config", "t2", "model", "large");
+
+    const table = await execFileAsync(process.execPath, [CLI, "config", "t2"], { env });
+    expect(table.stdout.split("\n").slice(0, 3)).toEqual([
+      "OPTION     CATEGORY       CURRENT  VALUES",
+      "model      model          large    small, medium, large",
+      "reasoning  thought_level  high     low, medium, high",
+    ]);
+    await expect(
+      execFileAsync(process.execPath, [CLI, "config", "t2", "model", "huge"], { env }),
+    ).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining("unknown value for model: huge"),
+    });
+    await expect(
+      execFileAsync(process.execPath, [CLI, "config", "t1"], { env }),
+    ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("t1 is not a bridge") });
+  }, 20_000);
+
   it("prompt, wait, answer, read, cancel and kill print the MCP tools' shapes", async () => {
     expect(await op("prompt", "t2", "ping")).toEqual({ turn: 1 });
     const blocked = (await op("wait", "t2", "--timeout", "10")) as Record<string, unknown>;
@@ -137,6 +171,9 @@ describe("the CLI ops", () => {
   it("rejects bad arguments with the usage and exit 1", async () => {
     for (const args of [
       ["keys", "t2"],
+      ["config"],
+      ["config", "t2", "model"],
+      ["config", "t2", "model", "large", "extra"],
       ["prompt", "t2"],
       ["wait"],
       ["read"],

@@ -15,12 +15,13 @@ import { VERSION } from "./version.ts";
 const USAGE = `herdr-swarm ${VERSION}
 
 usage:
-  herdr-swarm run <agent> [--cwd DIR] [--permissions bypass|parent] [--task TEXT] [--mode ID] [--name NAME] [--no-swarm-tools] [--shepherd]
+  herdr-swarm run <agent> [--cwd DIR] [--permissions bypass|parent] [--task TEXT] [--model VALUE] [--effort VALUE] [--mode ID] [--name NAME] [--no-swarm-tools] [--shepherd]
   herdr-swarm agents [--json]
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
-  herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--shepherd]
+  herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd]
   herdr-swarm ls [--json] [--all]
   herdr-swarm prompt|wait|read|cancel|kill|answer|keys <terminal> ... [--json]  (prompt --help)
+  herdr-swarm config <terminal> [<id|model|effort> <value>] [--json]            (model, effort, mode of a bridge)
   herdr-swarm stop <shepherd> | adopt <shepherd> <terminal> | release <shepherd> <terminal> [--json]
   herdr-swarm mcp
   herdr-swarm a2a start|stop|status|serve|remotes|card|send|task|cancel ... (a2a --help)
@@ -56,6 +57,8 @@ async function main(argv: string[]): Promise<number> {
           permissions: { type: "string" },
           task: { type: "string" },
           mode: { type: "string" },
+          model: { type: "string" },
+          effort: { type: "string" },
           name: { type: "string" },
           "swarm-tools": { type: "boolean" },
           shepherd: { type: "boolean" },
@@ -69,6 +72,8 @@ async function main(argv: string[]): Promise<number> {
         permissions: permissions(values.permissions),
         ...(values.task !== undefined ? { task: values.task } : {}),
         ...(values.mode !== undefined ? { mode: values.mode } : {}),
+        ...(values.model ? { model: values.model } : {}),
+        ...(values.effort ? { effort: values.effort } : {}),
         ...(values.name !== undefined ? { name: values.name } : {}),
         ...(values["swarm-tools"] !== undefined ? { swarmTools: values["swarm-tools"] } : {}),
         ...(values.shepherd === true ? { shepherd: true } : {}),
@@ -98,6 +103,7 @@ async function main(argv: string[]): Promise<number> {
     case "kill":
     case "answer":
     case "keys":
+    case "config":
     case "stop":
     case "adopt":
     case "release":
@@ -128,6 +134,8 @@ async function main(argv: string[]): Promise<number> {
           tab: { type: "string" },
           on: { type: "string" },
           name: { type: "string" },
+          model: { type: "string" },
+          effort: { type: "string" },
           shepherd: { type: "boolean" },
         },
       });
@@ -144,6 +152,8 @@ async function main(argv: string[]): Promise<number> {
         ...(values.tab !== undefined ? { tab: values.tab } : {}),
         ...(values.on !== undefined ? { on: values.on } : {}),
         ...(values.name !== undefined ? { name: values.name } : {}),
+        ...(values.model ? { model: values.model } : {}),
+        ...(values.effort ? { effort: values.effort } : {}),
         ...(values.shepherd === true ? { shepherd: true } : {}),
       });
     }

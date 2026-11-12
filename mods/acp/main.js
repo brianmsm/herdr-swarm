@@ -3,9 +3,10 @@
 //
 // Props, one of:
 //   { terminal: "t9" }                      attach to the bridge in that terminal
-//   { spawn: { agent, task?, permissions?: "bypass" | "parent", cwd?, shepherd? } }
+//   { spawn: { agent, task?, permissions?: "bypass" | "parent", cwd?, shepherd?, model?, effort? } }
 //                                           start a bridge in this tab, then attach;
-//                                           `shepherd: true` starts it with --shepherd
+//                                           `shepherd: true` starts it with --shepherd,
+//                                           `model` and `effort` with --model and --effort
 //
 // The bridge's terminal is adopted by Herdr (labels herdr.space/herdr.tab) and
 // gets its own pane beside this one; its pane closes when the bridge exits.
@@ -13,7 +14,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView, EditorState, Editor, Popover, Scrollbar } from "gpui-base";
 import { terminals, focused, panes, theme, props, hc, home, readTextFile, shared, setShared, nextCommand, settings, run } from "herdr";
-import { Connection, Model, textOf, diffLines, eventSummary } from "./bridge.js";
+import { Connection, Model, textOf, diffLines, eventSummary, configOption } from "./bridge.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("gpui-kit").AsyncContext} AsyncContext */
@@ -32,12 +33,13 @@ import { Connection, Model, textOf, diffLines, eventSummary } from "./bridge.js"
 /** @typedef {import("./bridge.js").PlanEntry} PlanEntry */
 /** @typedef {import("./bridge.js").AvailableCommand} AvailableCommand */
 /** @typedef {import("./bridge.js").PermissionRequest} PermissionRequest */
+/** @typedef {import("./bridge.js").ConfigOption} ConfigOption */
 /** Theme colours are hex, which the colour setters want; `theme()` only says `string`. */
 /** @typedef {Record<string, import("gpui-kit").Color>} Theme */
 /** A row of `terminals()` (`hc ls --json`'s record, src/hc.ts `HcTerminal`): what the pane reads. */
 /** @typedef {{ address: string, state?: string, labels?: Record<string, string> }} Terminal */
 /** `props().spawn`: the bridge to start. */
-/** @typedef {{ agent: string, task?: string, permissions?: "bypass" | "parent", cwd?: string, shepherd?: boolean }} SpawnSpec */
+/** @typedef {{ agent: string, task?: string, permissions?: "bypass" | "parent", cwd?: string, shepherd?: boolean, model?: string, effort?: string }} SpawnSpec */
 /** @typedef {{ terminal?: string, spawn?: SpawnSpec }} Props */
 /** This copy's record in localStorage (`mine()`). */
 /** @typedef {{ space?: string, tab?: string, address?: string | null, closed?: boolean }} Mine */
@@ -96,6 +98,8 @@ export default class Acp extends View {
     this.editors = new Map(); // toolCallId -> { text, lines, state }
     /** @type {boolean} */
     this.modeOpen = false;
+    /** @type {"model" | "effort" | null} */
+    this.configOpen = null; // the header chip whose list of values is open
     this.pick = 0; // the highlighted slash command
     this.text = "";
     this.typing = false;
@@ -260,10 +264,12 @@ export default class Acp extends View {
     if (spec.agent === "mock" && !repo) throw new Error(`The mock needs the herdr-swarm repo, and ${REPO("~")} does not name it: run script/install in the repo.`);
     // The mock takes the flag too, so the event card and the console can be tried without an agent.
     const shepherd = spec.shepherd === true ? ["--shepherd"] : [];
+    // Nothing passed: the agent's own default.
+    const picked = [...(spec.model ? [`--model=${spec.model}`] : []), ...(spec.effort ? [`--effort=${spec.effort}`] : [])];
     const cmd =
       spec.agent === "mock"
-        ? ["zsh", "-lic", 'exec node "$@"', "zsh", `${repo}/${MOCK}`, `--permissions=${mode}`, ...shepherd, ...task]
-        : ["herdr-swarm", "run", spec.agent, `--permissions=${mode}`, ...shepherd, ...task];
+        ? ["zsh", "-lic", 'exec node "$@"', "zsh", `${repo}/${MOCK}`, `--permissions=${mode}`, ...picked, ...shepherd, ...task]
+        : ["herdr-swarm", "run", spec.agent, `--permissions=${mode}`, ...picked, ...shepherd, ...task];
     const r = await hc(["run", "--bg", "--json", "--label", `herdr.space=${space}`, "--label", `herdr.tab=${tab}`, `--cwd=${cwd}`, "--", ...cmd]);
     if (r.code !== 0) throw new Error((r.stderr || r.stdout || "hc run failed").trim());
     const address = /** @type {{ address?: string }} */ (JSON.parse(r.stdout)).address;
@@ -523,6 +529,7 @@ export default class Acp extends View {
     const list = this.matches(this.text);
     if (e.key === "escape") {
       if (this.modeOpen) this.modeOpen = false;
+      else if (this.configOpen) this.configOpen = null;
       else if (list.length) {
         this.input.set_value("");
         this.text = "";
@@ -598,10 +605,112 @@ export default class Acp extends View {
       .when(shepherd, (el) => el.child(div().id("acp-shepherd").flex_none().px(5).h(16).rounded(4).bg(`${t.accent}26`).text_size(10).font_semibold().text_color(t.accent).flex().items_center().tooltip("This agent is a shepherd: its members' events wake it.").child("shepherd")))
       .child(div().flex_1())
       .when(shepherd && !ended && Boolean(this.address), (el) => el.child(this.button("acp-console", "Console", t, () => this.openConsole())))
+      .when(!ended && this.picks(s, "model"), (el) => el.child(this.configPicker(t, s, "model")))
+      .when(!ended && this.picks(s, "effort"), (el) => el.child(this.configPicker(t, s, "effort")))
       .when(!ended && s.modes?.available?.length > 0, (el) => el.child(this.modePicker(t, s)))
       .when(!ended && s.running, (el) => el.child(this.button("acp-cancel", "Cancel", t, (cx) => this.send("cancel", {}, cx))))
       .when(!ended, (el) => el.child(this.button("acp-close", "Close", t, (cx) => this.closeBridge(cx))))
       .when(ended && Boolean(props()?.spawn), (el) => el.child(this.button("acp-restart", "Restart", t, (cx) => this.restart(cx), "primary")));
+  }
+
+  /**
+   * Whether the agent has a model (or effort) to pick: a chip is shown only then.
+   * @param {State} s
+   * @param {"model" | "effort"} key
+   */
+  picks(s, key) {
+    const o = configOption(s.config, key);
+    return Boolean(o) && o.type === "select" && o.options.length > 0;
+  }
+
+  /**
+   * A header chip with the agent's current model (or effort); a click opens
+   * the values it offers, and choosing one sends `config.set`.
+   * @param {Theme} t
+   * @param {State} s
+   * @param {"model" | "effort"} key
+   */
+  configPicker(t, s, key) {
+    const option = configOption(s.config, key);
+    const cur = option.options.find((v) => v.value === option.current);
+    const label = cur?.name ?? String(option.current);
+    const open = this.configOpen === key;
+    const trigger = h_flex()
+      .id(`acp-config-${key}`)
+      .h(22)
+      .px(8)
+      .gap(5)
+      .flex_none()
+      .max_w(150)
+      .items_center()
+      .rounded(11)
+      .border_1()
+      .border_color(open ? t.accent : t.border)
+      .text_size(11.5)
+      .text_color(t.muted)
+      .cursor_pointer()
+      .hover((h) => h.bg(t.hover).text_color(t.foreground))
+      .tooltip(`${option.name}: ${label}`)
+      .child(div().min_w(0).truncate().child(label))
+      .child(div().flex_none().text_size(9).child("▾"));
+    /** @type {string | undefined} */
+    let group;
+    return Popover.new(`acp-config-${key}-pop`)
+      .open(open)
+      .on_open_change((now, cx) => {
+        // Only its own closing: opening the other chip has already taken the slot.
+        if (now) this.configOpen = key;
+        else if (this.configOpen === key) this.configOpen = null;
+        cx.notify();
+      })
+      .trigger(trigger)
+      .content(
+        v_flex()
+          .id(`acp-config-${key}-list`)
+          .w(250)
+          .max_h(340)
+          .overflow_y_scroll()
+          .p(4)
+          .bg(t.popover)
+          .border_1()
+          .border_color(t.border)
+          .rounded(8)
+          .shadow_md()
+          .text_size(12.5)
+          .child(div().px(8).pt(3).pb(4).text_size(10.5).font_semibold().text_color(t.dim).child(option.name.toUpperCase()))
+          .children(
+            option.options.flatMap((v) => {
+              const row = v_flex()
+                .id(`acp-config-${key}-${v.value}`)
+                .px(8)
+                .py(5)
+                .rounded(6)
+                .cursor_pointer()
+                .hover((h) => h.bg(t.hover))
+                .on_click((_e, cx) => {
+                  this.configOpen = null;
+                  // The bridge answers the full list: another option's values can change with this one.
+                  this.send("config.set", { id: option.id, value: v.value }, cx, (r) => {
+                    const config = /** @type {{ config?: ConfigOption[] }} */ (r)?.config;
+                    if (Array.isArray(config)) this.model.state.config = config;
+                  });
+                  cx.notify();
+                })
+                .child(
+                  h_flex()
+                    .gap(6)
+                    .items_center()
+                    .child(div().w(12).flex_none().text_color(t.accent).child(v.value === option.current ? "✓" : ""))
+                    .child(div().min_w(0).truncate().text_color(t.foreground).child(v.name ?? v.value)),
+                )
+                .when(Boolean(v.description), (el) => el.child(div().pl(18).text_size(11).text_color(t.dim).child(v.description)));
+              // The agent's own grouping, as a heading where the group changes.
+              if (v.group === group) return [row];
+              group = v.group;
+              return v.group ? [div().px(8).pt(6).pb(2).text_size(10.5).text_color(t.dim).child(v.group), row] : [row];
+            }),
+          ),
+      );
   }
 
   /**

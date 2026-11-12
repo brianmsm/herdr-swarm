@@ -31,6 +31,15 @@ export function tokenFile(id: string): string {
   return path.join(tokenDir(), `${id}.token`);
 }
 
+/** Where bridges record what each registry agent offers (its session config options). */
+export function agentCacheDir(): string {
+  return path.join(tokenDir(), "agents");
+}
+
+export function agentCacheFile(agent: string): string {
+  return path.join(agentCacheDir(), `${agent.replace(/[^A-Za-z0-9._-]/g, "_")}.json`);
+}
+
 /** The A2A daemon's bearer token, shared by every `serve` on this machine. */
 export function a2aTokenFile(): string {
   return tokenFile("a2a");

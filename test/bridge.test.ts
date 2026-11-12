@@ -1,10 +1,11 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import type { AgentCache } from "../src/agents.ts";
 import { swarmMcpServer } from "../src/bridge.ts";
 import { parseReports } from "../src/osc.ts";
-import type { State } from "../src/state.ts";
+import type { ConfigOption, State } from "../src/state.ts";
 import { PASTE_END, PASTE_OFF, PASTE_ON, PASTE_START } from "../src/stdin.ts";
 import {
   CLI,
@@ -45,6 +46,227 @@ afterEach(async () => {
     await bridge.exited;
   }
   sb.cleanup();
+});
+
+/** `id: current` of every option, to compare a whole config at a glance. */
+function currents(config: ConfigOption[]): Record<string, string | boolean> {
+  return Object.fromEntries(config.map((o) => [o.id, o.current]));
+}
+
+describe("bridge config options", () => {
+  it("keeps the agent's options in its state, sets them with config.set and tells its clients", async () => {
+    bridge = await startBridge(sb, ["--permissions", "parent"]);
+    const { c } = await connectBridge(bridge);
+    const state = (await c.call("state")) as State;
+    expect(state.config).toEqual([
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        current: "medium",
+        // Groups are flattened; each value keeps its group's name.
+        options: [
+          { value: "small", name: "Small", description: "Quick answers", group: "Fast" },
+          { value: "medium", name: "Medium", group: "Fast" },
+          { value: "large", name: "Large", group: "Big" },
+        ],
+      },
+      {
+        id: "reasoning",
+        name: "Reasoning",
+        category: "thought_level",
+        type: "select",
+        current: "medium",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+        ],
+      },
+      {
+        id: "mode",
+        name: "Mode",
+        category: "mode",
+        type: "select",
+        current: "normal",
+        options: [
+          { value: "normal", name: "Normal" },
+          { value: "yolo", name: "YOLO" },
+        ],
+      },
+      {
+        id: "fast",
+        name: "Fast mode",
+        category: "model_config",
+        type: "boolean",
+        current: false,
+        options: [],
+      },
+    ]);
+
+    const from = c.received.length;
+    const set = (await c.call("config.set", { id: "model", value: "large" })) as {
+      config: ConfigOption[];
+    };
+    expect(currents(set.config)).toEqual({
+      model: "large",
+      reasoning: "medium",
+      mode: "normal",
+      fast: false,
+    });
+    const told = await c.notification("config", () => true, from);
+    expect((told.params as { config: ConfigOption[] }).config).toEqual(set.config);
+    expect(((await c.call("state")) as State).config).toEqual(set.config);
+
+    // A boolean option takes a boolean.
+    const fast = (await c.call("config.set", { id: "fast", value: true })) as {
+      config: ConfigOption[];
+    };
+    expect(currents(fast.config).fast).toBe(true);
+    await expect(c.call("config.set", { id: "fast", value: "yes" })).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringContaining("true or false"),
+    });
+
+    // The option the agent calls `reasoning` is its effort; over the socket it goes by id.
+    await c.call("config.set", { id: "reasoning", value: "high" });
+
+    await expect(c.call("config.set", { id: "nope", value: "x" })).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringContaining(
+        "unknown option: nope (known: model, reasoning, mode, fast)",
+      ),
+    });
+    await expect(c.call("config.set", { id: "model", value: "huge" })).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringContaining(
+        "unknown value for model: huge (offered: small, medium, large)",
+      ),
+    });
+    await expect(c.call("config.set", { value: "x" })).rejects.toMatchObject({ code: -32602 });
+
+    // The mode option and `modes.current` move together, whichever request changed it.
+    await c.call("config.set", { id: "mode", value: "yolo" });
+    let now = (await c.call("state")) as State;
+    expect(now.modes.current).toBe("yolo");
+    expect(currents(now.config)).toEqual({
+      model: "large",
+      reasoning: "high",
+      mode: "yolo",
+      fast: true,
+    });
+    const before = c.received.length;
+    await c.call("set_mode", { modeId: "normal" });
+    const moved = await c.notification("config", () => true, before);
+    expect(currents((moved.params as { config: ConfigOption[] }).config).mode).toBe("normal");
+    now = (await c.call("state")) as State;
+    expect(now.modes.current).toBe("normal");
+    expect(currents(now.config).mode).toBe("normal");
+    c.end();
+  });
+
+  it("takes a config_option_update from the agent", async () => {
+    bridge = await startBridge(sb, [], { FAKE_CONFIG_UPDATE_ON: "switch" });
+    const { c } = await connectBridge(bridge);
+    expect(currents(((await c.call("state")) as State).config).model).toBe("medium");
+    const from = c.received.length;
+    await c.call("prompt", { text: "switch please" });
+    const told = await c.notification("config", () => true, from);
+    expect(currents((told.params as { config: ConfigOption[] }).config).model).toBe("large");
+    await c.notification("turn.end");
+    expect(currents(((await c.call("state")) as State).config).model).toBe("large");
+    c.end();
+  });
+
+  it("sets --model, then --effort, before the session is published", async () => {
+    bridge = await startBridge(sb, ["--model", "large", "--effort", "high"], {
+      FAKE_SET_MODE_DELAY_MS: "200",
+    });
+    const { c, hello } = await connectBridge(bridge);
+    // A hello that already shows the session shows it on the model that was asked for.
+    const first = hello.state as unknown as State;
+    expect(first.sessionId === null || currents(first.config).model === "large").toBe(true);
+    const state = (await c.call("state")) as State;
+    expect(currents(state.config)).toEqual({
+      model: "large",
+      reasoning: "high",
+      mode: "yolo",
+      fast: false,
+    });
+    expect(state.modes.current).toBe("yolo");
+    expect(bridge.stdout()).not.toContain("not set");
+    c.end();
+  });
+
+  it("starts on the agent's default when a value is not offered or is refused", async () => {
+    // `small` has no `high`: the effort is checked against what the model left.
+    bridge = await startBridge(sb, ["--model", "small", "--effort", "high"]);
+    let { c } = await connectBridge(bridge);
+    expect(currents(((await c.call("state")) as State).config)).toMatchObject({
+      model: "small",
+      reasoning: "medium",
+    });
+    expect(bridge.stdout()).toContain(
+      "herdr-swarm: --effort high not set: fake does not offer it (offered: low, medium)",
+    );
+    c.end();
+    bridge.child.kill("SIGKILL");
+    await bridge.exited;
+
+    bridge = await startBridge(sb, ["--model", "huge"]);
+    ({ c } = await connectBridge(bridge));
+    const state = (await c.call("state")) as State;
+    expect(currents(state.config).model).toBe("medium");
+    expect(state.status).toEqual({ state: "idle" });
+    expect(bridge.stdout()).toContain(
+      "herdr-swarm: --model huge not set: fake does not offer it (offered: small, medium, large)",
+    );
+    c.end();
+    bridge.child.kill("SIGKILL");
+    await bridge.exited;
+
+    bridge = await startBridge(sb, ["--model", "large"], { FAKE_CONFIG_FAIL: "large" });
+    ({ c } = await connectBridge(bridge));
+    expect(currents(((await c.call("state")) as State).config).model).toBe("medium");
+    expect(bridge.stdout()).toContain(
+      "herdr-swarm: --model large not set: session/set_config_option model failed",
+    );
+    // The agent still runs.
+    await c.call("prompt", { text: "ping" });
+    expect((await c.notification("turn.end")).params).toEqual({ turn: 1, stopReason: "end_turn" });
+    c.end();
+  });
+
+  it("has an empty config for an agent that offers none", async () => {
+    bridge = await startBridge(sb, ["--model", "large"], { FAKE_NO_CONFIG: "1" });
+    const { c } = await connectBridge(bridge);
+    expect(((await c.call("state")) as State).config).toEqual([]);
+    expect(bridge.stdout()).toContain(
+      "herdr-swarm: --model large not set: fake offers no model option",
+    );
+    await expect(c.call("config.set", { id: "model", value: "large" })).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringContaining("unknown option: model (known: none)"),
+    });
+    c.end();
+  });
+
+  it("records what the agent offers in ~/.herdr/swarm/agents/<agent>.json", async () => {
+    const started = Date.now();
+    bridge = await startBridge(sb, ["--model", "large"]);
+    const { c } = await connectBridge(bridge);
+    const file = path.join(sb.home, ".herdr", "swarm", "agents", "fake.json");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    const cache = JSON.parse(readFileSync(file, "utf8")) as AgentCache;
+    expect(cache.agent).toBe("fake");
+    expect(cache.version).toBe("0.0.1");
+    expect(cache.at).toBeGreaterThanOrEqual(started);
+    // What session/new listed: the default model, not the one this bridge then set.
+    expect(currents(cache.config)).toMatchObject({ model: "medium", reasoning: "medium" });
+    expect(cache.config[0]!.options.map((v) => v.value)).toEqual(["small", "medium", "large"]);
+    c.end();
+  });
 });
 
 describe("bridge", () => {

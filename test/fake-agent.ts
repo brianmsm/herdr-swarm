@@ -7,7 +7,17 @@
  * fails the prompt (a session/prompt error) when it contains that text; FAKE_EXIT_ON=<text>
  * exits the process with code 3 when a prompt contains that text;
  * FAKE_SET_MODE_DELAY_MS=N makes session/set_mode take N ms;
- * FAKE_RECORD_FILE=path writes the session/new params there as JSON.
+ * FAKE_RECORD_FILE=path writes the session/new params there as JSON;
+ * FAKE_NO_CONFIG=1 offers no configOptions (session/set_config_option then
+ * fails); FAKE_CONFIG_FAIL=<value> fails session/set_config_option for that
+ * value; FAKE_CONFIG_UPDATE_ON=<text> switches the model to `large` and
+ * sends a config_option_update when a prompt contains that text.
+ *
+ * Its config options: `model` (category model; `small` and `medium` in the
+ * group Fast, `large` in the group Big), `reasoning` (category
+ * thought_level; low, medium, high, and without high while the model is
+ * `small`), `mode` (category mode; the session's modes) and the boolean
+ * `fast` (category model_config).
  */
 import { writeFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
@@ -17,6 +27,7 @@ import {
   ndJsonStream,
   PROTOCOL_VERSION,
   type AgentContext,
+  type SessionConfigOption,
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
 
@@ -26,6 +37,58 @@ const MODES = [
   { id: "yolo", name: "YOLO", description: "Never asks" },
 ];
 let mode = "normal";
+let model = "medium";
+let reasoning = "medium";
+let fast = false;
+const MODELS = ["small", "medium", "large"];
+
+function efforts(): string[] {
+  return model === "small" ? ["low", "medium"] : ["low", "medium", "high"];
+}
+
+function configOptions(): SessionConfigOption[] {
+  const value = (v: string) => ({ value: v, name: v[0]!.toUpperCase() + v.slice(1) });
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: model,
+      options: [
+        {
+          group: "fast",
+          name: "Fast",
+          options: [{ ...value("small"), description: "Quick answers" }, value("medium")],
+        },
+        { group: "big", name: "Big", options: [value("large")] },
+      ],
+    },
+    {
+      id: "reasoning",
+      name: "Reasoning",
+      category: "thought_level",
+      type: "select",
+      currentValue: reasoning,
+      options: efforts().map(value),
+    },
+    {
+      id: "mode",
+      name: "Mode",
+      category: "mode",
+      type: "select",
+      currentValue: mode,
+      options: MODES.map((m) => ({ value: m.id, name: m.name })),
+    },
+    {
+      id: "fast",
+      name: "Fast mode",
+      category: "model_config",
+      type: "boolean",
+      currentValue: fast,
+    },
+  ];
+}
 let turn = 0;
 let cancel: AbortController | null = null;
 
@@ -60,7 +123,29 @@ const app = agent({ name: "fake-agent" })
         availableCommands: [{ name: "help", description: "Show help" }],
       });
     }, 0);
-    return { sessionId: SESSION, modes: { currentModeId: mode, availableModes: MODES } };
+    return {
+      sessionId: SESSION,
+      modes: { currentModeId: mode, availableModes: MODES },
+      ...(process.env.FAKE_NO_CONFIG === "1" ? {} : { configOptions: configOptions() }),
+    };
+  })
+  .onRequest(methods.agent.session.setConfigOption, async ({ params, client }) => {
+    if (process.env.FAKE_NO_CONFIG === "1") throw new Error("no config options");
+    const { configId, value } = params;
+    if (process.env.FAKE_CONFIG_FAIL && value === process.env.FAKE_CONFIG_FAIL) {
+      throw new Error(`fake-agent refuses ${configId}=${String(value)}`);
+    }
+    if (configId === "fast" && typeof value === "boolean") fast = value;
+    else if (configId === "model" && typeof value === "string" && MODELS.includes(value)) {
+      model = value;
+      if (!efforts().includes(reasoning)) reasoning = "medium";
+    } else if (configId === "reasoning" && typeof value === "string" && efforts().includes(value)) {
+      reasoning = value;
+    } else if (configId === "mode" && MODES.some((m) => m.id === value)) {
+      mode = value as string;
+      await update(client, { sessionUpdate: "current_mode_update", currentModeId: mode });
+    } else throw new Error(`unknown config ${configId}=${String(value)}`);
+    return { configOptions: configOptions() };
   })
   .onRequest(methods.agent.session.setMode, async ({ params, client }) => {
     if (!MODES.some((m) => m.id === params.modeId))
@@ -85,6 +170,14 @@ const app = agent({ name: "fake-agent" })
     cancel = new AbortController();
     const signal = cancel.signal;
     const id = `tc-${turn}`;
+
+    if (process.env.FAKE_CONFIG_UPDATE_ON && text.includes(process.env.FAKE_CONFIG_UPDATE_ON)) {
+      model = "large";
+      await update(client, {
+        sessionUpdate: "config_option_update",
+        configOptions: configOptions(),
+      });
+    }
 
     if (process.env.FAKE_ECHO === "1") {
       await update(client, {

@@ -78,7 +78,7 @@ afterAll(async () => {
 });
 
 describe("herdr-swarm mcp", () => {
-  it("lists the thirteen tools and tells the agent its terminal, agents, templates and remotes", async () => {
+  it("lists the fourteen tools and tells the agent its terminal, agents, templates and remotes", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
@@ -93,6 +93,7 @@ describe("herdr-swarm mcp", () => {
         "prompt",
         "read",
         "remotes",
+        "set_config",
         "spawn",
         "wait",
       ].sort(),
@@ -109,7 +110,15 @@ describe("herdr-swarm mcp", () => {
     const instructions = client.getInstructions() ?? "";
     expect(instructions).not.toMatch(/shepherd|swarm-events/);
     expect(instructions).toContain("terminal t1");
-    expect(instructions).toContain("- fake");
+    // t1 has run the fake agent here: what it offered is listed with it.
+    expect(instructions).toContain(
+      "- fake (model: small, medium, large; effort: low, medium, high)",
+    );
+    expect(instructions).toContain("spawn takes model and effort for a registry agent");
+    expect(JSON.stringify(spawn.inputSchema)).toContain("The model the agent runs on");
+    expect(Object.keys((spawn.inputSchema as { properties: object }).properties)).toEqual(
+      expect.arrayContaining(["model", "effort"]),
+    );
     expect(instructions).toContain("- reviewer: Reviews code");
     expect(instructions).toContain("Machines (spawn with on");
     expect(instructions).toContain("- lab (connected): lab.fake");
@@ -215,6 +224,58 @@ describe("herdr-swarm mcp", () => {
     expect(fake.get("lab/t1")!.state).toBe("finished");
   }, 30_000);
 
+  it("spawns on a model and an effort, and reads and sets them with set_config", async () => {
+    const spawned = await call("spawn", { agent: "fake", model: "large", effort: "high" });
+    expect(spawned.isError).toBeFalsy();
+    const child = spawned.structuredContent as { terminal: string };
+    expect(child).toMatchObject({ agent: "fake", model: "large", effort: "high" });
+    expect(fake.get(child.terminal)!.argv).toEqual(
+      expect.arrayContaining(["--model=large", "--effort=high"]),
+    );
+    const terminal = child.terminal;
+    type Config = { terminal: string; config: { id: string; current: unknown }[] };
+    const current = (r: ToolResult): Record<string, unknown> =>
+      Object.fromEntries((r.structuredContent as Config).config.map((o) => [o.id, o.current]));
+
+    // Without value it reads: every option, or the one named.
+    const all = await call("set_config", { terminal });
+    expect(all.isError).toBeFalsy();
+    expect((all.structuredContent as Config).terminal).toBe(terminal);
+    expect(current(all)).toEqual({ model: "large", reasoning: "high", mode: "yolo", fast: false });
+    const one = await call("set_config", { terminal, option: "effort" });
+    expect(current(one)).toEqual({ reasoning: "high" });
+
+    const set = await call("set_config", { terminal, option: "model", value: "small" });
+    expect(set.isError).toBeFalsy();
+    // `small` has no `high`: the agent moved the effort, and the answer shows it.
+    expect(current(set)).toMatchObject({ model: "small", reasoning: "medium" });
+    expect(
+      current(await call("set_config", { terminal, option: "fast", value: true })),
+    ).toMatchObject({ fast: true });
+
+    const bad = await call("set_config", { terminal, option: "model", value: "huge" });
+    expect(bad.isError).toBe(true);
+    expect(text(bad)).toMatch(/unknown value for model: huge \(offered: small, medium, large\)/);
+    const unknown = await call("set_config", { terminal, option: "nope" });
+    expect(unknown.isError).toBe(true);
+    expect(text(unknown)).toMatch(/has no option nope/);
+    const noOption = await call("set_config", { terminal, value: "large" });
+    expect(text(noOption)).toMatch(/needs option with value/);
+
+    // A template's command picks its own model.
+    const template = await call("spawn", { template: "reviewer", model: "large" });
+    expect(template.isError).toBe(true);
+    expect(text(template)).toMatch(/template "reviewer" picks its own model/);
+    // A value the agent does not offer: the child runs on its default and the result says so.
+    const plain = await call("spawn", { agent: "fake", effort: "extreme" });
+    expect(plain.structuredContent).toMatchObject({ effort: "medium" });
+    expect((plain.structuredContent as { warnings: string[] }).warnings[0]).toMatch(
+      /^effort extreme was not set \(fake runs on medium\)/,
+    );
+    await call("kill", { terminal: (plain.structuredContent as { terminal: string }).terminal });
+    await call("kill", { terminal, graceful: false });
+  }, 30_000);
+
   it("returns isError results instead of throwing", async () => {
     const both = await call("spawn", { agent: "fake", template: "reviewer" });
     expect(both.isError).toBe(true);
@@ -280,6 +341,8 @@ describe("herdr-swarm mcp", () => {
       ["cancel", { terminal: stranger }],
       ["kill", { terminal: stranger }],
       ["answer_permission", { terminal: stranger, requestId: "r", optionId: "allow" }],
+      ["set_config", { terminal: stranger }],
+      ["set_config", { terminal: stranger, option: "model", value: "large" }],
     ];
     for (const [name, args] of calls) {
       const refused = await call(name, args);

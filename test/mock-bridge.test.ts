@@ -101,6 +101,79 @@ async function until(what: string, ok: () => boolean | Promise<boolean>): Promis
 }
 
 describe("tools/mock-bridge.mjs", () => {
+  it("offers a model and an effort, sets them with config.set and records what it offers", async () => {
+    interface Option {
+      id: string;
+      category: string | null;
+      current: string;
+      options: { value: string; group?: string }[];
+    }
+    const current = (config: Option[]): Record<string, string> =>
+      Object.fromEntries(config.map((o) => [o.id, o.current]));
+    const { c, hello } = await startMock(["--model", "large", "--effort=high"]);
+    const config = (hello.state as unknown as { config: Option[] }).config;
+    expect(config.map((o) => [o.id, o.category])).toEqual([
+      ["model", "model"],
+      ["effort", "thought_level"],
+      ["mode", "mode"],
+    ]);
+    expect(current(config)).toEqual({ model: "large", effort: "high", mode: "normal" });
+    expect(config[0]!.options.map((v) => v.group)).toContain("Pinned");
+
+    const set = (await c.call("config.set", { id: "model", value: "small" })) as {
+      config: Option[];
+    };
+    expect(current(set.config)).toEqual({ model: "small", effort: "high", mode: "normal" });
+    const told = await c.notification("config");
+    expect(current((told.params as { config: Option[] }).config).model).toBe("small");
+    await expect(c.call("config.set", { id: "nope", value: "x" })).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringContaining("unknown option: nope"),
+    });
+    await expect(c.call("config.set", { id: "model", value: "huge" })).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringContaining("unknown value for model: huge"),
+    });
+    // The mode option and the mode move together.
+    await c.call("config.set", { id: "mode", value: "yolo" });
+    await c.call("set_mode", { modeId: "normal" });
+    const state = (await c.call("state")) as { config: Option[]; modes: { current: string } };
+    expect(state.modes.current).toBe("normal");
+    expect(current(state.config)).toEqual({ model: "small", effort: "high", mode: "normal" });
+
+    // The mods' models fold the notification the way the bridge's state says.
+    for (const mod of ["acp", "shepherd"]) {
+      const { Model, configOption } = (await import(
+        pathToFileURL(path.join(ROOT, "mods", mod, "bridge.js")).href
+      )) as {
+        Model: new () => {
+          state: { config: Option[] };
+          reset(state: unknown): void;
+          apply(method: string, params: unknown): boolean;
+        };
+        configOption(config: Option[], key: string): Option | undefined;
+      };
+      const model = new Model();
+      model.reset(hello.state);
+      expect(configOption(model.state.config, "effort")!.id).toBe("effort");
+      expect(configOption(model.state.config, "model")!.current).toBe("large");
+      for (const m of c.received) if (m.method) model.apply(m.method, m.params);
+      expect(model.state.config).toEqual(state.config);
+      // A bridge from before config options: no chips, nothing thrown.
+      model.reset({});
+      expect(model.state.config).toEqual([]);
+      expect(configOption(model.state.config, "model")).toBeUndefined();
+    }
+
+    // Its defaults, whatever this run was started on.
+    const cache = JSON.parse(
+      readFileSync(path.join(sb.home, ".herdr", "swarm", "agents", "mock.json"), "utf8"),
+    ) as { agent: string; config: Option[] };
+    expect(cache.agent).toBe("mock");
+    expect(current(cache.config)).toEqual({ model: "default", effort: "default", mode: "normal" });
+    c.end();
+  });
+
   it("is not a shepherd without --shepherd", async () => {
     const { c, hello } = await startMock([]);
     expect(hello.bridge.shepherd).toBe(false);

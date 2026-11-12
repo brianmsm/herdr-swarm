@@ -92,7 +92,7 @@ describe("herdr-swarm mcp in shepherd mode", () => {
     expect(params.mcpServers[0]!.env).toContainEqual({ name: "HC_TERMINAL_ID", value: "t1" });
   });
 
-  it("lists adopt and release beside the thirteen tools and gives the shepherd's rules", async () => {
+  it("lists adopt and release beside the fourteen tools and gives the shepherd's rules", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
@@ -109,6 +109,7 @@ describe("herdr-swarm mcp in shepherd mode", () => {
         "read",
         "release",
         "remotes",
+        "set_config",
         "spawn",
         "wait",
       ].sort(),
@@ -119,6 +120,9 @@ describe("herdr-swarm mcp in shepherd mode", () => {
     });
     const spawn = tools.find((t) => t.name === "spawn")!;
     expect(JSON.stringify(spawn.inputSchema)).toContain("(default for an agent)");
+    expect(Object.keys((spawn.inputSchema as { properties: object }).properties)).toEqual(
+      expect.arrayContaining(["model", "effort"]),
+    );
 
     const instructions = client.getInstructions() ?? "";
     expect(instructions).toContain("terminal t1");
@@ -153,6 +157,16 @@ describe("herdr-swarm mcp in shepherd mode", () => {
     const free = await call("spawn", { agent: "fake", name: "free", permissions: "bypass" });
     expect(free.structuredContent).toMatchObject({ terminal: "t3", permissions: "bypass" });
     expect(fake.get("t3")!.labels["herdr.swarm.permissions"]).toBe("bypass");
+
+    // A shepherd picks its members' model and effort too, at the spawn and afterwards.
+    const picked = await call("spawn", { agent: "fake", name: "picked", model: "large" });
+    const terminal = (picked.structuredContent as { terminal: string }).terminal;
+    expect(picked.structuredContent).toMatchObject({ permissions: "parent", model: "large" });
+    const set = await call("set_config", { terminal, option: "effort", value: "low" });
+    expect(set.isError).toBeFalsy();
+    const config = (set.structuredContent as { config: { id: string; current: unknown }[] }).config;
+    expect(config.find((o) => o.id === "reasoning")!.current).toBe("low");
+    await call("kill", { terminal, graceful: false });
   }, 20_000);
 
   it("adopts and releases through its own bridge, and list marks the members", async () => {

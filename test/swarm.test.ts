@@ -11,8 +11,10 @@ import {
   answerPermission,
   cancel,
   FINISHED_MAX,
+  formatConfig,
   formatSwarm,
   formatTranscript,
+  getConfig,
   isBridge,
   kill,
   listSwarm,
@@ -20,6 +22,7 @@ import {
   requireInSwarm,
   prompt,
   read,
+  setConfig,
   spawnChild,
   wait,
   whoami,
@@ -118,6 +121,9 @@ describe("swarm library", () => {
       parent: "t1",
       cwd: sb.work,
       permissions: "bypass",
+      // What the bridge's session runs on, read once it was ready.
+      model: "medium",
+      effort: "medium",
     });
     const t = fake.get("t2")!;
     expect(t.argv.slice(0, 3)).toEqual(["herdr-swarm", "run", "fake"]);
@@ -300,6 +306,7 @@ describe("swarm library", () => {
       toolCalls: {},
       plan: null,
       modes: { available: [], current: null },
+      config: [],
       commands: [],
       pendingPermissions: [],
       lastStopReason: running ? null : "end_turn",
@@ -383,6 +390,91 @@ describe("swarm library", () => {
     await expect(spawnChild({})).rejects.toThrow(/exactly one/);
     await expect(spawnChild({ agent: "nope" })).rejects.toThrow(/unknown agent/);
   });
+
+  it("spawns an agent on a model and an effort, and says when one was not set", async () => {
+    const child = await spawnChild({ agent: "fake", model: "large", effort: "high" });
+    expect(child).toMatchObject({ agent: "fake", model: "large", effort: "high" });
+    expect(child.warnings).toBeUndefined();
+    const argv = fake.get(child.terminal)!.argv;
+    expect(argv.slice(0, 3)).toEqual(["herdr-swarm", "run", "fake"]);
+    expect(argv).toEqual(expect.arrayContaining(["--model=large", "--effort=high"]));
+    await kill(child.terminal, false);
+
+    // A value the agent does not offer: it runs on its default and the result says so.
+    const plain = await spawnChild({ agent: "fake", model: "huge" });
+    expect(plain).toMatchObject({ model: "medium", effort: "medium" });
+    expect(plain.warnings).toEqual([
+      `model huge was not set (fake runs on medium); set_config on ${plain.terminal} lists what it offers`,
+    ]);
+    await kill(plain.terminal, false);
+
+    // A template's command picks its own model: nothing is started.
+    const runs = fake.state.commands.filter((c) => c[0] === "run").length;
+    await expect(spawnChild({ template: "reviewer", model: "large" })).rejects.toThrow(
+      /template "reviewer" picks its own model/,
+    );
+    await expect(spawnChild({ template: "reviewer", effort: "high" })).rejects.toThrow(
+      /picks its own model/,
+    );
+    expect(fake.state.commands.filter((c) => c[0] === "run").length).toBe(runs);
+  }, 20_000);
+
+  it("reads and sets a running bridge's config, by alias, id or category", async () => {
+    const { terminal } = await spawnChild({ agent: "fake", permissions: "parent" });
+    const current = (r: { config: { id: string; current: string | boolean }[] }) =>
+      Object.fromEntries(r.config.map((o) => [o.id, o.current]));
+    const read0 = await getConfig(terminal);
+    expect(read0.terminal).toBe(terminal);
+    expect(current(read0)).toEqual({
+      model: "medium",
+      reasoning: "medium",
+      mode: "normal",
+      fast: false,
+    });
+
+    // `effort` is the option of category thought_level, whatever the agent calls it.
+    expect(current(await setConfig(terminal, "effort", "low")).reasoning).toBe("low");
+    expect(current(await setConfig(terminal, "model", "large")).model).toBe("large");
+    expect(current(await setConfig(terminal, "reasoning", "high")).reasoning).toBe("high");
+    expect(current(await setConfig(terminal, "thought_level", "medium")).reasoning).toBe("medium");
+    // A boolean option takes text from a command line.
+    expect(current(await setConfig(terminal, "fast", "on")).fast).toBe(true);
+    expect(current(await setConfig(terminal, "fast", false)).fast).toBe(false);
+    await expect(setConfig(terminal, "fast", "maybe")).rejects.toThrow(/true or false/);
+    expect(current(await getConfig(terminal))).toEqual({
+      model: "large",
+      reasoning: "medium",
+      mode: "normal",
+      fast: false,
+    });
+
+    await expect(setConfig(terminal, "nope", "x")).rejects.toThrow(
+      `${terminal} has no option nope (it has: model, reasoning, mode, fast)`,
+    );
+    await expect(setConfig(terminal, "model", "huge")).rejects.toThrow(
+      /unknown value for model: huge \(offered: small, medium, large\)/,
+    );
+
+    expect(formatConfig((await getConfig(terminal)).config).split("\n")).toEqual([
+      "OPTION     CATEGORY       CURRENT  VALUES",
+      "model      model          large    small, medium, large",
+      "reasoning  thought_level  medium   low, medium, high",
+      "mode       mode           normal   normal, yolo",
+      "fast       model_config   false    true, false",
+    ]);
+    expect(formatConfig([])).toBe("the agent offers no config options");
+    await kill(terminal, false);
+
+    // A plain terminal has no config options, and neither has a finished bridge.
+    const tui = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"], "t1"))
+      .address as string;
+    await expect(getConfig(tui)).rejects.toThrow(/is not a bridge/);
+    await expect(setConfig(tui, "model", "large")).rejects.toThrow(
+      /command line of a plain terminal agent picks its model/,
+    );
+    await fake.cli(["kill", tui]);
+    await expect(getConfig(terminal)).rejects.toThrow(/has finished/);
+  }, 20_000);
 
   it("reports a child that exits before its first status rather than calling it started", async () => {
     // A socket kill broadcasts `exit` at once; a SIGTERM runs the bridge's graceful
@@ -476,6 +568,7 @@ describe("formatTranscript", () => {
     },
     plan: null,
     modes: { available: [], current: null },
+    config: [],
     commands: [],
     pendingPermissions: [],
     lastStopReason: "end_turn",
