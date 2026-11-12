@@ -1,0 +1,331 @@
+/**
+ * Decision rules (shepherd DESIGN §4.4). Pure functions: no I/O.
+ *
+ * Rules needing history (stall, rate limit) take it as an argument so they
+ * stay testable.
+ */
+
+import { B_END, B_START, WORD, head, pyStr, splitlines } from "./py.ts";
+import { GATE_NONE, renderCommand, type NextStep, type TerminalView } from "./types.ts";
+
+export const ADVANCE = "ADVANCE";
+export const HOLD = "HOLD";
+export const INBOX = "INBOX";
+export const TRIAGE = "TRIAGE";
+/** Golden path: answer the agent's open menu (recommended option / every area). */
+export const ANSWER = "ANSWER";
+/** Golden path: type a short reply to a prose question that has a recommended option. */
+export const REPLY = "REPLY";
+export type Action =
+  typeof ADVANCE | typeof HOLD | typeof INBOX | typeof TRIAGE | typeof ANSWER | typeof REPLY;
+
+/** D13: the reply to a prose question whose options include a "(Recommended)" one. */
+export const GOLDEN_REPLY = "Go with the recommended option.";
+
+/**
+ * Never-auto even if triage says routine (shepherd DESIGN §4.6, §5). Python's
+ * `\b` and `\w` are Unicode-aware on `str`; the lookarounds reproduce that.
+ */
+export const DENY_PATTERN = new RegExp(
+  B_START +
+    String.raw`(prod(uction)?|migrat${WORD}*|deploy${WORD}*|delet${WORD}*|drop${WORD}*|force|purge${WORD}*|payment${WORD}*|` +
+    String.raw`merge${WORD}* (to|into) main|ship${WORD}*|release${WORD}*|irreversib${WORD}*|cannot be undone|rollback|` +
+    String.raw`secret${WORD}*|credential${WORD}*|password${WORD}*|token${WORD}*)` +
+    B_END,
+  "iu",
+);
+
+const RECOMMENDED_OPTION = /\(recommended\)/iu;
+
+// Screen chrome to drop before looking for a trailing question.
+const CHROME = /^[\s─━═│┃╭╮╰╯┊⏵❯>·•\-_=]*$|^\s*(⏵⏵|✻|\? for shortcuts|esc to|ctrl\+)/iu;
+// A question line, or an explicit recommended-option marker. A numbered list alone is NOT a
+// menu: agents end summaries with numbered lists all the time (M3 false-positive fix).
+const QUESTION_TAIL = /\?[\s*_`"')\]]*(\([^)]*\))?\s*$|\(Recommended\)/mu;
+
+/** What the policy needs to know about past actions for one repo. */
+export interface History {
+  /** Newest last. */
+  recentAdvanceFingerprints: (string | null)[];
+  advancesLastHourRepo: number;
+  advancesLastHourGlobal: number;
+}
+
+export interface Limits {
+  perRepoPerHour: number;
+  globalPerHour: number;
+  stallAfter: number;
+}
+
+export const DEFAULT_LIMITS: Limits = { perRepoPerHour: 6, globalPerHour: 20, stallAfter: 2 };
+
+export function emptyHistory(): History {
+  return { recentAdvanceFingerprints: [], advancesLastHourRepo: 0, advancesLastHourGlobal: 0 };
+}
+
+export interface Decision {
+  action: Action;
+  rule: string;
+  reason: string;
+  command: string | null;
+}
+
+function decision(action: Action, rule: string, reason: string, command: string | null = null) {
+  return { action, rule, reason, command } satisfies Decision;
+}
+
+const SEPARATOR = /^\s*[─━]{10,}\s*$/u;
+const PROMPT = /^\s*[❯>]\s?(.*)$/u;
+
+export interface SplitScreen {
+  /** The output above the input box. */
+  output: string;
+  /** The input box's text; null when no input box is recognized (unknown TUI). */
+  input: string | null;
+}
+
+/**
+ * Split an agent TUI screen into the output above the input box and the
+ * input box's text.
+ *
+ * Claude Code draws: output / ─── / ❯ <input> / ─── / status footer. The
+ * input is null when no input box is recognized: callers then treat the
+ * whole screen as output.
+ */
+export function splitScreen(screenText: string): SplitScreen {
+  const lines = splitlines(screenText);
+  for (let i = lines.length - 1; i > 0; i--) {
+    const m = PROMPT.exec(lines[i] ?? "");
+    if (m && SEPARATOR.test(lines[i - 1] ?? "")) {
+      // The input may wrap onto more lines before the closing separator.
+      const extra: string[] = [];
+      for (const next of lines.slice(i + 1)) {
+        if (SEPARATOR.test(next)) break;
+        extra.push(next.trim());
+      }
+      const input = [(m[1] ?? "").trim(), ...extra].join(" ").trim();
+      return { output: lines.slice(0, i - 1).join("\n"), input };
+    }
+  }
+  return { output: screenText, input: null };
+}
+
+/**
+ * Heuristic: does the last assistant output end in a question or a menu?
+ *
+ * Only the output above the input box is considered (the footer and status
+ * line are not output). Conservative: a false positive only routes to triage.
+ */
+export function endsWithQuestion(screenText: string, window = 12): boolean {
+  const { output } = splitScreen(screenText);
+  const lines = splitlines(output).map((ln) => ln.trimEnd());
+  const meaningful = lines.filter((ln) => ln.trim() && !CHROME.test(ln));
+  const tail = meaningful.slice(-window).join("\n");
+  return QUESTION_TAIL.test(tail);
+}
+
+/** The last question-looking line of the output, for an inbox item a person can act on. */
+export function questionExcerpt(screenText: string, limit = 200): string | null {
+  const { output } = splitScreen(screenText);
+  const lines = splitlines(output).map((ln) =>
+    ln
+      .trim()
+      .replace(/^[│⏺❯☐ ]+/u, "")
+      .trim(),
+  );
+  const tail = lines.filter((ln) => ln && !CHROME.test(ln)).slice(-20);
+  // The question itself reads better than the option it recommends.
+  for (const marker of ["?", "(Recommended)"]) {
+    for (let i = tail.length - 1; i >= 0; i--) {
+      const ln = tail[i] ?? "";
+      if (ln.includes(marker)) return head(ln, limit);
+    }
+  }
+  return null;
+}
+
+/** The never-auto word in `text`, if any. */
+export function denyReason(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const m = DENY_PATTERN.exec(text);
+  return m ? m[0] : null;
+}
+
+// D13b: discuss-phase's "Which areas do you want to discuss for Phase N (...)?" chooses topics to
+// talk through, not actions. Ticking every area is the golden path even when an area names a
+// never-auto subject ("Token trust rules"); the questions asked *inside* the discussion keep the
+// deny check.
+const DISCUSSION_MENU = new RegExp(
+  String.raw`${B_START}(which|what)${B_END}[^?]*${B_START}(areas?|topics?)${B_END}[^?]*${B_START}discuss`,
+  "iu",
+);
+
+/** A menu that picks which areas to discuss (owner ruling 2026-11-08: exempt from the deny check). */
+export function isDiscussionMenu(question: string | null | undefined): boolean {
+  return DISCUSSION_MENU.test(question || "");
+}
+
+/** The never-auto word in a menu's question; none for a discussion-area menu. */
+export function menuDeny(question: string | null | undefined): string | null {
+  return isDiscussionMenu(question) ? null : denyReason(question);
+}
+
+const MSG_OPTIONS = /\s*\((?:[^()]|\([^()]*\))*\)\s*$/u;
+
+/** herdr's blocked-question message is `answer: <question> (<opt> · <opt> · …)`: the question. */
+export function menuQuestion(msg: string | null | undefined): string {
+  let text = (msg || "").trim();
+  if (text.toLowerCase().startsWith("answer:")) text = text.slice("answer:".length).trim();
+  return text.replace(MSG_OPTIONS, "").trim();
+}
+
+export function menuOptions(msg: string | null | undefined): string[] {
+  const m = MSG_OPTIONS.exec((msg || "").trim());
+  if (!m) return [];
+  const inner = m[0].trim().slice(1, -1);
+  return inner
+    .split(" · ")
+    .map((o) => o.trim())
+    .filter((o) => o);
+}
+
+export interface DecideOptions {
+  paused?: boolean;
+  screenText?: string | null;
+  history?: Partial<History> | null;
+  limits?: Partial<Limits> | null;
+  /** Only the live actuator may probe a non-empty input box. */
+  actuatorProbes?: boolean;
+  /** S4: why the checkout left the pinned branch (`branchMoved`), if it did. */
+  branchMoved?: string | null;
+  /** S2: why another session on the checkout counts as active, if one does. */
+  sibling?: string | null;
+  /** D13: the golden path is on for this terminal. */
+  golden?: boolean;
+}
+
+/**
+ * Decide what the shepherd would do for a terminal that just ended a turn.
+ *
+ * Opt-in (rule 1) is applied by the caller, so a dry run can show what
+ * *would* happen for terminals that are not opted in yet.
+ */
+export function decide(view: TerminalView, step: NextStep, opts: DecideOptions = {}): Decision {
+  const history: History = { ...emptyHistory(), ...(opts.history ?? {}) };
+  const limits: Limits = { ...DEFAULT_LIMITS, ...(opts.limits ?? {}) };
+  const { paused = false, screenText = null, actuatorProbes = false, golden = false } = opts;
+  const branchMoved = opts.branchMoved ?? null;
+  const sibling = opts.sibling ?? null;
+
+  if (paused) return decision(HOLD, "pause", "shepherd is paused");
+
+  if (view.state === "blocked") {
+    if (view.kind === "permission" || view.kind === "auth") {
+      return decision(INBOX, "blocked-permission", `blocked on ${view.kind}: ${view.msg || ""}`);
+    }
+    if (view.kind === "question" && golden) {
+      // D13 golden path: answer the menu. Only the question is checked here; the answerer checks
+      // each option it picks, so a dangerous option the agent merely lists doesn't block a safe
+      // recommended one.
+      const why = menuDeny(menuQuestion(view.msg));
+      if (why) {
+        return decision(
+          INBOX,
+          "blocked-deny-pattern",
+          `question touches a never-auto area (${why}): ${pyStr(view.msg)}`,
+        );
+      }
+      if (branchMoved) return decision(INBOX, "branch-moved", branchMoved);
+      if (sibling) return decision(HOLD, "sibling-active", sibling);
+      return decision(ANSWER, "golden-menu", `golden path: ${head(menuQuestion(view.msg), 160)}`);
+    }
+    if (view.kind === "question") {
+      if (view.msg && DENY_PATTERN.test(view.msg)) {
+        return decision(
+          INBOX,
+          "blocked-deny-pattern",
+          `question touches a never-auto area: ${view.msg}`,
+        );
+      }
+      return decision(TRIAGE, "blocked-question", view.msg || "blocked on a question");
+    }
+    return decision(INBOX, "blocked-other", `blocked: ${view.msg || "no message"}`);
+  }
+
+  if (view.state === "error") {
+    return decision(INBOX, "error", `agent reported error: ${view.msg || ""}`);
+  }
+
+  if (view.state !== "done") {
+    return decision(
+      HOLD,
+      "not-done",
+      `state is ${pyStr(view.state)}; only unattended \`done\` turns are acted on`,
+    );
+  }
+
+  // S4: the checkout is no longer on the branch it was opted in on. Whatever GSD state the
+  // shepherd reads now belongs to someone else's branch; the owner re-opts in to accept the new
+  // one.
+  if (branchMoved) return decision(INBOX, "branch-moved", branchMoved);
+
+  if (step.gate !== GATE_NONE) {
+    return decision(INBOX, `gate-${step.gate}`, step.reason, renderCommand(step, view.app));
+  }
+
+  const fps = history.recentAdvanceFingerprints;
+  if (
+    fps.length >= limits.stallAfter &&
+    fps.slice(-limits.stallAfter).every((f) => f === step.fingerprint)
+  ) {
+    return decision(INBOX, "stall", `last ${limits.stallAfter} advances left the state unchanged`);
+  }
+
+  if (history.advancesLastHourRepo >= limits.perRepoPerHour) {
+    return decision(
+      HOLD,
+      "rate-repo",
+      `${history.advancesLastHourRepo} advances this hour for this repo`,
+    );
+  }
+  if (history.advancesLastHourGlobal >= limits.globalPerHour) {
+    return decision(
+      HOLD,
+      "rate-global",
+      `${history.advancesLastHourGlobal} advances this hour overall`,
+    );
+  }
+
+  // A question comes first: it needs triage whatever the input box holds (the actuator deals
+  // with the box if a reply is ever sent).
+  if (screenText !== null && endsWithQuestion(screenText)) {
+    if (golden) {
+      const { output } = splitScreen(screenText);
+      const tail = splitlines(output).slice(-15).join("\n");
+      const excerpt = questionExcerpt(screenText) || "";
+      if (RECOMMENDED_OPTION.test(tail) && !denyReason(tail)) {
+        if (sibling) return decision(HOLD, "sibling-active", sibling);
+        return decision(REPLY, "golden-prose", `golden path: ${head(excerpt, 160)}`, GOLDEN_REPLY);
+      }
+    }
+    return decision(TRIAGE, "prose-question", "turn ended with a question or menu on screen");
+  }
+
+  // S2: another agent session on the same checkout is busy (or was, moments ago). Sending now
+  // would put two agents on one working tree; wait until it has been quiet for the window.
+  if (sibling) return decision(HOLD, "sibling-active", sibling);
+
+  if (screenText !== null && !actuatorProbes) {
+    const typed = splitScreen(screenText).input;
+    if (typed) {
+      // Owner draft or the agent's suggested next prompt: plain text cannot tell them apart, and
+      // a send would append to it. Only the live actuator may probe (type one key) to find out;
+      // everyone else holds.
+      return decision(HOLD, "input-not-empty", `input box already holds: ${head(typed, 80)}`);
+    }
+  }
+
+  const command = renderCommand(step, view.app);
+  if (!command) return decision(INBOX, "no-command", "router gave no command");
+  return decision(ADVANCE, "advance", step.reason, command);
+}

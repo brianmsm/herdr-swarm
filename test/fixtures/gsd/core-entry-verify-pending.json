@@ -1,0 +1,70 @@
+{
+  "situation": "verify-pending",
+  "recommended": "progress-next",
+  "summary": "Phase 18 of 18 · 95% · ready to verify",
+  "signals": {
+    "current_phase": "36.1",
+    "total_phases": 19,
+    "status": "verifying",
+    "progress": 95,
+    "has_planning": true,
+    "has_roadmap": true,
+    "git_dirty": true,
+    "git_unpushed": false,
+    "paused": false,
+    "blockers": [],
+    "has_git": true,
+    "verify_failed": false,
+    "stale_activity": true,
+    "roadmap_total_phases": 29,
+    "roadmap_completed_phases": 21,
+    "milestone_phases": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "5.1",
+      "5.2",
+      "6",
+      "6.1",
+      "7",
+      "8",
+      "9",
+      "32",
+      "33",
+      "34",
+      "35",
+      "36",
+      "36.1"
+    ],
+    "state_commits_behind": 8,
+    "state_commit_stale": true
+  },
+  "actions": [
+    {
+      "id": "progress-next",
+      "label": "Advance to the next step (verify)",
+      "command": "/gsd-progress --next",
+      "recommended": true
+    },
+    {
+      "id": "verify-work",
+      "label": "Verify work",
+      "command": "/gsd-verify-work",
+      "recommended": false
+    },
+    {
+      "id": "code-review",
+      "label": "Review recent work",
+      "command": "/gsd-code-review",
+      "recommended": false
+    },
+    {
+      "id": "ship",
+      "label": "Ship completed work",
+      "command": "/gsd-ship",
+      "recommended": false
+    }
+  ]
+}

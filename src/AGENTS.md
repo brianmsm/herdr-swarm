@@ -70,6 +70,12 @@
   file), the socket client.
 - `registry.ts`: the built-in agent table, user overrides, PATH lookup with
   the install-directory fallback (`findCommand`).
+- `gsd/`: the GSD rules layer ported from shepherd (not wired in yet):
+  `resolver.ts` (cwd to root and workflow), `router.ts` (each workflow's
+  router to a `NextStep`), `policy.ts` (`decide`), `space.ts` (checkouts,
+  siblings, the branch pin), `history.ts` (stall and rate inputs),
+  `types.ts` (`viewOf` an `HcTerminal`); programs and files only through
+  the injected `io.ts` runner and fs.
 - `agents.ts`: the `agents` listing, and the record of what each agent
   offers (`writeAgentCache`, `readAgentCache`, `cachedValues`):
   `~/.herdr/swarm/agents/<agent>.json`. `paths.ts`: config, remotes, token
@@ -87,6 +93,7 @@
   and `shepherd.ts`, and from `state.ts` types and the pure `toolCallLine`;
   `state.ts` takes types from `shepherd.ts`. `agents.ts` uses
   `registry.ts`, `paths.ts` and `state.ts`; `bridge.ts` and `mcp.ts` use it.
+  `gsd/*` imports nothing local outside `gsd/` except `hc.ts` types.
 - Three routes to a target, chosen in `swarm.ts`: a terminal labelled
   `herdr.swarm=acp` is a bridge and is driven over its socket; a bridge on
   another machine through `remote.ts`, falling back to hc when herdr-swarm
