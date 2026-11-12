@@ -4,8 +4,8 @@
 
 - `cli.ts`: the only entry point; dispatches `run`, `agents`, `ctl`,
   `spawn`, `ls`, `mcp`, `a2a` and the ops (`prompt`, `wait`, `read`,
-  `cancel`, `kill`, `answer`, `keys`, `config`, and a shepherd's `stop`,
-  `adopt`, `release`).
+  `cancel`, `kill`, `answer`, `keys`, `answer-menu`, `config`, and a
+  shepherd's `stop`, `adopt`, `release`).
 - `bridge.ts`: `run`, one process per agent: spawns the adapter, the ACP
   client, the turn queue, permissions, PTY stdin/stdout, signals, exit
   paths, and the MCP server it injects into the session. The agent's
@@ -32,8 +32,10 @@
 - `swarm.ts`: the swarm library: list, spawn, prompt, wait, read, cancel,
   kill, answer a permission, list pending permissions, read and set a
   bridge's config options (`getConfig`, `setConfig`), press keys in a
-  plain terminal of the caller's swarm (`pressKeys`, the one op that
-  checks whose terminal it is), format a transcript, and a shepherd's stop, adopt and release. `listSwarm` marks
+  plain terminal of the caller's swarm (`pressKeys`) and answer its
+  question menu (`answerMenu`, over `gsd/menu.ts`), both behind
+  `requireKeysTarget`, the one check of whose terminal it is; format a
+  transcript, and a shepherd's stop, adopt and release. `listSwarm` marks
   the members of live shepherds (`shepherd`, `via`). Picks the route per
   target (see Conventions).
 - `shepherd.ts`: `Watcher`, a shepherd's members (children plus terminals
@@ -45,7 +47,7 @@
   `formatEventPrompt`, the text of an event turn.
 - `remote.ts`: driving a bridge on another machine by running
   `herdr-swarm <op> tX --json` there with `hc exec --on`.
-- `ops.ts`: the CLI ops `prompt|wait|read|cancel|kill|answer|keys|config` and a
+- `ops.ts`: the CLI ops `prompt|wait|read|cancel|kill|answer|keys|answer-menu|config` and a
   shepherd's `stop|adopt|release` with stable JSON; the MCP tools return
   the same shapes. `remote.ts` runs these on a machine, so an op added
   here is one a remote route can use.
@@ -74,8 +76,9 @@
   `resolver.ts` (cwd to root and workflow), `router.ts` (each workflow's
   router to a `NextStep`), `policy.ts` (`decide`), `space.ts` (checkouts,
   siblings, the branch pin), `history.ts` (stall and rate inputs),
-  `types.ts` (`viewOf` an `HcTerminal`); programs and files only through
-  the injected `io.ts` runner and fs.
+  `menu.ts` (the AskUserQuestion parser and closed-loop answerer over an
+  injected `MenuIo`), `types.ts` (`viewOf` an `HcTerminal`); programs
+  and files only through the injected `io.ts` runner and fs.
 - `agents.ts`: the `agents` listing, and the record of what each agent
   offers (`writeAgentCache`, `readAgentCache`, `cachedValues`):
   `~/.herdr/swarm/agents/<agent>.json`. `paths.ts`: config, remotes, token
@@ -85,7 +88,8 @@
 
 - Dependency direction: `cli.ts` at the top; `mcp.ts`, `ops.ts` and the
   A2A files reach terminals through `swarm.ts`; `swarm.ts` uses `hc.ts`,
-  `ctl.ts`, `remote.ts` and `spawn.ts`; `shepherd.ts` uses `hc.ts` and
+  `ctl.ts`, `remote.ts`, `spawn.ts` and `gsd/menu.ts` and `gsd/policy.ts`;
+  `shepherd.ts` uses `hc.ts` and
   `swarm.ts` (and `util.ts`). `osc.ts`, `paths.ts`, `ring.ts`,
   `stdin.ts`, `rpc-server.ts`, `handlers.ts`, `util.ts` and `version.ts`
   import nothing local. `bridge.ts` reaches `swarm.ts` only through
@@ -99,7 +103,8 @@
   another machine through `remote.ts`, falling back to hc when herdr-swarm
   is not installed there (`NoSwarmThere`); any other terminal through hc
   (`hc send`, `wait`, `read`, `interrupt`, `kill`). A new operation needs
-  all three; `keys` has the hc route only, since it refuses a bridge. The shepherd's controls have the first two only: nothing but
+  all three; `keys` and `answer_menu` have the hc route only, since they
+  refuse a bridge. The shepherd's controls have the first two only: nothing but
   its bridge holds the buffer and the members. `config` has the first two
   only as well: a terminal that is not a bridge has no config options.
 - The bridge publishes itself through labels on its own terminal

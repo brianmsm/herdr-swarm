@@ -4,6 +4,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
+import { oscReport } from "../src/osc.ts";
+
 const ROOT = path.resolve(import.meta.dirname, "..");
 export const CLI = path.join(ROOT, "src", "cli.ts");
 export const FAKE_AGENT = path.join(ROOT, "test", "fake-agent.ts");
@@ -235,3 +237,104 @@ process.stdin.on("data", (d) => {
   typed = "";
 });
 `;
+
+/** One question of a `MENU` dialog. */
+export interface MenuQuestion {
+  header: string;
+  question: string;
+  options: string[];
+  multi?: boolean;
+}
+
+/**
+ * A program that draws a Claude Code AskUserQuestion dialog (tab bar or
+ * header, question, numbered options with "Type something." and, under a
+ * rule, "Chat about this", the "Esc to cancel" footer, a footerless Submit
+ * tab) and redraws it on up, down, space, enter, right and tab. Enter picks
+ * a single-select option, space ticks a multi-select box, right or tab moves
+ * to the next tab, Enter on "Submit answers" closes it. Every frame is 60
+ * lines, so `hc read --lines 0` (the fake's last 50 lines) shows one frame.
+ * It reports blocked (question) at the start and working once closed, and
+ * then prints `picked {"chosen", "ticked", "esc"}`. Run it with `menuArgv`.
+ */
+export const MENU = `
+const spec = JSON.parse(process.argv[1]);
+const qs = spec.questions;
+const NL = String.fromCharCode(10);
+const ESC = String.fromCharCode(27);
+const RULE = "─".repeat(40);
+const multiQ = qs.length > 1 || qs.some((q) => q.multi);
+let tab = 0, cursor = 0, closed = false, esc = 0;
+const ticked = qs.map(() => []);
+const chosen = qs.map(() => null);
+function opts() {
+  return tab === qs.length ? ["Submit answers", "Cancel"] : qs[tab].options.concat(["Type something.", "Chat about this"]);
+}
+function draw() {
+  const out = [];
+  if (closed) {
+    out.push("⏺ picked " + JSON.stringify({ chosen: chosen, ticked: ticked, esc: esc }), RULE, "❯ ", RULE);
+  } else {
+    out.push(RULE);
+    out.push(multiQ ? "←  " + qs.map((q) => "☐ " + q.header).join("  ") + "  ✔ Submit  →" : " ☐ " + qs[0].header);
+    const q = tab < qs.length ? qs[tab] : null;
+    out.push(q ? q.question : "Review your answers");
+    opts().forEach((text, i) => {
+      if (q && i === q.options.length + 1) out.push(RULE);
+      const box = q && q.multi && i < q.options.length ? (ticked[tab].includes(i) ? "[✔] " : "[ ] ") : "";
+      out.push((i === cursor ? "❯" : " ") + " " + (i + 1) + ". " + box + text);
+    });
+    if (q) out.push("Enter to select · Tab/Arrow keys to navigate · Esc to cancel");
+  }
+  while (out.length < 60) out.unshift("");
+  process.stdout.write(out.join(NL) + NL);
+}
+function key(k) {
+  if (closed) return;
+  const o = opts();
+  const q = tab < qs.length ? qs[tab] : null;
+  if (k === "down") cursor = Math.min(cursor + 1, o.length - 1);
+  else if (k === "up") cursor = Math.max(cursor - 1, 0);
+  else if (k === "right" || k === "tab") { tab = Math.min(tab + 1, qs.length); cursor = 0; }
+  else if (k === "space") {
+    if (q && q.multi && cursor < q.options.length) {
+      const at = ticked[tab].indexOf(cursor);
+      if (at < 0) ticked[tab].push(cursor); else ticked[tab].splice(at, 1);
+    }
+  } else if (k === "enter") {
+    if (!q) { if (o[cursor] === "Submit answers") closed = true; }
+    else if (!q.multi) {
+      chosen[tab] = q.options[cursor];
+      if (qs.length === 1) closed = true; else { tab += 1; cursor = 0; }
+    }
+  } else if (k === "esc") esc += 1;
+  if (closed) process.stdout.write(spec.working);
+}
+let buf = "";
+process.stdin.on("data", (d) => {
+  buf += d.toString("utf8");
+  while (buf.length) {
+    const arrow = { A: "up", B: "down", C: "right", D: "left" }[buf.startsWith(ESC + "[") ? buf[2] : ""];
+    if (arrow) { key(arrow); buf = buf.slice(3); continue; }
+    const c = buf[0];
+    buf = buf.slice(1);
+    key(c === ESC ? "esc" : c === " " ? "space" : c === String.fromCharCode(13) ? "enter" : c === String.fromCharCode(9) ? "tab" : "other");
+  }
+  draw();
+});
+process.stdout.write(spec.blocked);
+draw();
+`;
+
+/** The argv of a `MENU` program asking `questions`. */
+export function menuArgv(questions: MenuQuestion[]): string[] {
+  const spec = {
+    questions,
+    blocked: oscReport(
+      { state: "blocked", kind: "question", msg: questions[0]?.question ?? "" },
+      "claude-code",
+    ),
+    working: oscReport({ state: "working" }, "claude-code"),
+  };
+  return [process.execPath, "-e", MENU, JSON.stringify(spec)];
+}

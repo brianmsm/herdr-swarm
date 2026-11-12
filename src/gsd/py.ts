@@ -69,3 +69,24 @@ export function pyJsonDumps(value: unknown): string {
   // default=str
   return dumpString(String(value));
 }
+
+/**
+ * `repr(text)` of a `str`: single quotes unless the text holds a single quote
+ * and no double quote; backslash, the quote and control characters escaped.
+ */
+export function pyRepr(text: string): string {
+  const quote = text.includes("'") && !text.includes('"') ? '"' : "'";
+  let out = "";
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (ch === "\\") out += "\\\\";
+    else if (ch === quote) out += `\\${quote}`;
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (code < 0x20 || (code >= 0x7f && code < 0xa0)) {
+      out += `\\x${code.toString(16).padStart(2, "0")}`;
+    } else out += ch;
+  }
+  return `${quote}${out}${quote}`;
+}
