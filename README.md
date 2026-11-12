@@ -358,7 +358,8 @@ answer a dialog on its screen, and prints the screen half a second later
 inside a herdr-core terminal and only on that terminal's own swarm: the
 terminals started under it, at any depth, and, for a shepherd, its adopted
 members. Any other terminal is refused, and so is a bridge: answer that
-with `answer` and `prompt`.
+with `answer` and `prompt`. So is a terminal the GSD supervisor drives
+(labelled `shepherd=auto` by `shepherd optin`, see below).
 
 ### `herdr-swarm config <terminal> [<id|model|effort> <value>]`
 
@@ -406,8 +407,9 @@ herdr-swarm release t7 t9
 error. `adopt` labels the running terminal `t9` as a member of `t7` and
 prints its member record (`--json`: `{terminal, name, agent, kind, via,
 status, msg, turn}`); it is refused for the shepherd itself, a finished
-or unknown terminal, and a terminal that belongs to another live
-shepherd, as its child or by its label. `release` removes the label (`--json`: `null`) and does nothing
+or unknown terminal, a terminal that belongs to another live
+shepherd, as its child or by its label, and a terminal the GSD
+supervisor drives (`shepherd=auto`). `release` removes the label (`--json`: `null`) and does nothing
 for a child or a terminal that is not a member. Each fails with
 `<terminal> is not a shepherd` on anything else. A shepherd takes
 terminals of its own machine only (`lab/t9` for `lab/t7`). Pause and
@@ -559,6 +561,16 @@ and the caller's own, is refused; `list` still shows every terminal, and a
 shepherd takes one in with `adopt`. An MCP server run outside a herdr-core
 terminal reaches only what it spawned. The commands (`herdr-swarm prompt`
 and the rest) are the person's and take any terminal, except `keys`.
+
+One supervisor per terminal: a terminal labelled `shepherd=auto` is driven
+by the GSD supervisor from the
+[shepherd](https://github.com/christmas-island/shepherd) project, which
+`shepherd optin` sets up. The tools that type into a terminal or interrupt
+it (`prompt`, `cancel`, `answer_permission`, `keys`) refuse it, even one
+the caller spawned, and `adopt` refuses it; `read`, `wait` and `kill`
+still work. `shepherd optout <t>` hands it back. The merge of the two
+projects is tracked in
+[#19](https://github.com/shakefu/herdr-swarm/issues/19).
 
 `keys` presses keys only in a plain terminal agent, and returns the tail
 of the screen half a second after the keys. A bridge is refused. hc names

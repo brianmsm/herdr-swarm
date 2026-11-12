@@ -71,6 +71,24 @@ export function isBridge(info: HcTerminal): boolean {
   return info.labels?.["herdr.swarm"] === "acp";
 }
 
+/**
+ * The label the GSD supervisor (`shepherd optin`, christmas-island/shepherd)
+ * puts on a terminal it drives: `shepherd=auto`. One supervisor per terminal:
+ * herdr-swarm adopts no such terminal and its tools type nothing into it.
+ */
+export const GSD_SUPERVISOR_LABEL = "shepherd";
+export const GSD_SUPERVISOR_VALUE = "auto";
+
+/** Whether the GSD supervisor drives `info`. */
+export function gsdSupervised(info: HcTerminal): boolean {
+  return info.labels?.[GSD_SUPERVISOR_LABEL] === GSD_SUPERVISOR_VALUE;
+}
+
+/** Why a terminal the GSD supervisor drives is refused, with the way out. */
+export function gsdSupervisedReason(terminal: string): string {
+  return `${terminal} is driven by the GSD supervisor (label ${GSD_SUPERVISOR_LABEL}=${GSD_SUPERVISOR_VALUE}); run \`shepherd optout ${terminal}\` first`;
+}
+
 // ---- list ---------------------------------------------------------------------
 
 export interface SwarmMember {
@@ -824,7 +842,9 @@ async function inSwarmOf(caller: string, info: HcTerminal): Promise<boolean> {
  * the caller's terminal, for a shepherd an adopted member, or one of `own`
  * (terminals the caller started itself, which is all a caller outside an hc
  * terminal has). The MCP tools that drive or read a terminal go through
- * this; the commands do not, they are the person's.
+ * this; the commands do not, they are the person's. A tool that types into
+ * the terminal (`TYPING_TOOLS`) is refused, even for an own terminal, when
+ * the GSD supervisor drives it.
  */
 export async function requireInSwarm(
   terminal: string,
@@ -832,10 +852,31 @@ export async function requireInSwarm(
   opts: { caller?: string | null; own?: ReadonlySet<string> } = {},
 ): Promise<void> {
   const caller = opts.caller === undefined ? whoami() : opts.caller;
-  if (opts.own?.has(terminal)) return;
+  const typing = TYPING_TOOLS.has(tool);
+  if (!typing && opts.own?.has(terminal)) return;
   const info = await hcGet(terminal);
   const address = info.address ?? terminal;
-  if (opts.own?.has(address)) return;
+  if (!opts.own?.has(terminal) && !opts.own?.has(address)) {
+    await requireDescendantOrMember(terminal, tool, caller, info, address);
+  }
+  if (typing && gsdSupervised(info)) throw new Error(gsdSupervisedReason(terminal));
+}
+
+/** The tools that type into a terminal, or interrupt it: one supervisor per terminal. */
+const TYPING_TOOLS: ReadonlySet<string> = new Set([
+  "prompt",
+  "cancel",
+  "answer_permission",
+  "keys",
+]);
+
+async function requireDescendantOrMember(
+  terminal: string,
+  tool: string,
+  caller: string | null,
+  info: HcTerminal,
+  address: string,
+): Promise<void> {
   if (!caller) {
     throw new Error(
       `${terminal} was not started by you: outside a herdr-core terminal (HC_TERMINAL_ID is not set) ${tool} reaches only the terminals you spawned`,
@@ -890,6 +931,7 @@ export async function pressKeys(
       `${terminal} is a bridge, not a plain terminal agent: answer its permission requests with answer_permission and send it text with prompt`,
     );
   }
+  if (gsdSupervised(info)) throw new Error(gsdSupervisedReason(terminal));
   const pressed = await hcKeys(terminal, keys);
   const result: KeysResult = {
     terminal,
