@@ -330,7 +330,7 @@ t12    claude-acp  -         working  bypass  /Users/me/app
   t14  claude-acp  reviewer  done     parent  /Users/me/app
 ```
 
-### `herdr-swarm prompt|wait|read|cancel|kill|answer|keys <terminal> ...`
+### `herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu <terminal> ...`
 
 The swarm library as commands, for a terminal here or on a machine:
 
@@ -342,6 +342,7 @@ herdr-swarm cancel t7
 herdr-swarm kill t7 [--no-graceful]
 herdr-swarm answer t7 <requestId> <optionId>
 herdr-swarm keys t9 down enter
+herdr-swarm answer-menu t9 [--dry-run]
 ```
 
 `--json` prints the MCP tools' result shapes (`wait` with several
@@ -358,7 +359,8 @@ answer a dialog on its screen, and prints the screen half a second later
 inside a herdr-core terminal and only on that terminal's own swarm: the
 terminals started under it, at any depth, and, for a shepherd, its adopted
 members. Any other terminal is refused, and so is a bridge: answer that
-with `answer` and `prompt`.
+with `answer` and `prompt`. So is a terminal the GSD supervisor drives
+(labelled `shepherd=auto` by `shepherd optin`, see below).
 
 ### `herdr-swarm config <terminal> [<id|model|effort> <value>]`
 
@@ -390,6 +392,12 @@ each option as `{id, name, category, type, current, options}`. A terminal
 that is not a bridge is refused: the command line of a plain terminal
 agent picks its model. See Model and effort.
 
+`answer-menu` answers the Claude Code question menu on a plain terminal
+agent's screen, as the `answer_menu` tool does (below), with the scope of
+`keys`. Without `--json` it prints the plan (`--dry-run`), each question
+with what was chosen, and why it stopped when it did; `--json` prints
+`{terminal, answered, picks, stopped, reason, trace, screen}`.
+
 ### `herdr-swarm stop|adopt|release <shepherd> ...`
 
 A shepherd's controls as commands, for a shepherd here or on a machine:
@@ -406,8 +414,9 @@ herdr-swarm release t7 t9
 error. `adopt` labels the running terminal `t9` as a member of `t7` and
 prints its member record (`--json`: `{terminal, name, agent, kind, via,
 status, msg, turn}`); it is refused for the shepherd itself, a finished
-or unknown terminal, and a terminal that belongs to another live
-shepherd, as its child or by its label. `release` removes the label (`--json`: `null`) and does nothing
+or unknown terminal, a terminal that belongs to another live
+shepherd, as its child or by its label, and a terminal the GSD
+supervisor drives (`shepherd=auto`). `release` removes the label (`--json`: `null`) and does nothing
 for a child or a terminal that is not a member. Each fails with
 `<terminal> is not a shepherd` on anything else. A shepherd takes
 terminals of its own machine only (`lab/t9` for `lab/t7`). Pause and
@@ -457,7 +466,7 @@ and others. The bridge keeps them in its state, and they can be chosen at
 three points:
 
 - At the start: `herdr-swarm run|spawn <agent> --model VALUE --effort
-  VALUE`, the `model` and `effort` inputs of the `spawn` tool, and the
+VALUE`, the `model` and `effort` inputs of the `spawn` tool, and the
   Model and Effort selectors of the spawn dialog. The bridge sets the
   model, then the effort, before the first prompt runs. A value the agent
   does not offer does not stop the start: the agent runs on its default,
@@ -502,6 +511,7 @@ templates, the machines and the configured remotes.
 | `answer_permission` | `terminal`, `requestId`, `optionId`                                                                                         | `null`                                                                                                    |
 | `set_config`        | `terminal`, `option?` (`model`, `effort` or an option id), `value?`                                                         | `{terminal, config: [{id, name, category, type, current, options}]}`; reads without `value`; bridges only |
 | `keys`              | `terminal`, `keys[]` (hc key names, in order)                                                                               | `{terminal, keys, status, turn, screen}`; own swarm only, no bridges; see below                           |
+| `answer_menu`       | `terminal`, `dryRun?`                                                                                                       | `{terminal, answered, picks, stopped?, reason?, trace, screen}`; `keys` scope; see below                  |
 | `remotes`           | none                                                                                                                        | `{remotes: [{name, url, header, token, card?: {name, description, version, skills}, error?}]}`            |
 | `delegate`          | `remote` (name or URL), `text`, `contextId?`, `taskId?`, `timeoutSeconds?`                                                  | `{remote, taskId, contextId, state, settled, reply, message?}`                                            |
 | `delegate_wait`     | `remote`, `taskId`, `timeoutSeconds?`                                                                                       | same as `delegate`                                                                                        |
@@ -533,10 +543,10 @@ mode, which the bridge switches on with `HERDR_SWARM_SHEPHERD=1`:
   a template's own command decides for a template.
 - Two more tools:
 
-  | Tool      | Input      | Result                                                                                |
-  | --------- | ---------- | ------------------------------------------------------------------------------------- |
+  | Tool      | Input      | Result                                                                                  |
+  | --------- | ---------- | --------------------------------------------------------------------------------------- |
   | `adopt`   | `terminal` | the member, `{terminal, name, agent, kind, via, status, msg, turn}`; refusals as errors |
-  | `release` | `terminal` | `null`                                                                                |
+  | `release` | `terminal` | `null`                                                                                  |
 
   They ask the agent's own bridge, like `herdr-swarm adopt|release`.
 
@@ -551,18 +561,43 @@ mode, which the bridge switches on with `HERDR_SWARM_SHEPHERD=1`:
   report with `hc send`); report to the user when the goal is met.
 
 The tools that drive or read a terminal (`prompt`, `wait`, `read`,
-`cancel`, `kill`, `answer_permission`, `set_config`, `keys`) reach only
-the caller's own
+`cancel`, `kill`, `answer_permission`, `set_config`, `keys`, `answer_menu`) reach
+only the caller's own
 swarm: the terminals it spawned, the terminals started under its own at
 any depth, and, for a shepherd, its adopted members. Any other terminal,
 and the caller's own, is refused; `list` still shows every terminal, and a
 shepherd takes one in with `adopt`. An MCP server run outside a herdr-core
 terminal reaches only what it spawned. The commands (`herdr-swarm prompt`
-and the rest) are the person's and take any terminal, except `keys`.
+and the rest) are the person's and take any terminal, except `keys` and
+`answer-menu`.
+
+One supervisor per terminal: a terminal labelled `shepherd=auto` is driven
+by the GSD supervisor from the
+[shepherd](https://github.com/christmas-island/shepherd) project, which
+`shepherd optin` sets up. The tools that type into a terminal or interrupt
+it (`prompt`, `cancel`, `answer_permission`, `keys`, `answer_menu`) refuse it, even one
+the caller spawned, and `adopt` refuses it; `read`, `wait` and `kill`
+still work. `shepherd optout <t>` hands it back. The merge of the two
+projects is tracked in
+[#19](https://github.com/shakefu/herdr-swarm/issues/19).
 
 `keys` presses keys only in a plain terminal agent, and returns the tail
 of the screen half a second after the keys. A bridge is refused. hc names
 the keys; an unknown name is hc's error.
+
+`answer_menu` answers a Claude Code question menu (AskUserQuestion) on
+such a terminal's screen: the one option marked (Recommended) of a
+single-select question, every real option of a multi-select one, then
+Submit. It presses one key at a time and reads the screen after each;
+anything unexpected stops it and leaves the dialog as it is. It never
+presses Esc and never picks "Type something." or "Chat about this". It
+refuses, before pressing anything, a question or a chosen option that
+touches a never-auto area (prod, deploy, migrations, delete, force,
+secrets and the like; a menu choosing which areas to discuss is exempt),
+and a menu with no recommended option or several: the agent asks the
+user then. `picks` is each question with what was chosen, `trace` the
+keys pressed (empty: untouched); `dryRun` returns `plan` and presses
+nothing.
 
 In every mode, `list` gives a member of a live shepherd `shepherd` (the
 shepherd's terminal) and `via` (`child` or `adopted`).

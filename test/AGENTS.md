@@ -11,7 +11,9 @@
   four config options (`model` in two groups, `reasoning` as its effort,
   `mode`, the boolean `fast`), listed there too.
 - `helpers.ts` also has `DIALOG`, a program that shows a dialog and prints
-  the bytes typed at each Enter, for the `keys` tests.
+  the bytes typed at each Enter, for the `keys` tests, and `MENU`
+  (`menuArgv`), a scripted Claude Code AskUserQuestion dialog that redraws
+  on each key, for the `answer_menu` tests.
 - `fake-hc.ts`: `startFakeHc`: an in-process fake herdr-core plus the `hc`
   shim it writes into the sandbox's `bin/`. Simulates terminals, labels,
   templates and machines (`--on`, `machine/tX`, `exec`, `file write`,
@@ -55,7 +57,8 @@
   mock's `config.set` and both mods' `config` folding and `configOption`.
 - `gsd-*.test.ts`: `src/gsd` case for case against shepherd's Python
   suites, with `gsd-helpers.ts` faking the runner and fs and the fixtures in
-  `fixtures/gsd/`; nothing runs git, node or python3.
+  `fixtures/gsd/`; nothing runs git, node or python3. `gsd-menu.test.ts`
+  drives the answerer against an in-process fake TUI.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`: unit suites.
 
 ## Conventions

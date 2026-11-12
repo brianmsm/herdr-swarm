@@ -20,7 +20,14 @@ import {
   type HcTerminal,
 } from "./hc.ts";
 import type { OscKind } from "./osc.ts";
-import { cancel, isBridge, lastAgentText, pendingPermissions } from "./swarm.ts";
+import {
+  cancel,
+  gsdSupervised,
+  gsdSupervisedReason,
+  isBridge,
+  lastAgentText,
+  pendingPermissions,
+} from "./swarm.ts";
 import { errorMessage } from "./util.ts";
 
 /** On a shepherd's own terminal: `shepherd`. */
@@ -307,6 +314,7 @@ export class Watcher {
       throw err;
     }
     if (info.state === "finished") throw new AdoptRefused(`${address} has finished`);
+    if (gsdSupervised(info)) throw new AdoptRefused(gsdSupervisedReason(address));
     const owner = info.labels?.[SHEPHERD_LABEL];
     if (owner && owner !== this.me && (await isLiveShepherd(owner))) {
       throw new AdoptRefused(`${address} already belongs to the shepherd ${owner}`);

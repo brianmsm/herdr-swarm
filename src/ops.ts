@@ -1,5 +1,5 @@
 /**
- * `herdr-swarm prompt|wait|read|cancel|kill|answer|keys|config <terminal> ...` and a
+ * `herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu|config <terminal> ...` and a
  * shepherd's `stop|adopt|release <shepherd> ...`: the swarm library as
  * commands with stable JSON (`--json`), the shapes of the MCP tools. A bridge on another machine is driven by running these there
  * through `hc exec --on`; they work on local terminals just the same.
@@ -8,6 +8,7 @@ import { parseArgs } from "node:util";
 
 import {
   adopt,
+  answerMenu,
   answerPermission,
   cancel,
   formatConfig,
@@ -21,6 +22,7 @@ import {
   setConfig,
   stopShepherd,
   wait,
+  type AnswerMenuResult,
   type WaitResult,
 } from "./swarm.ts";
 
@@ -33,6 +35,7 @@ export const OPS = [
   "answer",
   "keys",
   "config",
+  "answer-menu",
   "stop",
   "adopt",
   "release",
@@ -48,6 +51,7 @@ export const OPS_USAGE = `usage:
   herdr-swarm answer <terminal> <requestId> <optionId> [--json]
   herdr-swarm keys <terminal> <key>... [--json]
   herdr-swarm config <terminal> [<id|model|effort> <value>] [--json]
+  herdr-swarm answer-menu <terminal> [--dry-run] [--json]
   herdr-swarm stop <shepherd> [--json]
   herdr-swarm adopt <shepherd> <terminal> [--json]
   herdr-swarm release <shepherd> <terminal> [--json]`;
@@ -85,6 +89,17 @@ export function formatWait(result: WaitResult): string {
     .filter(Boolean)
     .join(", ");
   lines.push(`-- ${result.terminal}: ${tail} --`);
+  return lines.join("\n");
+}
+
+/** The plan or what was chosen, then why it stopped. */
+export function formatAnswerMenu(result: AnswerMenuResult): string {
+  const lines: string[] = [];
+  if (result.plan !== undefined) lines.push(`plan: ${result.plan}`);
+  for (const pick of result.picks) lines.push(`${pick.question} -> ${pick.chosen.join(", ")}`);
+  if (result.stopped)
+    lines.push(`${result.dryRun ? "would stop" : "stopped"}: ${result.reason ?? ""}`);
+  else if (!result.dryRun) lines.push(`answered ${result.terminal}`);
   return lines.join("\n");
 }
 
@@ -209,6 +224,20 @@ export async function runOp(op: Op, args: string[]): Promise<number> {
           : await getConfig(terminal);
       if (values.json) print(result);
       else process.stdout.write(`${formatConfig(result.config)}\n`);
+      return 0;
+    }
+    case "answer-menu": {
+      const { values, positionals } = parseArgs({
+        args,
+        allowPositionals: true,
+        options: { json: { type: "boolean" }, "dry-run": { type: "boolean" } },
+      });
+      const terminal = positionals[0];
+      if (!terminal || positionals.length > 1)
+        throw new Error(`answer-menu takes one terminal\n${OPS_USAGE}`);
+      const result = await answerMenu(terminal, { dryRun: values["dry-run"] === true });
+      if (values.json) print(result);
+      else process.stdout.write(`${formatAnswerMenu(result)}\n`);
       return 0;
     }
     case "stop": {

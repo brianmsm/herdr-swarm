@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { State } from "../src/state.ts";
 import {
+  answerMenu,
   answerPermission,
   cancel,
   FINISHED_MAX,
@@ -28,7 +29,15 @@ import {
   whoami,
 } from "../src/swarm.ts";
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
-import { CLI, DIALOG, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
+import {
+  CLI,
+  DIALOG,
+  makeSandbox,
+  menuArgv,
+  sleep,
+  type MenuQuestion,
+  type Sandbox,
+} from "./helpers.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -676,6 +685,24 @@ describe("keys", () => {
     await expect(
       requireInSwarm(child, "read", { caller: null, own: new Set([child]) }),
     ).resolves.toBeUndefined();
+
+    // A terminal the GSD supervisor drives: nothing types into it, own or not; reading,
+    // waiting and killing stay allowed.
+    await fake.cli(["label", child, "shepherd=auto"]);
+    for (const tool of ["prompt", "cancel", "answer_permission", "keys"]) {
+      await expect(requireInSwarm(child, tool), tool).rejects.toThrow(
+        new RegExp(`${child} is driven by the GSD supervisor.*shepherd optout ${child}`),
+      );
+      await expect(
+        requireInSwarm(child, tool, { caller: null, own: new Set([child]) }),
+        tool,
+      ).rejects.toThrow(/driven by the GSD supervisor/);
+    }
+    for (const tool of ["read", "wait", "kill"]) {
+      await expect(requireInSwarm(child, tool), tool).resolves.toBeUndefined();
+    }
+    await fake.cli(["label", child, "shepherd="]);
+    await expect(requireInSwarm(child, "prompt")).resolves.toBeUndefined();
     for (const t of [grandchild, child, stranger]) await fake.cli(["kill", t]);
   });
 
@@ -706,6 +733,22 @@ describe("keys", () => {
       await fake.cli(["label", "t1", "herdr.swarm.role="]);
     }
 
+    // A terminal the GSD supervisor drives gets no keys and no menu answer, in the swarm
+    // or not, not even a dry run.
+    const driven = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"], "t1"))
+      .address as string;
+    await fake.cli(["label", driven, "shepherd=auto"]);
+    await expect(pressKeys(driven, ["enter"])).rejects.toThrow(
+      /driven by the GSD supervisor.*shepherd optout/,
+    );
+    for (const dryRun of [false, true]) {
+      await expect(answerMenu(driven, { dryRun })).rejects.toThrow(
+        /driven by the GSD supervisor.*shepherd optout/,
+      );
+    }
+    expect(fake.get(driven)!.keys ?? []).toEqual([]);
+    await fake.cli(["kill", driven]);
+
     // A bridge has no dialogs: its permissions go over its socket.
     const bridge = await bridgeWithEnv({});
     await expect(pressKeys(bridge, ["enter"])).rejects.toThrow(
@@ -719,4 +762,153 @@ describe("keys", () => {
     expect(fake.state.commands.filter((c) => c[0] === "keys")).toHaveLength(before + 1);
     await fake.cli(["kill", stranger]);
   });
+});
+
+describe("answer_menu", () => {
+  const FRUIT: MenuQuestion = {
+    header: "Pick",
+    question: "Which fruit?",
+    options: ["Apple", "Banana (Recommended)", "Cherry"],
+  };
+  const AREAS: MenuQuestion = {
+    header: "Areas",
+    question: "Which areas do you want to discuss for the prod cutover phase?",
+    multi: true,
+    options: ["Token trust rules", "Rollback plan", "Layout"],
+  };
+
+  async function menu(questions: MenuQuestion[], parent = "t1"): Promise<string> {
+    const t = (await fake.run(menuArgv(questions), ["--no-notify"], parent)).address as string;
+    for (let i = 0; i < 50 && fake.get(t)?.status?.state !== "blocked"; i++) await sleep(50);
+    return t;
+  }
+
+  const picked = (screen: string | undefined) =>
+    JSON.parse(/picked (\{.*\})/.exec(screen ?? "")?.[1] ?? "null") as {
+      chosen: (string | null)[];
+      ticked: number[][];
+      esc: number;
+    } | null;
+
+  it("answers a two-question dialog on the golden path, one checked key at a time", async () => {
+    const t = await menu([FRUIT, AREAS]);
+    const before = fake.state.commands.filter((c) => c[0] === "keys").length;
+    const res = await answerMenu(t);
+    expect(res).toMatchObject({ terminal: t, answered: true });
+    expect(res.stopped).toBeUndefined();
+    // The area menu names prod and tokens, but it chooses what to discuss (D13b).
+    expect(res.picks).toEqual([
+      { question: FRUIT.question, chosen: ["Banana (Recommended)"] },
+      { question: AREAS.question, chosen: AREAS.options },
+    ]);
+    expect(res.trace).toEqual([
+      "down",
+      "enter:2",
+      "space:1",
+      "down",
+      "space:2",
+      "down",
+      "space:3",
+      "right",
+      "enter:submit",
+    ]);
+    expect(picked(res.screen)).toEqual({
+      chosen: ["Banana (Recommended)", null],
+      ticked: [[], [0, 1, 2]],
+      esc: 0,
+    });
+    expect(fake.get(t)!.status?.state).toBe("working");
+    // One key per hc call, and only the screen is read, without history.
+    const keys = fake.state.commands.filter((c) => c[0] === "keys").slice(before);
+    expect(keys.map((c) => c.slice(4))).toEqual(
+      ["down", "enter", "space", "down", "space", "down", "space", "right", "enter"].map((k) => [
+        k,
+      ]),
+    );
+    expect(fake.get(t)!.keys).not.toContain("esc");
+    expect(fake.state.commands).toContainEqual(["read", t, "--json", "--lines", "0"]);
+    await fake.cli(["kill", t]);
+  }, 30_000);
+
+  it("plans without pressing anything, and refuses what the owner decides", async () => {
+    const t = await menu([FRUIT]);
+    const dry = await answerMenu(t, { dryRun: true });
+    expect(dry).toMatchObject({
+      terminal: t,
+      answered: false,
+      dryRun: true,
+      plan: "choose 2. Banana (Recommended)",
+      picks: [],
+      trace: [],
+    });
+    expect(dry.stopped).toBeUndefined();
+    expect(dry.screen).toContain("Which fruit?");
+
+    const none = await menu([{ ...FRUIT, options: ["Apple", "Cherry"] }]);
+    const two = await menu([
+      { ...FRUIT, options: ["Apple (Recommended)", "Cherry (Recommended)"] },
+    ]);
+    const prod = await menu([
+      {
+        header: "Deploy",
+        question: "Deploy to production now?",
+        options: ["Yes (Recommended)", "No"],
+      },
+    ]);
+    const force = await menu([
+      {
+        header: "Next",
+        question: "What next?",
+        options: ["Force push (Recommended)", "Open a PR"],
+      },
+    ]);
+    const cases: [string, RegExp][] = [
+      [none, /no single recommended option; the owner decides/],
+      [two, /more than one option is marked recommended/],
+      [prod, /question touches a never-auto area \(Deploy\)/],
+      [force, /recommended option touches a never-auto area \(Force\)/],
+    ];
+    for (const [terminal, reason] of cases) {
+      const planned = await answerMenu(terminal, { dryRun: true });
+      expect(planned.stopped, terminal).toBe(true);
+      expect(planned.reason).toMatch(reason);
+      const res = await answerMenu(terminal);
+      expect(res).toMatchObject({ answered: false, stopped: true, trace: [] });
+      expect(res.reason).toMatch(reason);
+      expect(fake.get(terminal)!.keys).toEqual([]);
+    }
+    expect(fake.get(t)!.keys).toEqual([]);
+
+    // A trust dialog is not a question menu: nothing to answer.
+    const dialog = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"], "t1"))
+      .address as string;
+    await sleep(200);
+    expect(await answerMenu(dialog)).toMatchObject({
+      answered: false,
+      stopped: true,
+      reason: "no recognizable dialog on screen",
+      trace: [],
+    });
+    expect(fake.get(dialog)!.keys).toEqual([]);
+    for (const x of [t, none, two, prod, force, dialog]) await fake.cli(["kill", x]);
+  }, 30_000);
+
+  it("has the scope of keys", async () => {
+    const before = fake.state.commands.filter((c) => c[0] === "keys").length;
+    const stranger = (await fake.run(menuArgv([FRUIT]), ["--no-notify"])).address as string;
+    await expect(answerMenu(stranger)).rejects.toThrow(
+      /is not in your swarm: answer_menu reaches only/,
+    );
+    await expect(answerMenu(stranger, { dryRun: true })).rejects.toThrow(/is not in your swarm/);
+    await expect(answerMenu("t1")).rejects.toThrow(/your own terminal/);
+    await expect(answerMenu(stranger, {}, null)).rejects.toThrow(
+      /answer_menu works only from inside a herdr-core terminal/,
+    );
+    const bridge = await bridgeWithEnv({});
+    await expect(answerMenu(bridge)).rejects.toThrow(/is a bridge/);
+    await kill(bridge, false);
+    await expect(answerMenu(bridge)).rejects.toThrow(/has finished/);
+    expect(fake.state.commands.filter((c) => c[0] === "keys")).toHaveLength(before);
+    await fake.cli(["kill", stranger]);
+  }, 30_000);
 });

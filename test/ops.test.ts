@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { formatWait } from "../src/ops.ts";
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
-import { CLI, DIALOG, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
+import { CLI, DIALOG, makeSandbox, menuArgv, sleep, type Sandbox } from "./helpers.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -168,12 +168,50 @@ describe("the CLI ops", () => {
     expect(fake.get(dialog)!.keys).toEqual(["down", "enter", "enter"]);
   });
 
+  it("answer-menu answers a question menu under the caller, with the keys scope", async () => {
+    const fruit = {
+      header: "Pick",
+      question: "Which fruit?",
+      options: ["Apple", "Banana (Recommended)", "Cherry"],
+    };
+    const t = (await fake.run(menuArgv([fruit]), ["--no-notify"], "t1")).address as string;
+    for (let i = 0; i < 50 && fake.get(t)?.status?.state !== "blocked"; i++) await sleep(50);
+    const plain = await execFileAsync(process.execPath, [CLI, "answer-menu", t, "--dry-run"], {
+      env,
+    });
+    expect(plain.stdout).toBe("plan: choose 2. Banana (Recommended)\n");
+    expect(fake.get(t)!.keys).toEqual([]);
+    const done = (await op("answer-menu", t)) as Record<string, unknown>;
+    expect(done).toMatchObject({
+      terminal: t,
+      answered: true,
+      picks: [{ question: "Which fruit?", chosen: ["Banana (Recommended)"] }],
+      trace: ["down", "enter:2"],
+    });
+    expect(fake.get(t)!.keys).toEqual(["down", "enter"]);
+
+    const stranger = (await fake.run(menuArgv([fruit]), ["--no-notify"])).address as string;
+    await expect(
+      execFileAsync(process.execPath, [CLI, "answer-menu", stranger], { env }),
+    ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("is not in your swarm") });
+    const outside = { ...env };
+    delete outside.HC_TERMINAL_ID;
+    await expect(
+      execFileAsync(process.execPath, [CLI, "answer-menu", t], { env: outside }),
+    ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("HC_TERMINAL_ID") });
+    expect(fake.get(stranger)!.keys).toEqual([]);
+    await fake.cli(["kill", t]);
+    await fake.cli(["kill", stranger]);
+  }, 20_000);
+
   it("rejects bad arguments with the usage and exit 1", async () => {
     for (const args of [
       ["keys", "t2"],
       ["config"],
       ["config", "t2", "model"],
       ["config", "t2", "model", "large", "extra"],
+      ["answer-menu"],
+      ["answer-menu", "t2", "t3"],
       ["prompt", "t2"],
       ["wait"],
       ["read"],

@@ -6,6 +6,8 @@
 import path from "node:path";
 
 import type { Permissions } from "./bridge.ts";
+import { answer, parse, plan, refusal, type Answer, type MenuIo } from "./gsd/menu.ts";
+import { denyReason, isDiscussionMenu } from "./gsd/policy.ts";
 import {
   connectBridge,
   resolveEndpoint,
@@ -69,6 +71,24 @@ export function whoami(): string | null {
 /** A bridge terminal: its agent is driven over the control socket. */
 export function isBridge(info: HcTerminal): boolean {
   return info.labels?.["herdr.swarm"] === "acp";
+}
+
+/**
+ * The label the GSD supervisor (`shepherd optin`, christmas-island/shepherd)
+ * puts on a terminal it drives: `shepherd=auto`. One supervisor per terminal:
+ * herdr-swarm adopts no such terminal and its tools type nothing into it.
+ */
+export const GSD_SUPERVISOR_LABEL = "shepherd";
+export const GSD_SUPERVISOR_VALUE = "auto";
+
+/** Whether the GSD supervisor drives `info`. */
+export function gsdSupervised(info: HcTerminal): boolean {
+  return info.labels?.[GSD_SUPERVISOR_LABEL] === GSD_SUPERVISOR_VALUE;
+}
+
+/** Why a terminal the GSD supervisor drives is refused, with the way out. */
+export function gsdSupervisedReason(terminal: string): string {
+  return `${terminal} is driven by the GSD supervisor (label ${GSD_SUPERVISOR_LABEL}=${GSD_SUPERVISOR_VALUE}); run \`shepherd optout ${terminal}\` first`;
 }
 
 // ---- list ---------------------------------------------------------------------
@@ -824,7 +844,9 @@ async function inSwarmOf(caller: string, info: HcTerminal): Promise<boolean> {
  * the caller's terminal, for a shepherd an adopted member, or one of `own`
  * (terminals the caller started itself, which is all a caller outside an hc
  * terminal has). The MCP tools that drive or read a terminal go through
- * this; the commands do not, they are the person's.
+ * this; the commands do not, they are the person's. A tool that types into
+ * the terminal (`TYPING_TOOLS`) is refused, even for an own terminal, when
+ * the GSD supervisor drives it.
  */
 export async function requireInSwarm(
   terminal: string,
@@ -832,10 +854,31 @@ export async function requireInSwarm(
   opts: { caller?: string | null; own?: ReadonlySet<string> } = {},
 ): Promise<void> {
   const caller = opts.caller === undefined ? whoami() : opts.caller;
-  if (opts.own?.has(terminal)) return;
+  const typing = TYPING_TOOLS.has(tool);
+  if (!typing && opts.own?.has(terminal)) return;
   const info = await hcGet(terminal);
   const address = info.address ?? terminal;
-  if (opts.own?.has(address)) return;
+  if (!opts.own?.has(terminal) && !opts.own?.has(address)) {
+    await requireDescendantOrMember(terminal, tool, caller, info, address);
+  }
+  if (typing && gsdSupervised(info)) throw new Error(gsdSupervisedReason(terminal));
+}
+
+/** The tools that type into a terminal, or interrupt it: one supervisor per terminal. */
+const TYPING_TOOLS: ReadonlySet<string> = new Set([
+  "prompt",
+  "cancel",
+  "answer_permission",
+  "keys",
+]);
+
+async function requireDescendantOrMember(
+  terminal: string,
+  tool: string,
+  caller: string | null,
+  info: HcTerminal,
+  address: string,
+): Promise<void> {
   if (!caller) {
     throw new Error(
       `${terminal} was not started by you: outside a herdr-core terminal (HC_TERMINAL_ID is not set) ${tool} reaches only the terminals you spawned`,
@@ -852,12 +895,48 @@ export async function requireInSwarm(
 }
 
 /**
+ * The terminal `keys` and `answer_menu` may press keys in, or an error: the
+ * caller must be inside an hc terminal, and the target must be in its own
+ * swarm (its descendants and, for a shepherd, its adopted members), not its
+ * own terminal, not finished, not a bridge (a bridge has no dialogs, its
+ * permissions are answered over its socket) and not driven by the GSD
+ * supervisor (`shepherd=auto`). Returns hc's info on it.
+ */
+export async function requireKeysTarget(
+  terminal: string,
+  caller: string | null,
+  tool = "keys",
+): Promise<HcTerminal> {
+  if (!caller) {
+    throw new Error(
+      `${tool} works only from inside a herdr-core terminal (HC_TERMINAL_ID is not set): it presses keys in the caller's own swarm`,
+    );
+  }
+  const info = await hcGet(terminal);
+  const address = info.address ?? terminal;
+  if (address === caller || terminal === caller) {
+    throw new Error(`${terminal} is your own terminal`);
+  }
+  if (!(await inSwarmOf(caller, { ...info, address }))) {
+    throw new Error(
+      `${terminal} is not in your swarm: ${tool} reaches only terminals started under ${caller} and, for a shepherd, its adopted members`,
+    );
+  }
+  if (info.state === "finished") throw new Error(`${terminal} has finished`);
+  if (isBridge(info)) {
+    throw new Error(
+      `${terminal} is a bridge, not a plain terminal agent: answer its permission requests with answer_permission and send it text with prompt`,
+    );
+  }
+  if (gsdSupervised(info)) throw new Error(gsdSupervisedReason(terminal));
+  return info;
+}
+
+/**
  * Press keys in a plain terminal agent, to answer a dialog it shows, and read
- * its screen afterwards. Only for a terminal of the caller's own swarm: its
- * descendants and, for a shepherd, its adopted members. `caller` is the
- * terminal this process runs in. A bridge is refused: it has no dialogs, its
- * permissions are answered over its socket. There is one route, hc, which
- * reaches a terminal on another machine too.
+ * its screen afterwards. Only for a terminal `requireKeysTarget` allows;
+ * `caller` is the terminal this process runs in. There is one route, hc,
+ * which reaches a terminal on another machine too.
  */
 export async function pressKeys(
   terminal: string,
@@ -869,27 +948,7 @@ export async function pressKeys(
   if (keys.some((key) => typeof key !== "string" || key.trim() === "")) {
     throw new Error("keys: a key name is empty");
   }
-  if (!caller) {
-    throw new Error(
-      "keys works only from inside a herdr-core terminal (HC_TERMINAL_ID is not set): it presses keys in the caller's own swarm",
-    );
-  }
-  const info = await hcGet(terminal);
-  const address = info.address ?? terminal;
-  if (address === caller || terminal === caller) {
-    throw new Error(`${terminal} is your own terminal`);
-  }
-  if (!(await inSwarmOf(caller, { ...info, address }))) {
-    throw new Error(
-      `${terminal} is not in your swarm: keys reaches only terminals started under ${caller} and, for a shepherd, its adopted members`,
-    );
-  }
-  if (info.state === "finished") throw new Error(`${terminal} has finished`);
-  if (isBridge(info)) {
-    throw new Error(
-      `${terminal} is a bridge, not a plain terminal agent: answer its permission requests with answer_permission and send it text with prompt`,
-    );
-  }
+  await requireKeysTarget(terminal, caller);
   const pressed = await hcKeys(terminal, keys);
   const result: KeysResult = {
     terminal,
@@ -900,6 +959,107 @@ export async function pressKeys(
   await sleep(KEYS_SETTLE_MS);
   try {
     result.screen = await readScreen(terminal, KEYS_SCREEN_CHARS);
+  } catch (err) {
+    result.screenError = errorMessage(err);
+  }
+  return result;
+}
+
+// ---- answer_menu -----------------------------------------------------------------------
+
+/** After a key, the first look at the screen waits this long (shepherd's first pause). */
+const MENU_SETTLE_MS = 250;
+
+export interface AnswerMenuResult {
+  terminal: string;
+  /** The dialog was answered and closed. */
+  answered: boolean;
+  /** Per question answered or started: what was chosen. */
+  picks: Answer[];
+  /** The answerer stopped (or, in a dry run, would stop); the dialog is left as it is. */
+  stopped?: boolean;
+  /** Why it stopped. */
+  reason?: string;
+  /** Set for a dry run: nothing was pressed. */
+  dryRun?: boolean;
+  /** A dry run: what the answerer would do on this screen. */
+  plan?: string;
+  /** Every key pressed and every failed check, in order. */
+  trace: string[];
+  /** The tail of the screen at the end. */
+  screen?: string;
+  /** Reading the final screen failed. */
+  screenError?: string;
+}
+
+/** The screen (no history), keys and status of a terminal, through hc. */
+function hcMenuIo(terminal: string): MenuIo {
+  const screen = async (): Promise<string> =>
+    (await hcJson<{ text?: string }>(["read", terminal, "--json", "--lines", "0"])).text ?? "";
+  return {
+    screen,
+    press: async (key) => {
+      await hcKeys(terminal, [key]);
+      await sleep(MENU_SETTLE_MS);
+      return screen();
+    },
+    state: async () => (await hcGet(terminal)).status?.state ?? null,
+  };
+}
+
+/**
+ * Answer the AskUserQuestion dialog on a plain terminal agent's screen on
+ * the golden path (`src/gsd/menu.ts`): the one recommended option of a
+ * single select, every real option of a multi-select, then submit;
+ * closed-loop, never Esc. Refused when the question or a chosen option
+ * touches a never-auto area (a discussion-area menu excepted), when no
+ * single option is recommended, and for any target `keys` refuses. With
+ * `dryRun` nothing is pressed: the plan and any refusal come back.
+ */
+export async function answerMenu(
+  terminal: string,
+  opts: { dryRun?: boolean } = {},
+  caller: string | null = whoami(),
+): Promise<AnswerMenuResult> {
+  await requireKeysTarget(terminal, caller, "answer_menu");
+  const io = hcMenuIo(terminal);
+  const tail = (text: string): string => capTail(text.trim(), KEYS_SCREEN_CHARS);
+  const before = await io.screen();
+  const d = parse(before);
+  if (d === null) {
+    return {
+      terminal,
+      answered: false,
+      picks: [],
+      stopped: true,
+      reason: "no recognizable dialog on screen",
+      trace: [],
+      screen: tail(before),
+    };
+  }
+  if (opts.dryRun) {
+    const why = refusal(d, denyReason, isDiscussionMenu);
+    return {
+      terminal,
+      answered: false,
+      dryRun: true,
+      plan: plan(d),
+      picks: [],
+      ...(why ? { stopped: true, reason: why } : {}),
+      trace: [],
+      screen: tail(before),
+    };
+  }
+  const res = await answer(io, denyReason, { exempt: isDiscussionMenu });
+  const result: AnswerMenuResult = {
+    terminal,
+    answered: res.ok,
+    picks: res.answers,
+    ...(res.ok ? {} : { stopped: true, reason: res.detail }),
+    trace: res.steps,
+  };
+  try {
+    result.screen = tail(await io.screen());
   } catch (err) {
     result.screenError = errorMessage(err);
   }
