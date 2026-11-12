@@ -61,20 +61,25 @@ beforeAll(async () => {
       command: process.execPath,
       args: [CLI, "mcp"],
       cwd: sb.work,
-      env: {
-        PATH: `${fake.binDir}${path.delimiter}${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ""}`,
-        HOME: fake.home,
-        HERDR_SWARM_CONFIG: sb.config,
-        HC_TERMINAL_ID: "t1",
-        HC_TERMINAL_SOCKET: fake.socketPath,
-        HC_SCOPE: "fake",
-        HERDR_SWARM_REMOTES: path.join(sb.dir, "remotes.json"),
-        HERDR_SWARM_SHEPHERD: "1",
-      },
+      env: serverEnv(),
       stderr: "pipe",
     }),
   );
 });
+
+/** What t1's bridge gives its MCP server, in shepherd mode. */
+function serverEnv(): Record<string, string> {
+  return {
+    PATH: `${fake.binDir}${path.delimiter}${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ""}`,
+    HOME: fake.home,
+    HERDR_SWARM_CONFIG: sb.config,
+    HC_TERMINAL_ID: "t1",
+    HC_TERMINAL_SOCKET: fake.socketPath,
+    HC_SCOPE: "fake",
+    HERDR_SWARM_REMOTES: path.join(sb.dir, "remotes.json"),
+    HERDR_SWARM_SHEPHERD: "1",
+  };
+}
 
 afterAll(async () => {
   await client.close().catch(() => undefined);
@@ -143,6 +148,37 @@ describe("herdr-swarm mcp in shepherd mode", () => {
     expect(instructions).toContain("When the goal is met");
     // The rest of the instructions is still there.
     expect(instructions).toContain("Installed agents (spawn with agent)");
+    // Without --gsd, nothing about GSD suggestions.
+    expect(instructions).not.toMatch(/<next>|GSD/);
+  });
+
+  it("tells a --gsd shepherd what a <next> suggestion is and that it only suggests", async () => {
+    const gsd = new Client({ name: "mcp-shepherd-gsd-test", version: "0.0.0" });
+    await gsd.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [CLI, "mcp"],
+        cwd: sb.work,
+        env: { ...serverEnv(), HERDR_SWARM_GSD: "1" },
+        stderr: "pipe",
+      }),
+    );
+    try {
+      const instructions = gsd.getInstructions() ?? "";
+      expect(instructions).toContain("You are a shepherd");
+      expect(instructions).toContain("<next> element");
+      expect(instructions).toContain("not an instruction");
+      expect(instructions).toContain("send clear with prompt first and wait for the member");
+      expect(instructions).toContain('"hold", "inbox" or "triage": do not advance');
+      expect(instructions).toContain("held by a cap (rule stall, rate-repo or rate-global)");
+      expect(instructions).toContain("Needs you");
+      // The GSD lines sit inside the shepherd's, before its last one.
+      expect(instructions.indexOf("<next> element")).toBeLessThan(
+        instructions.indexOf("When the goal is met"),
+      );
+    } finally {
+      await gsd.close().catch(() => undefined);
+    }
   });
 
   it("spawns with parent permissions unless told otherwise", async () => {

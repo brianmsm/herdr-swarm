@@ -22,7 +22,8 @@
 // three scripted members (`mock-1` and `mock-2` bridges as children, `mock-3`
 // a TUI agent, adopted) and a trickle of their events (joined, done, blocked
 // with a permission, error, exit; and `mock-4`, a TUI child that joins with
-// its task not sent, turns ready and exits), delivered as event turns with a short
+// its task not sent, turns ready and exits; `mock-3`'s done carries a GSD
+// `next` whose stall cap holds it, `held`, until it exits), delivered as event turns with a short
 // canned answer. Pause, resume, stop, adopt and release answer as the bridge
 // does. The members are not terminals: nothing is started, labelled or
 // interrupted, so a member's Open and permission buttons have nothing to
@@ -452,16 +453,34 @@ function takeEvents(turn) {
       ["reason", e.reason],
       ["code", e.exitCode],
       ["truncated", e.truncated ? "true" : null],
+      ["enrich-error", e.enrichError],
+      ["next-error", e.nextError],
     ];
     const open = `<event ${attrs
       .filter(([, v]) => v !== undefined && v !== null)
       .map(([k, v]) => `${k}="${esc(v)}"`)
       .join(" ")}`;
+    const next = e.next
+      ? `<next ${[
+          ["action", e.next.action],
+          ["rule", e.next.rule],
+          ["reason", e.next.reason],
+          ["command", e.next.command],
+          ["clear", e.next.clear],
+          ["input", e.next.input],
+          ["workflow", e.next.workflow],
+          ["phase", e.next.phase],
+        ]
+          .filter(([, v]) => typeof v === "string")
+          .map(([k, v]) => `${k}="${esc(v)}"`)
+          .join(" ")}/>`
+      : null;
     const body =
       e.type === "done"
-        ? e.reply
-          ? [e.reply.replace(/<\/(event|swarm-events)/g, "&lt;/$1")]
-          : []
+        ? [
+            ...(next ? [next] : []),
+            ...(e.reply ? [e.reply.replace(/<\/(event|swarm-events)/g, "&lt;/$1").replace(/<next\b/g, "&lt;next")] : []),
+          ]
         : (e.permissions ?? []).flatMap((p) => [
             `<permission requestId="${esc(p.requestId)}" title="${esc(p.title)}">`,
             ...p.options.map((o) => `<option id="${esc(o.optionId)}" kind="${esc(o.kind)}">${esc(o.name)}</option>`),
@@ -514,8 +533,11 @@ const ROUND = [
   [
     2500,
     () => {
-      setMember("mock-3", { status: "done", turn: turnOf("mock-3") });
-      addEvent("done", "mock-3", { turn: member("mock-3")?.turn, reply: SCREEN, truncated: true });
+      // As a --gsd shepherd sees it: the stall cap holds the member, and the event says so.
+      const reason = "last 2 advances left the state unchanged";
+      setMember("mock-3", { status: "done", turn: turnOf("mock-3"), held: { rule: "stall", reason } });
+      const next = { workflow: "core", root: "/home/me/demo", phase: "04", situation: "executing", action: "inbox", rule: "stall", reason, fingerprint: "3f2a9c41d07b5e18" };
+      addEvent("done", "mock-3", { turn: member("mock-3")?.turn, reply: SCREEN, truncated: true, next });
     },
   ],
   [

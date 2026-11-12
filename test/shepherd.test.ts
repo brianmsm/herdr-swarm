@@ -14,11 +14,13 @@ import {
   hereAddress,
   isLiveShepherd,
   Watcher,
+  type GsdAdvisor,
   type Member,
   type SwarmEvent,
   type WatcherOptions,
 } from "../src/shepherd.ts";
-import { hcGet, type HcEvent, type HcEventsSnapshot } from "../src/hc.ts";
+import { Caps, type GsdNext } from "../src/gsd/next.ts";
+import { hcGet, type HcEvent, type HcEventsSnapshot, type HcTerminal } from "../src/hc.ts";
 import { answerPermission, prompt } from "../src/swarm.ts";
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
 import { makeSandbox, sleep, type Sandbox } from "./helpers.ts";
@@ -859,5 +861,154 @@ hcEvents(["--children-of", ${JSON.stringify(me)}], {
     );
     // Already full, or another terminal's name: left alone.
     expect(hereAddress("hc read home/t1g and t1gx", "home/t1g")).toBe("hc read home/t1g and t1gx");
+  });
+});
+
+/** A suggestion as `gsd/next.ts` makes one; an advance unless told otherwise. */
+function suggestion(over: Partial<GsdNext> = {}): GsdNext {
+  return {
+    workflow: "core",
+    root: "/tmp/demo",
+    phase: "04",
+    situation: "executing",
+    action: "advance",
+    rule: "advance",
+    reason: "continue",
+    command: "/gsd-progress --next",
+    fingerprint: "f1",
+    ...over,
+  };
+}
+
+/** An advisor that answers what `answer` gives and records what it was asked. */
+function advisor(
+  answer: () => GsdNext | null,
+): GsdAdvisor & { asked: { info: HcTerminal; screen: string | null }[] } {
+  const asked: { info: HcTerminal; screen: string | null }[] = [];
+  return {
+    caps: new Caps(),
+    asked,
+    next: async (info, screen) => {
+      asked.push({ info, screen });
+      return answer();
+    },
+  };
+}
+
+describe("shepherd watcher with --gsd", () => {
+  it("puts the rules' suggestion on a TUI member's done, holds it on a cap, and counts an advance", async () => {
+    let answer: GsdNext | null = suggestion();
+    const gsd = advisor(() => answer);
+    const w = await watch({ gsd });
+    const child = await probe(w.me, ["--name", "exec"]);
+    tell(child, "working");
+    tell(child, "say plan 03 complete");
+    tell(child, "done");
+    const first = await w.next("done", child);
+    expect(first.next).toEqual(suggestion());
+    expect(first.nextError).toBeUndefined();
+    expect(first.reply).toContain("plan 03 complete");
+    // Asked with a fresh record and the screen the reply was read from.
+    expect(gsd.asked).toHaveLength(1);
+    expect(gsd.asked[0]!.info).toMatchObject({ address: child, status: { state: "done" } });
+    expect(gsd.asked[0]!.screen).toContain("plan 03 complete");
+    expect(gsd.caps.all()).toEqual([]);
+
+    // Its next turn is the advance: one confirmed send, once.
+    tell(child, "working");
+    await until(() => gsd.caps.all().length === 1, "the advance to be recorded");
+    expect(gsd.caps.all()[0]).toMatchObject({
+      kind: "sent",
+      confirmed: true,
+      root: "/tmp/demo",
+      fingerprintBefore: "f1",
+      phase: "04",
+    });
+
+    // A cap: the done still goes out, without a command, and the member is held.
+    const reason = "last 2 advances left the state unchanged";
+    answer = suggestion({ action: "inbox", rule: "stall", reason });
+    delete answer.command;
+    tell(child, "done");
+    const stalled = await w.next("done", child, 2);
+    expect(stalled.next).toMatchObject({ action: "inbox", rule: "stall" });
+    expect(stalled.next!.command).toBeUndefined();
+    expect(w.watcher.members()[0]!.held).toEqual({ rule: "stall", reason });
+    expect(w.memberLists.at(-1)![0]!.held).toEqual({ rule: "stall", reason });
+
+    // No advance was suggested: its next turn is not counted.
+    tell(child, "working");
+    await until(() => w.watcher.working() === 1, "working");
+    expect(gsd.caps.all()).toHaveLength(1);
+
+    // A rate cap holds it too; a later done without a cap lets it go.
+    answer = suggestion({ action: "hold", rule: "rate-repo", reason: "6 advances this hour" });
+    delete answer.command;
+    tell(child, "done");
+    await w.next("done", child, 3);
+    expect(w.watcher.members()[0]!.held).toEqual({
+      rule: "rate-repo",
+      reason: "6 advances this hour",
+    });
+    tell(child, "working");
+    answer = suggestion({ fingerprint: "f2" });
+    tell(child, "done");
+    expect((await w.next("done", child, 4)).next).toMatchObject({ action: "advance" });
+    expect(w.watcher.members()[0]!.held).toBeUndefined();
+    expect(w.memberLists.at(-1)![0]!.held).toBeUndefined();
+
+    tell(child, "working");
+    await until(() => gsd.caps.all().length === 2, "the second advance");
+    tell(child, "idle");
+    tell(child, "working");
+    await until(() => w.watcher.working() === 1, "working again");
+    await sleep(100);
+    expect(gsd.caps.all().map((r) => r.fingerprintBefore)).toEqual(["f1", "f2"]);
+
+    // Outside a GSD project the advisor has nothing: no next, and no record.
+    answer = null;
+    tell(child, "done");
+    const plain = await w.next("done", child, 5);
+    expect(plain.next).toBeUndefined();
+    expect(plain.nextError).toBeUndefined();
+  });
+
+  it("keeps the done event when the advisor fails", async () => {
+    const gsd = advisor(() => {
+      throw new Error("router exploded");
+    });
+    const w = await watch({ gsd });
+    const child = await probe(w.me);
+    tell(child, "working");
+    tell(child, "say still here");
+    tell(child, "done");
+    const done = await w.next("done", child);
+    expect(done.nextError).toBe("router exploded");
+    expect(done.next).toBeUndefined();
+    expect(done.reply).toContain("still here");
+    expect(w.watcher.members()[0]!.held).toBeUndefined();
+  });
+
+  it("asks nothing for a bridge member, and nothing without --gsd", async () => {
+    const gsd = advisor(() => suggestion());
+    const w = await watch({ gsd });
+    // Labelled as a bridge: its reply cannot be fetched, but it is a bridge member.
+    const member = await probe(w.me, ["--label", "herdr.swarm=acp"]);
+    tell(member, "working");
+    tell(member, "done");
+    const done = await w.next("done", member);
+    expect(done.kind).toBe("bridge");
+    expect(done.next).toBeUndefined();
+    expect(done.nextError).toBeUndefined();
+    expect(gsd.asked).toEqual([]);
+
+    const plain = await watch();
+    const tui = await probe(plain.me);
+    tell(tui, "working");
+    tell(tui, "done");
+    const event = await plain.next("done", tui);
+    expect(event.next).toBeUndefined();
+    expect(event.nextError).toBeUndefined();
+    expect(plain.watcher.members()[0]!.held).toBeUndefined();
   });
 });

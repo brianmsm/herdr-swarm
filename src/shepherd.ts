@@ -19,6 +19,7 @@ import {
   type HcEventStream,
   type HcTerminal,
 } from "./hc.ts";
+import { CAP_RULES, type Caps, type GsdNext } from "./gsd/next.ts";
 import type { OscKind } from "./osc.ts";
 import {
   cancel,
@@ -42,6 +43,8 @@ const BACKOFF_MS = [1000, 2000, 5000, 10_000];
 /** A created child's `joined` waits this long for its labels and first status report. */
 const JOIN_SETTLE_MS = 1000;
 const ENRICH_TIMEOUT_MS = 15_000;
+/** The GSD rules' suggestion for one `done`: `hc get`, git, and a router that may take 20 s. */
+const GSD_TIMEOUT_MS = 45_000;
 /**
  * A template child that reports no status may sit behind a dialog: hc tries
  * its first message for up to 60 s and then records `first_message` on the
@@ -67,6 +70,8 @@ export interface Member {
   turn: number;
   /** hc could not send it its first message and it has not been ready since: likely behind a dialog. */
   task?: "not sent";
+  /** `--gsd`: a cap (stall, rate-repo, rate-global) holds it until the person acts. */
+  held?: { rule: string; reason: string };
 }
 
 export type SwarmEventType = "joined" | "left" | "ready" | "done" | "blocked" | "error" | "exit";
@@ -98,16 +103,34 @@ export interface SwarmEvent {
   reason?: string;
   exitCode?: number | null;
   enrichError?: string;
+  /** done, `--gsd`, a TUI member in a GSD project: what the GSD rules would do next. */
+  next?: GsdNext;
+  /** done, `--gsd`: working out `next` failed. */
+  nextError?: string;
+}
+
+/**
+ * The GSD rules for a `--gsd` shepherd: `next` answers for a TUI member's
+ * fresh record and the screen its `done` event read; `caps` gets the advances
+ * the watcher sees confirmed. The bridge builds it from `gsd/next.ts`; tests
+ * pass a fake.
+ */
+export interface GsdAdvisor {
+  next: (info: HcTerminal, screenText: string | null) => Promise<GsdNext | null>;
+  caps: Caps;
 }
 
 export interface WatcherOptions {
   onEvent?: (event: SwarmEvent) => void;
   /** The full list, whenever a member joins or leaves or one of its fields changes. */
   onMembers?: (members: Member[]) => void;
+  /** `--gsd`: a TUI member's `done` carries the GSD rules' suggestion. */
+  gsd?: GsdAdvisor;
   /** Tests shorten these. */
   backoffMs?: number[];
   joinSettleMs?: number;
   enrichTimeoutMs?: number;
+  gsdTimeoutMs?: number;
   firstMessagePollMs?: number;
   firstMessageWaitMs?: number;
 }
@@ -168,6 +191,8 @@ interface Tracked {
    * `joined` says so, and its first `idle` is a `ready` event.
    */
   taskUnsent: { reason: string | null } | null;
+  /** `--gsd`: the suggestion its last `done` carried, until it next starts working. */
+  lastNext: GsdNext | null;
 }
 
 interface Stream {
@@ -622,6 +647,7 @@ export class Watcher {
       reported: state !== null,
       firstMessageKnown: false,
       taskUnsent: null,
+      lastNext: null,
     };
     // Idle and never prompted: when hc gave up on its task, it sits ready without one.
     const idleUnprompted = state === "idle" && turn === 0;
@@ -762,6 +788,7 @@ export class Watcher {
       t.taskUnsent = null;
       delete t.member.task;
     }
+    if (next === "working" && prev !== "working") this.noteAdvance(t);
     this.membersChanged();
     // Working or done: the task arrived after all. Idle: it is ready, without one.
     if (wasUnsent && next === "idle") this.emit(t, "ready", { task: "not sent" });
@@ -812,23 +839,91 @@ export class Watcher {
     }
   }
 
-  /** `done`, with the reply: a bridge's last agent text, the screen of any other terminal. */
+  /**
+   * `done`, with the reply: a bridge's last agent text, the screen of any other
+   * terminal. With `--gsd`, a TUI member of this machine also gets `next`.
+   */
   private async emitDone(t: Tracked): Promise<void> {
     const extra: Partial<SwarmEvent> = { turn: t.member.turn };
     if (t.member.msg) extra.msg = t.member.msg;
     this.fetching++;
     try {
-      const text = await within(lastAgentText(t.member.terminal), this.enrichTimeout());
-      if (text.length > EVENT_REPLY_CAP) {
-        extra.reply = text.slice(text.length - EVENT_REPLY_CAP);
-        extra.truncated = true;
-      } else extra.reply = text;
-    } catch (err) {
-      extra.enrichError = errorMessage(err);
+      let screen: string | null = null;
+      try {
+        const text = await within(lastAgentText(t.member.terminal), this.enrichTimeout());
+        screen = text;
+        if (text.length > EVENT_REPLY_CAP) {
+          extra.reply = text.slice(text.length - EVENT_REPLY_CAP);
+          extra.truncated = true;
+        } else extra.reply = text;
+      } catch (err) {
+        extra.enrichError = errorMessage(err);
+      }
+      await this.suggest(t, screen, extra);
     } finally {
       this.fetching--;
     }
     this.emit(t, "done", extra);
+  }
+
+  /**
+   * The GSD rules' suggestion for a `done`, onto `extra`. Only a TUI member of
+   * this machine gets one: whether a bridge's agent takes GSD's slash
+   * commands over ACP is unverified, and the rules run git and the routers
+   * here. A failure is `nextError`; the `done` goes out regardless.
+   *
+   * A cap (the stall guard, a rate limit) holds the member: `held` puts it
+   * under the console's "Needs you", and the policy gives no command, so no
+   * advance is suggested until a later `done` the rules see without a cap.
+   * That is how a cap pauses delivery here: of suggestions, not of events;
+   * the shepherd still learns of every turn.
+   */
+  private async suggest(
+    t: Tracked,
+    screen: string | null,
+    extra: Partial<SwarmEvent>,
+  ): Promise<void> {
+    const gsd = this.opts.gsd;
+    if (!gsd || t.member.kind !== "tui") return;
+    if (splitAddress(t.member.terminal).machine !== null) return;
+    let next: GsdNext | null;
+    try {
+      const work = (async () => {
+        const info = { ...(await hcGet(t.member.terminal)), address: t.member.terminal };
+        return gsd.next(info, screen);
+      })();
+      next = await within(work, this.opts.gsdTimeoutMs ?? GSD_TIMEOUT_MS);
+    } catch (err) {
+      extra.nextError = errorMessage(err);
+      t.lastNext = null;
+      return;
+    }
+    t.lastNext = next;
+    if (!next) return;
+    extra.next = next;
+    if (CAP_RULES.has(next.rule)) t.member.held = { rule: next.rule, reason: next.reason };
+    else delete t.member.held;
+    this.membersChanged();
+  }
+
+  /**
+   * The member started working after a `done` whose suggestion was an
+   * advance: count it as that advance, a confirmed send for the caps, once.
+   * Whoever typed the turn (the shepherd, the person) is not known: any next
+   * turn counts.
+   */
+  private noteAdvance(t: Tracked): void {
+    const next = t.lastNext;
+    t.lastNext = null;
+    if (!next || next.action !== "advance" || !this.opts.gsd) return;
+    this.opts.gsd.caps.record({
+      kind: "sent",
+      confirmed: true,
+      ts: Date.now(),
+      root: next.root,
+      fingerprintBefore: next.fingerprint ?? null,
+      phase: next.phase,
+    });
   }
 
   /** `blocked`, with a bridge's pending permission requests when that is what blocks it. */
@@ -893,9 +988,25 @@ function attr(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
-/** A reply as it is, except that it cannot close the element or the block around it. */
+/** A reply as it is, except that it cannot close the element or the block around it, or pass for a `<next>`. */
 function replyBody(reply: string): string {
-  return reply.replace(/<\/(event|swarm-events)/g, "&lt;/$1");
+  return reply.replace(/<\/(event|swarm-events)/g, "&lt;/$1").replace(/<next\b/g, "&lt;next");
+}
+
+/** The `<next>` line of a `done` event: the GSD rules' suggestion. */
+function nextLine(next: GsdNext): string {
+  const attrs: [string, string | null | undefined][] = [
+    ["action", next.action],
+    ["rule", next.rule],
+    ["reason", next.reason],
+    ["command", next.command],
+    ["clear", next.clear],
+    ["input", next.input],
+    ["workflow", next.workflow],
+    ["phase", next.phase],
+  ];
+  const shown = attrs.filter((a): a is [string, string] => typeof a[1] === "string");
+  return `<next ${shown.map(([k, v]) => `${k}="${attr(v)}"`).join(" ")}/>`;
 }
 
 /**
@@ -920,9 +1031,11 @@ export function formatEventPrompt(events: SwarmEvent[]): string {
     if (e.exitCode !== undefined && e.exitCode !== null) attrs.push(["code", String(e.exitCode)]);
     if (e.truncated) attrs.push(["truncated", "true"]);
     if (e.enrichError) attrs.push(["enrich-error", e.enrichError]);
+    if (e.nextError) attrs.push(["next-error", e.nextError]);
     const open = `<event ${attrs.map(([k, v]) => `${k}="${attr(v)}"`).join(" ")}`;
 
     const body: string[] = [];
+    if (e.type === "done" && e.next) body.push(nextLine(e.next));
     if (e.type === "done" && e.reply) body.push(replyBody(e.reply));
     if (e.type === "blocked") {
       for (const request of e.permissions ?? []) {

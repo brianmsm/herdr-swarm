@@ -15,7 +15,9 @@
   With
   `--shepherd`: the `Watcher`, the event buffer and its flush as one
   `event` turn, `State.shepherd`, the waiting status rule, the
-  `shepherd.*` requests (pause, resume, stop, adopt, release), and, when
+  `shepherd.*` requests (pause, resume, stop, adopt, release), with
+  `--gsd` the watcher's advisor (`Caps` and `nextFor` from
+  `gsd/next.ts`), and, when
   it exits, the interrupt and release of adopted members and the removal
   of its own role label (`leave`, started by `beginClose`).
 - `rpc-server.ts`: the bridge's TCP line-JSON-RPC server: token auth,
@@ -43,8 +45,10 @@
   processes: the member map, the `SwarmEvent`s with their fetched details,
   restart and reconciliation, adopt (and what it refuses), release,
   interrupt, and hc's `first_message` of a template member (`joined` with
-  `task`, then `ready`). Also
-  `formatEventPrompt`, the text of an event turn.
+  `task`, then `ready`). With an injected `GsdAdvisor` (`--gsd`): `next`
+  on a TUI member's `done`, `Member.held` on a cap, and the member's next
+  `working` after an advance suggestion recorded in its `Caps`. Also
+  `formatEventPrompt`, the text of an event turn, with its `<next>` line.
 - `remote.ts`: driving a bridge on another machine by running
   `herdr-swarm <op> tX --json` there with `hc exec --on`.
 - `ops.ts`: the CLI ops `prompt|wait|read|cancel|kill|answer|keys|answer-menu|config` and a
@@ -56,7 +60,8 @@
   instructions text (per installed agent, the models and efforts in its
   record). In shepherd mode (`HERDR_SWARM_SHEPHERD=1`, set by a
   shepherd bridge): `adopt` and `release`, `spawn` defaulting to `parent`
-  permissions, and the shepherd's rules in the instructions.
+  permissions, and the shepherd's rules in the instructions; with
+  `HERDR_SWARM_GSD=1` as well (`--gsd`), what to do with `<next>`.
 - `a2a-server.ts`: `a2a serve`, the A2A daemon over `node:http` and the SDK
   core handlers: a card per role, token auth, contexts mapped to child
   terminals and tasks to turns, the idle reaper, `GET /status`.
@@ -72,7 +77,10 @@
   file), the socket client.
 - `registry.ts`: the built-in agent table, user overrides, PATH lookup with
   the install-directory fallback (`findCommand`).
-- `gsd/`: the GSD rules layer ported from shepherd (not wired in yet):
+- `gsd/`: the GSD rules layer ported from shepherd, wired into a
+  `--gsd` shepherd through `next.ts` (`nextFor`: a terminal record to the
+  suggestion a `done` carries, `GsdNext`; `Caps`, the confirmed advances
+  that feed the stall guard and rate limits; `wantsClear`);
   `resolver.ts` (cwd to root and workflow), `router.ts` (each workflow's
   router to a `NextStep`), `policy.ts` (`decide`), `space.ts` (checkouts,
   siblings, the branch pin), `history.ts` (stall and rate inputs),
@@ -89,8 +97,9 @@
 - Dependency direction: `cli.ts` at the top; `mcp.ts`, `ops.ts` and the
   A2A files reach terminals through `swarm.ts`; `swarm.ts` uses `hc.ts`,
   `ctl.ts`, `remote.ts`, `spawn.ts` and `gsd/menu.ts` and `gsd/policy.ts`;
-  `shepherd.ts` uses `hc.ts` and
-  `swarm.ts` (and `util.ts`). `osc.ts`, `paths.ts`, `ring.ts`,
+  `shepherd.ts` uses `hc.ts`,
+  `swarm.ts` and `gsd/next.ts` (and `util.ts`); `bridge.ts` builds the
+  advisor from `gsd/next.ts`. `osc.ts`, `paths.ts`, `ring.ts`,
   `stdin.ts`, `rpc-server.ts`, `handlers.ts`, `util.ts` and `version.ts`
   import nothing local. `bridge.ts` reaches `swarm.ts` only through
   `shepherd.ts`, for its members; `swarm.ts` takes types only from `bridge.ts`
@@ -121,6 +130,6 @@
 - The MCP server gets a fixed allowlist of environment variables
   (`MCP_ENV_KEYS` in `bridge.ts`); a new variable it needs must be added
   there. What the bridge itself tells the server (`HERDR_SWARM_PARENT_PORT`,
-  `_TOOL_TIMEOUT`, `_SHEPHERD`) is set in `swarmMcpServer`.
+  `_TOOL_TIMEOUT`, `_SHEPHERD`, `_GSD`) is set in `swarmMcpServer`.
 - JSON printed by ops and returned by MCP tools is a stable interface:
   extend it, do not rename fields.

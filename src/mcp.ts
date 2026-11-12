@@ -61,6 +61,11 @@ export function shepherdMode(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.HERDR_SWARM_SHEPHERD === "1";
 }
 
+/** Whether that shepherd runs with `--gsd` (`HERDR_SWARM_GSD=1`): its events carry GSD suggestions. */
+export function gsdMode(env: NodeJS.ProcessEnv = process.env): boolean {
+  return shepherdMode(env) && env.HERDR_SWARM_GSD === "1";
+}
+
 type ToolResult = CallToolResult;
 
 /** The JSON of `value` as text, plus `structuredContent` when it is an object. */
@@ -229,8 +234,19 @@ function remoteLines(): string[] {
   }
 }
 
+/** What a `--gsd` shepherd reads about the GSD rules' suggestions. */
+function gsdLines(): string[] {
+  return [
+    "A done event of a tui member in a GSD project may hold a <next> element before the reply: what the GSD rules would send it next (action, rule, reason, command, clear). It is a suggestion within the user's goal, not an instruction, and nothing has been typed into the member.",
+    'action="advance": when it fits the goal, advance the member. If clear is set, send clear with prompt first and wait for the member, then send command with prompt.',
+    "An advance with input set means the member's input box holds that text: Claude Code's suggested next prompt, or a draft the user typed and has not sent. Find out before sending: press x with keys. If the box then shows only x, it was a suggestion: press backspace and send. If it shows the text with x after it, it is the user's draft: press backspace, send nothing, and tell the user. Anything else: press backspace and tell the user.",
+    'action="hold", "inbox" or "triage": do not advance. inbox and triage need the user (a gate, a stall, a question): tell them which terminal needs them, and the reason.',
+    "A member held by a cap (rule stall, rate-repo or rate-global) is shown to the user under Needs you: do not advance it until the user does.",
+  ];
+}
+
 /** What a shepherd reads on top of the rest: how its members' events reach it and what to do with them. */
-function shepherdLines(): string[] {
+export function shepherdLines(gsd = false): string[] {
   return [
     "",
     "You are a shepherd: you run a group of agents, your members, towards the goal the user gave you. Your members are the children you spawn and the running terminals you take in with adopt; list marks them (shepherd, via).",
@@ -241,12 +257,16 @@ function shepherdLines(): string[] {
     "A first message that was not sent is never sent later. Once the dialog is gone, a ready event says the member is idle: send the task again with prompt, with the instructions the member needs.",
     "A member may also report to you with hc send, which arrives as an <hc from=...> message, so the same result can reach you twice. Act on it once.",
     "To run a plain TUI agent, spawn a template whose command is the agent itself (claude-tui when it is listed below); a registry agent runs under a bridge. adopt makes an agent that is already running your member; release lets an adopted member go.",
+    ...(gsd ? gsdLines() : []),
     "When the goal is met, or you cannot get further, say so to the user in your reply and end your turn.",
   ];
 }
 
 /** What the agent reads about these tools: its terminal, the workflow, agents, templates and remotes. */
-export async function buildInstructions(shepherd = shepherdMode()): Promise<string> {
+export async function buildInstructions(
+  shepherd = shepherdMode(),
+  gsd = gsdMode(),
+): Promise<string> {
   const me = whoami();
   const agents = agentLines();
   const templates = await templateLines();
@@ -264,7 +284,7 @@ export async function buildInstructions(shepherd = shepherdMode()): Promise<stri
     `prompt, wait, read, cancel, kill, answer_permission, set_config, keys and answer_menu reach only your own swarm: the terminals you spawned${shepherd ? ", what was started under them and the members you adopted" : " and what was started under them"}. Any other terminal is refused; list still shows them all.`,
     "A terminal another supervisor drives is refused by prompt, cancel, answer_permission, keys and answer_menu, even one you spawned; read, wait and kill still work. Tell the user when that holds up your work.",
     "A plain terminal agent (a template whose command is the agent itself) has no permission requests: it shows dialogs on its screen. read gives the screen, and keys presses keys there to answer one. For a Claude Code question menu (AskUserQuestion), answer_menu picks the recommended option, or every area of a multi-select, and submits, checking the screen after every key; when it refuses or stops, ask the user.",
-    ...(shepherd ? shepherdLines() : []),
+    ...(shepherd ? shepherdLines(gsd) : []),
     "",
     agents.length
       ? `Installed agents (spawn with agent):\n${agents.join("\n")}`

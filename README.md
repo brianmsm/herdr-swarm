@@ -163,7 +163,8 @@ support `agy` inside a third-party coding agent under consumer plans.
   the values under the header; choosing one sets it, Esc closes the
   list), Adopt, Pause or Resume, Stop and Kill (a second click within 3 s
   confirms); the goal and your latest message; "Needs you":
-  the shepherd's own permission requests, every blocked or failed member
+  the shepherd's own permission requests, every blocked or failed member,
+  every member a GSD cap holds (`held: <rule> · <reason>`, with `--gsd`)
   and every member whose task was not sent (it is likely showing a
   dialog), with Open (a peek at the terminal) and, for a bridge member, the
   permission's option buttons, answered on that member's bridge; the
@@ -225,6 +226,7 @@ herdr-core terminal. What it does is under How it works.
 | `--name NAME`                  | A display name, recorded by the caller                    |
 | `--no-swarm-tools`             | Do not inject the `herdr-swarm` MCP server                |
 | `--shepherd`                   | Shepherd mode, see below                                  |
+| `--gsd`                        | With `--shepherd`: GSD suggestions, see below             |
 
 With `--shepherd` the bridge watches its members: the terminals started
 under it, plus those labelled `herdr.swarm.shepherd=<its address>`. What
@@ -261,6 +263,18 @@ both as tools (see Swarm tools), and the `shepherd` template starts one:
 `hc run --bg shepherd "<goal>"` (see Templates). The `shepherd` mod is
 its console in Herdr (see Herdr mods). `docs/design.md` (phase 4) has the
 design.
+
+`--gsd` (only with `--shepherd`) adds the GSD rules: when a TUI member
+(Claude Code or Codex) working in a GSD Core or GSD Path project finishes
+a turn, its `done` event carries a `<next>` line, what the rules would
+send it next (`action` advance, hold, inbox or triage, the `command`, and
+a `clear` such as `/clear` to send first). It is a suggestion: nothing is
+typed into the member unless the shepherd's agent decides to. Two
+advances that changed nothing (a stall), or 6 advances an hour for one
+repo or 20 for the shepherd, hold the member: it shows under "Needs you"
+in the console and gets no suggestion to advance until a later turn is
+free of the cap. Bridge members get no suggestions. `docs/design.md`
+("GSD suggestions") has the details and what is not wired yet.
 
 ### `herdr-swarm agents [--json]`
 
@@ -311,6 +325,7 @@ print hc's JSON (the new terminal address).
 | `--model VALUE`          | The agent's model, see Model and effort        |
 | `--effort VALUE`         | The agent's effort (thought level)             |
 | `--shepherd`             | Start the bridge in shepherd mode (see `run`)  |
+| `--gsd`                  | With `--shepherd`: GSD suggestions (see `run`) |
 
 ### `herdr-swarm ls [--json] [--all]`
 
@@ -559,6 +574,11 @@ mode, which the bridge switches on with `HERDR_SWARM_SHEPHERD=1`:
   tell the user otherwise, then send the task again at `ready`; a result
   may arrive twice (a member can also
   report with `hc send`); report to the user when the goal is met.
+- With `run --shepherd --gsd` the bridge also sets `HERDR_SWARM_GSD=1`,
+  and the instructions explain `<next>`: advance (send `clear`, wait,
+  then `command`) only when it fits the goal; hold, inbox and triage are
+  not advanced, inbox and triage go to the user; a held member waits for
+  the user.
 
 The tools that drive or read a terminal (`prompt`, `wait`, `read`,
 `cancel`, `kill`, `answer_permission`, `set_config`, `keys`, `answer_menu`) reach

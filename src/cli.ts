@@ -15,10 +15,10 @@ import { VERSION } from "./version.ts";
 const USAGE = `herdr-swarm ${VERSION}
 
 usage:
-  herdr-swarm run <agent> [--cwd DIR] [--permissions bypass|parent] [--task TEXT] [--model VALUE] [--effort VALUE] [--mode ID] [--name NAME] [--no-swarm-tools] [--shepherd]
+  herdr-swarm run <agent> [--cwd DIR] [--permissions bypass|parent] [--task TEXT] [--model VALUE] [--effort VALUE] [--mode ID] [--name NAME] [--no-swarm-tools] [--shepherd [--gsd]]
   herdr-swarm agents [--json]
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
-  herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd]
+  herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd [--gsd]]
   herdr-swarm ls [--json] [--all]
   herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu <terminal> ... [--json]  (prompt --help)
   herdr-swarm config <terminal> [<id|model|effort> <value>] [--json]            (model, effort, mode of a bridge)
@@ -26,6 +26,12 @@ usage:
   herdr-swarm mcp
   herdr-swarm a2a start|stop|status|serve|remotes|card|send|task|cancel ... (a2a --help)
 `;
+
+/** `--gsd` is a shepherd's option. */
+function gsdFlag(gsd: boolean | undefined, shepherd: boolean | undefined): boolean {
+  if (gsd === true && shepherd !== true) throw new Error("--gsd needs --shepherd");
+  return gsd === true;
+}
 
 function permissions(value: string | undefined): Permissions {
   if (value === undefined || value === "bypass") return "bypass";
@@ -62,10 +68,12 @@ async function main(argv: string[]): Promise<number> {
           name: { type: "string" },
           "swarm-tools": { type: "boolean" },
           shepherd: { type: "boolean" },
+          gsd: { type: "boolean" },
         },
       });
       const agent = positionals[0];
       if (!agent || positionals.length > 1) throw new Error("run takes exactly one agent name");
+      const gsd = gsdFlag(values.gsd, values.shepherd);
       const opts = {
         agent,
         cwd: path.resolve(values.cwd ?? process.cwd()),
@@ -77,6 +85,7 @@ async function main(argv: string[]): Promise<number> {
         ...(values.name !== undefined ? { name: values.name } : {}),
         ...(values["swarm-tools"] !== undefined ? { swarmTools: values["swarm-tools"] } : {}),
         ...(values.shepherd === true ? { shepherd: true } : {}),
+        ...(gsd ? { gsd: true } : {}),
       };
       await runBridge(opts);
       return 0;
@@ -138,10 +147,12 @@ async function main(argv: string[]): Promise<number> {
           model: { type: "string" },
           effort: { type: "string" },
           shepherd: { type: "boolean" },
+          gsd: { type: "boolean" },
         },
       });
       const agent = positionals[0];
       if (!agent || positionals.length > 1) throw new Error("spawn takes exactly one agent name");
+      const gsd = gsdFlag(values.gsd, values.shepherd);
       return runSpawn({
         agent,
         ...(values.task !== undefined ? { task: values.task } : {}),
@@ -156,6 +167,7 @@ async function main(argv: string[]): Promise<number> {
         ...(values.model ? { model: values.model } : {}),
         ...(values.effort ? { effort: values.effort } : {}),
         ...(values.shepherd === true ? { shepherd: true } : {}),
+        ...(gsd ? { gsd: true } : {}),
       });
     }
     default:

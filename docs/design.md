@@ -895,6 +895,90 @@ add notes" line under the preview box, and a Submit tab on a dialog with
 a single multi-select question, whose "Type something" row carries a
 checkbox.
 
+### GSD suggestions (`--gsd`)
+
+`herdr-swarm run <agent> --shepherd --gsd` (and `spawn ... --shepherd
+--gsd`; `--gsd` without `--shepherd` is an error) wires the GSD rules
+layer of `src/gsd/` into the shepherd (#19 step 1). Without the flag
+nothing changes: herdr-swarm stays workflow-neutral by default.
+
+What it does: on every `done` of a TUI member of the shepherd's own
+machine, the watcher reads the member's record again (`hc get`) and asks
+`nextFor` (`src/gsd/next.ts`) with the screen the event's reply was read
+from. `nextFor` answers null unless the record says `done`, its agent is
+one the rules know (`ADAPTERS`: `claude-code`, `codex`) and its working
+directory resolves to a GSD Core or GSD Path project; otherwise it runs
+the workflow's router and `decide`, and the answer goes on the event as
+`next` (`docs/bridge-protocol.md`, "Next"). The event prompt shows it as a
+`<next>` line before the reply, and the shepherd's instructions say what
+to do with each action. A failure is `nextError` on the event; the `done`
+is never held back for it.
+
+Suggestion only. #19 asks whether a rules-layer advance runs with no
+agent turn or reaches the agent as a suggestion it confirms. This draft
+takes the reversible answer: the rules only suggest, and nothing is typed
+into a member without a turn of the shepherd agent, which reads `<next>`
+and decides within the user's goal. Typing without a turn (golden mode)
+can be added later on top of the same `next`; going the other way would
+take a feature away. So neither that question nor the one about where
+the GSD logic lives (a `src/gsd/` module behind a flag, for now) is
+answered for good here.
+
+`clear`: an advance carries the agent's fresh-session command (`/clear`,
+`/new`) when shepherd's `wants_clear` says so, ported as `wantsClear`:
+never without a baseline (no confirmed advance for the root yet, or none
+with a phase); GSD Core on a phase change (D2); GSD Path by the terminal's
+`shepherd.path_clear` label, arm A never (the default), B on a phase
+change, C always (D3). The instructions say to send `clear`, wait for the
+member, then send `command`.
+
+Caps. `Caps` keeps the confirmed advances this shepherd saw, in memory:
+two advances that left the router's fingerprint as it was are a stall,
+and 6 advances per repo or 20 overall in an hour hold further ones
+(shepherd's `history.py` and `DEFAULT_LIMITS`). "Overall" is this one
+shepherd's members: nothing is shared between shepherds or kept across a
+restart. Records older than an hour are dropped except the newest five
+per root, which the stall guard and the clear baseline read. A cap holds
+the member: `Member.held` (`{rule, reason}`) puts it under the console's
+"Needs you" until a later `done` whose answer is not a cap, and the
+policy gives a capped answer no command. That is what "a cap pauses
+delivery" means in this draft: delivery of suggestions. The `done` event
+itself still goes out, so the shepherd knows the member stopped, and the
+instructions tell it not to advance a held member until the user does.
+The caps limit advances only; event turns and children stay uncapped
+(see "Not in phase 4").
+
+Which advances count. The watcher cannot tell who typed a member's next
+turn. When a member whose last `done` suggested an advance starts
+working, that is recorded as the advance, once per suggestion, whoever
+typed it: the shepherd's command or the person. A person who works the
+member by hand after an advance suggestion therefore counts towards the
+caps. A `clear` sent before the command is a turn too, and it is the one
+recorded; the command's turn counts again only when the clear's own
+`done` suggested an advance once more. How Claude Code reports a `/clear`
+(working, then done, or nothing) has not been checked live.
+
+Not wired in this step:
+
+- golden mode (answering menus and replying without an agent turn);
+- the sibling guard (S2: another session busy on the same checkout) and
+  the branch pin (S4): `decide` gets neither input;
+- bridge members: whether an ACP agent takes GSD's slash commands
+  through `session/prompt` is unverified, so a bridge member's `done`
+  has no `next`;
+- members on another machine: the rules run git and the routers on this
+  one;
+- triage: a `triage` answer (a question on screen) goes to the shepherd
+  agent, which tells the user; no classifier answers it;
+- the input-box probe: shepherd's live actuator types one key to tell
+  Claude Code's suggested next prompt from the person's draft (DESIGN
+  §7c row P), and its dry runs hold (`input-not-empty`). The suggested
+  prompt shows in `hc read` as text in the box (seen on 2.1.322), so
+  holding would hold most turns. Nothing here types, so an advance
+  whose box holds text carries it as `input`, and the shepherd agent's
+  instructions give it the probe: `x` with `keys`, then backspace; send
+  only when the box showed `x` alone.
+
 ### Nested shepherds
 
 A shepherd may spawn a shepherd. The inner one is a member of the outer
@@ -909,7 +993,8 @@ members on the way out.
 The person's view of one shepherd, over one connection to its bridge:
 status with Pause or Resume, Stop and Kill; the goal and the latest
 message from the person; "Needs you" (blocked members and unanswered
-permissions, members that failed, and members whose task was not sent);
+permissions, members that failed, members a GSD cap holds, `held:
+<rule> · <reason>`, and members whose task was not sent);
 the members; the event feed; a
 prompt box; Adopt. It
 renders from `State.shepherd` and the `shepherd.*` notifications.
@@ -982,7 +1067,8 @@ working on the console without agents.
 
 ### Not in phase 4
 
-- Runaway protection: no caps on children or on event turns.
+- Runaway protection: no caps on children or on event turns. `--gsd`
+  caps only the advances it suggests ("GSD suggestions").
 - Verification of remote members (see the facts above).
 
 ## Model and effort
@@ -1083,6 +1169,13 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
   as a tool beside `keys`, for every agent and with its scope. Golden
   mode (answering or advancing without an agent turn) is not part of it:
   that waits on the open question in #19.
+- 2026-11-12 (#19 step 1): `--gsd` wires the GSD rules into a shepherd
+  as suggestions: a TUI member's `done` carries `next`, the stall guard
+  and the rate limits (6 per repo, 20 per shepherd, per hour) hold a
+  member under "Needs you" and give no command. Nothing is typed into a
+  member without an agent turn: the reversible answer to #19's open
+  question, not a final one. A member's next turn after an advance
+  suggestion counts as the advance, whoever typed it.
 - Phase 4 defaults the builder chose; the user has not confirmed them:
   - Kill interrupts and releases adopted members instead of killing them,
     because they are terminals the person started. The alternative is to
