@@ -5,7 +5,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
-import { CLI, DIALOG, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
+import { CLI, DIALOG, makeSandbox, menuArgv, sleep, type Sandbox } from "./helpers.ts";
 
 interface ToolResult {
   content: { type: string; text?: string }[];
@@ -82,6 +82,7 @@ describe("herdr-swarm mcp", () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
+        "answer_menu",
         "answer_permission",
         "cancel",
         "delegate",
@@ -326,6 +327,46 @@ describe("herdr-swarm mcp", () => {
     await fake.cli(["kill", dialog]);
     await fake.cli(["kill", stranger]);
   });
+
+  it("answers a question menu in a plain terminal child, and in nothing outside its swarm", async () => {
+    const tool = (await client.listTools()).tools.find((t) => t.name === "answer_menu")!;
+    expect(tool.inputSchema).toMatchObject({ type: "object", required: ["terminal"] });
+    const fruit = {
+      header: "Pick",
+      question: "Which fruit?",
+      options: ["Apple", "Banana (Recommended)", "Cherry"],
+    };
+    const t = (await fake.run(menuArgv([fruit]), ["--no-notify"], "t1")).address as string;
+    for (let i = 0; i < 50 && fake.get(t)?.status?.state !== "blocked"; i++) await sleep(50);
+    const dry = await call("answer_menu", { terminal: t, dryRun: true });
+    expect(dry.isError).toBeFalsy();
+    expect(dry.structuredContent).toMatchObject({
+      terminal: t,
+      answered: false,
+      dryRun: true,
+      plan: "choose 2. Banana (Recommended)",
+      trace: [],
+    });
+    expect(fake.get(t)!.keys).toEqual([]);
+    const done = await call("answer_menu", { terminal: t });
+    expect(done.structuredContent).toMatchObject({
+      terminal: t,
+      answered: true,
+      picks: [{ question: "Which fruit?", chosen: ["Banana (Recommended)"] }],
+      trace: ["down", "enter:2"],
+    });
+    expect((done.structuredContent as { screen: string }).screen).toContain("picked");
+
+    const stranger = (await fake.run(menuArgv([fruit]), ["--no-notify"])).address as string;
+    const refused = await call("answer_menu", { terminal: stranger });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toMatch(/is not in your swarm: answer_menu reaches only/);
+    expect(text(await call("answer_menu", { terminal: "t1" }))).toMatch(/your own terminal/);
+    expect(fake.get(stranger)!.keys).toEqual([]);
+    expect(client.getInstructions() ?? "").toContain("answer_menu");
+    await fake.cli(["kill", t]);
+    await fake.cli(["kill", stranger]);
+  }, 20_000);
 
   it("drives and reads only terminals of its own swarm", async () => {
     const stranger = (await fake.run([process.execPath, "-e", DIALOG], ["--no-notify"]))

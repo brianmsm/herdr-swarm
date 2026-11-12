@@ -20,6 +20,7 @@ import {
   getConfig,
   kill,
   listSwarm,
+  answerMenu,
   pressKeys,
   prompt,
   read,
@@ -260,9 +261,9 @@ export async function buildInstructions(shepherd = shepherdMode()): Promise<stri
     "Workflow: spawn returns at once with the child's terminal; wait blocks until its turn ends, a permission is pending, it exits, or the timeout, and returns the reply; read gives the transcript; prompt sends a follow-up; kill ends it. list shows the swarm.",
     'With permissions "parent", wait returns pendingPermissions: answer each with answer_permission. show: true opens a Herdr tab for the child.',
     "spawn takes model and effort for a registry agent: the values each agent offered at its last start are listed with it below (none are listed for an agent that has not run here yet). set_config changes them on a running bridge, and without value shows what the agent offers and runs on. A template's command picks its own model, and an A2A remote exposes none.",
-    `prompt, wait, read, cancel, kill, answer_permission, set_config and keys reach only your own swarm: the terminals you spawned${shepherd ? ", what was started under them and the members you adopted" : " and what was started under them"}. Any other terminal is refused; list still shows them all.`,
-    "A terminal another supervisor drives is refused by prompt, cancel, answer_permission and keys, even one you spawned; read, wait and kill still work. Tell the user when that holds up your work.",
-    "A plain terminal agent (a template whose command is the agent itself) has no permission requests: it shows dialogs on its screen. read gives the screen, and keys presses keys there to answer one.",
+    `prompt, wait, read, cancel, kill, answer_permission, set_config, keys and answer_menu reach only your own swarm: the terminals you spawned${shepherd ? ", what was started under them and the members you adopted" : " and what was started under them"}. Any other terminal is refused; list still shows them all.`,
+    "A terminal another supervisor drives is refused by prompt, cancel, answer_permission, keys and answer_menu, even one you spawned; read, wait and kill still work. Tell the user when that holds up your work.",
+    "A plain terminal agent (a template whose command is the agent itself) has no permission requests: it shows dialogs on its screen. read gives the screen, and keys presses keys there to answer one. For a Claude Code question menu (AskUserQuestion), answer_menu picks the recommended option, or every area of a multi-select, and submits, checking the screen after every key; when it refuses or stops, ask the user.",
     ...(shepherd ? shepherdLines() : []),
     "",
     agents.length
@@ -506,6 +507,20 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       }),
     },
     tool((args) => pressKeys(args.terminal, args.keys)),
+  );
+
+  server.registerTool(
+    "answer_menu",
+    {
+      title: "Answer a question menu",
+      description:
+        'Answer the Claude Code question menu (AskUserQuestion) on the screen of a plain terminal agent of your own swarm, on the golden path: the one option marked (Recommended) of a single-select question, every real option of a multi-select one, then submit. Never Esc, never "Type something." or "Chat about this"; after every key it reads the screen again, and stops on anything unexpected, leaving the dialog as it is. Refused, before any key, when the question or a chosen option touches a never-auto area (prod, deploy, migrations, delete, force, secrets and the like; a menu choosing which areas to discuss is exempt), and when no option or more than one is recommended: then ask the user. dryRun returns the plan and any refusal and presses nothing. Returns {terminal, answered, picks, stopped, reason, trace, screen}: picks lists each question with what was chosen, trace the keys pressed (empty: the dialog was not touched). Same scope as keys.',
+      inputSchema: z.object({
+        terminal: terminalArg,
+        dryRun: z.boolean().optional().describe("Return the plan and press nothing."),
+      }),
+    },
+    tool((args) => answerMenu(args.terminal, { dryRun: args.dryRun === true })),
   );
 
   if (shepherd) {
