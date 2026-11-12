@@ -120,6 +120,20 @@ const BLOCKED_KINDS: readonly string[] = ["permission", "question", "auth"];
 
 type HcStatus = NonNullable<HcTerminal["status"]>;
 
+/**
+ * hc words a first message's reason on the terminal's own machine ("hc read
+ * t7"): name the terminal as this machine addresses it ("home/t7").
+ */
+export function hereAddress(reason: string, address: string): string {
+  const slash = address.lastIndexOf("/");
+  if (slash < 0) return reason;
+  const local = address.slice(slash + 1);
+  return reason.replace(
+    new RegExp(`(^|[^\\w/])${local.replace(/[^\w]/g, "\\$&")}(?!\\w)`, "g"),
+    `$1${address}`,
+  );
+}
+
 interface Tracked {
   /** The terminal's record as last known: labels, name, template, argv, parent. */
   info: HcTerminal;
@@ -631,7 +645,8 @@ export class Watcher {
     if (t.firstMessageKnown || !first || typeof first.sent !== "boolean") return;
     t.firstMessageKnown = true;
     if (first.sent || (t.reported && !ready)) return;
-    this.setUnsent(t, { reason: typeof first.reason === "string" ? first.reason : null });
+    const reason = typeof first.reason === "string" ? first.reason : null;
+    this.setUnsent(t, { reason: reason === null ? null : hereAddress(reason, t.member.terminal) });
   }
 
   /** Set or clear the unsent task, on the member as well, where the console reads it. */

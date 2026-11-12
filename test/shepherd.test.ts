@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
   EVENT_REPLY_CAP,
+  hereAddress,
   isLiveShepherd,
   Watcher,
   type Member,
@@ -839,5 +840,15 @@ hcEvents(["--children-of", ${JSON.stringify(me)}], {
     await sleep(200);
     expect(w.events).toHaveLength(count);
     await expect(w.watcher.adopt(tui)).rejects.toThrow(/closing/);
+  });
+
+  it("names a remote member by its full address in hc's reason", () => {
+    const reason = "it may be showing a dialog; check its screen (hc read t1g), then hc send t1g";
+    expect(hereAddress(reason, "t1g")).toBe(reason);
+    expect(hereAddress(reason, "home/t1g")).toBe(
+      "it may be showing a dialog; check its screen (hc read home/t1g), then hc send home/t1g",
+    );
+    // Already full, or another terminal's name: left alone.
+    expect(hereAddress("hc read home/t1g and t1gx", "home/t1g")).toBe("hc read home/t1g and t1gx");
   });
 });
