@@ -544,7 +544,9 @@ on the terminal's record, up to 60 s after the start, so the `joined` of
 a template member without a status waits longer: after the settle time
 the watcher reads `hc get` every 3 s until `first_message` is there, the
 member reports a status, or the terminal is 70 s old. When hc could not send,
-`joined` carries `task: "not sent"` and hc's reason. The shepherd's own
+`joined` carries `task: "not sent"` and hc's reason. hc words the
+reason on the terminal's own machine (`hc read t7`); for a member on
+another machine the watcher writes the full address in (`home/t7`). The shepherd's own
 `spawn` call returns at about the same time, since it waits for `hc run`,
 so the wait delays no turn. A watcher that finds such a member in a
 snapshot reads the same from the record.
