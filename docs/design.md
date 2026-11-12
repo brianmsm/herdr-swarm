@@ -869,10 +869,31 @@ real run would hit on this screen, and presses nothing.
 
 Its scope is that of `keys`, through the same check
 (`requireKeysTarget` in `src/swarm.ts`), and hc is its only route.
-Every agent gets it, like `keys`. The live dialog checks in shepherd's
-DESIGN §7k (Claude Code 2.1.316 and 2.1.319) have not yet been repeated
-through this tool; the suites run it against a scripted dialog under
-the fake hc.
+Every agent gets it, like `keys`. The suites run it against a scripted
+dialog under the fake hc.
+
+The live dialog checks in shepherd's DESIGN §7k (Claude Code 2.1.316 and
+2.1.319) were repeated through the command on 2026-11-12, on Claude Code
+2.1.322 in a throwaway session started under the caller:
+
+- answered end to end, each confirmed by the agent's own reply: a
+  two-question dialog (Banana (Recommended), then every area of a
+  multi-select, then the Submit tab); a checkpoint listing "Bypass once
+  with --force" beside a recommended "Archive, then continue"; a preview
+  layout with the recommended option first, and one with it second (the
+  cursor moved past the box); a discussion-area multi-select whose areas
+  were "Deploy pipeline" and "Database migrations" (D13b).
+- refused with an empty trace, the dialog left as it was: a "Deploy this
+  build to prod now?" question, a question with no recommended option,
+  the folder-trust dialog (not a question menu), and the same terminal
+  labelled `shepherd=auto`, dry run included.
+
+2.1.322 draws a few things the 2.1.319 screens did not, and the parser
+reads them as they are: the footer "Tab/Arrow keys to navigate" on a
+tabbed dialog, "n to add notes" in the footer and a "Notes: press n to
+add notes" line under the preview box, and a Submit tab on a dialog with
+a single multi-select question, whose "Type something" row carries a
+checkbox.
 
 ### Nested shepherds
 
