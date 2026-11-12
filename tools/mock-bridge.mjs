@@ -3,7 +3,7 @@
 // an agent, for developing the mods. Node 24, no dependencies.
 //
 //   hc run --bg --label herdr.space=<id> --label herdr.tab=<id> -- \
-//     node tools/mock-bridge.mjs [--permissions bypass|parent] [--task "..."] [--agent mock] [--shepherd [--loop]]
+//     node tools/mock-bridge.mjs [--permissions bypass|parent] [--task "..."] [--agent mock] [--model ID] [--effort ID] [--shepherd [--loop]]
 //
 // Each prompt streams one canned turn: a thought, a markdown answer in chunks
 // over about two seconds, a three-item plan, an edit tool call that goes
@@ -11,6 +11,12 @@
 // with text output, then `turn.end end_turn`. With `--permissions parent` the
 // edit asks for permission first (all four option kinds) and waits.
 // `--pace 2` runs the turn at half speed.
+//
+// It offers config options as an agent does (`State.config`): a model in two
+// groups, an effort and a mode; `config.set` changes one, `--model` and
+// `--effort` start on one, and what it offers is recorded in
+// ~/.herdr/swarm/agents/<agent>.json like a bridge's, so the spawn dialog
+// has something to pick from after the mock's first run.
 //
 // `--shepherd` makes it a shepherd, for the shepherd mod: `State.shepherd`,
 // three scripted members (`mock-1` and `mock-2` bridges as children, `mock-3`
@@ -58,6 +64,21 @@ const MODES = [
   { id: "normal", name: "Normal", description: "Asks before edits" },
   { id: "yolo", name: "YOLO", description: "Never asks" },
 ];
+const MODELS = [
+  { value: "default", name: "Default", description: "The recommended model", group: "Aliases" },
+  { value: "large", name: "Large", description: "Slow and thorough", group: "Aliases" },
+  { value: "small", name: "Small", description: "Quick answers", group: "Aliases" },
+  { value: "mock-large-1", name: "Mock Large 1", group: "Pinned" },
+  { value: "mock-small-1", name: "Mock Small 1", group: "Pinned" },
+];
+const EFFORTS = ["default", "low", "medium", "high"].map((value) => ({ value, name: value[0].toUpperCase() + value.slice(1) }));
+// `current` falls back to the first value when the flag names one that is not offered.
+const offered = (values, wanted) => (values.some((v) => v.value === wanted) ? wanted : values[0].value);
+const config = (model, effort, mode) => [
+  { id: "model", name: "Model", category: "model", type: "select", current: offered(MODELS, model), options: MODELS },
+  { id: "effort", name: "Effort", category: "thought_level", type: "select", current: offered(EFFORTS, effort), options: EFFORTS },
+  { id: "mode", name: "Mode", category: "mode", type: "select", current: mode, options: MODES.map((m) => ({ value: m.id, name: m.name })) },
+];
 const COMMANDS = [
   { name: "help", description: "Show what the agent can do" },
   { name: "clear", description: "Start a fresh conversation" },
@@ -94,6 +115,7 @@ const state = {
   toolCalls: {},
   plan: null,
   modes: { available: MODES, current: "normal" },
+  config: config(flag("--model", null), flag("--effort", null), "normal"),
   commands: COMMANDS,
   pendingPermissions: [],
   lastStopReason: null,
@@ -163,6 +185,12 @@ function apply(u) {
       state.modes.current = u.currentModeId;
       break;
   }
+}
+// The mode option follows the mode, and clients hear of every change to the list.
+function setConfig(id, value) {
+  const option = state.config.find((o) => o.id === id);
+  if (option) option.current = value;
+  notify("config", { config: state.config });
 }
 function update(u) {
   apply(u);
@@ -603,7 +631,16 @@ function handle(sock, line) {
     case "set_mode":
       if (!MODES.some((m) => m.id === params.modeId)) return fail(-32602, "invalid params");
       reply(null);
-      return update({ sessionUpdate: "current_mode_update", currentModeId: params.modeId });
+      update({ sessionUpdate: "current_mode_update", currentModeId: params.modeId });
+      return setConfig("mode", params.modeId);
+    case "config.set": {
+      const option = state.config.find((o) => o.id === params.id);
+      if (!option) return fail(-32602, `unknown option: ${params.id} (known: ${state.config.map((o) => o.id).join(", ")})`);
+      if (!option.options.some((v) => v.value === params.value)) return fail(-32602, `unknown value for ${option.id}: ${params.value} (offered: ${option.options.map((v) => v.value).join(", ")})`);
+      if (option.category === "mode") update({ sessionUpdate: "current_mode_update", currentModeId: params.value });
+      setConfig(option.id, params.value);
+      return reply({ config: state.config });
+    }
     case "close":
       reply(null);
       return exit(0, "close");
@@ -652,6 +689,11 @@ function exit(code, reason) {
 
 fs.mkdirSync(tokenDir, { recursive: true, mode: 0o700 });
 fs.writeFileSync(tokenFile, token, { mode: 0o600 });
+// What this "agent" offers, with its defaults, as a bridge records it at every session start.
+try {
+  fs.mkdirSync(path.join(tokenDir, "agents"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(tokenDir, "agents", `${agent.replace(/[^A-Za-z0-9._-]/g, "_")}.json`), JSON.stringify({ agent, version: VERSION, at: Date.now(), config: config(null, null, "normal") }, null, 2) + "\n", { mode: 0o600 });
+} catch {}
 
 const server = net.createServer((sock) => {
   let buf = "";

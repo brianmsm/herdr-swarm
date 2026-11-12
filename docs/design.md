@@ -45,7 +45,7 @@ herdr-swarm (one binary)
                 local port; reports OSC 7501; reads prompts from its PTY
   mcp           stdio MCP server injected into every session (phase 2)
                 tools: spawn, prompt, wait, read, cancel, kill, list,
-                answer_permission, remotes, delegate* (A2A);
+                answer_permission, set_config, remotes, delegate* (A2A);
                 adopt, release for a shepherd (phase 4)
   a2a           HTTP daemon under `hc run --keep` (phase 3)
                 server: Agent Card per role; client: call outside agents
@@ -116,6 +116,7 @@ appear to Claude and Codex as `mcp__herdr-swarm__<tool>`.
 | `list`              | `all?`                                                                                          | the swarm: `{terminal, agent, name, parent, status, permissions, cwd, state}` per terminal |
 | `answer_permission` | `terminal`, `requestId`, `optionId`                                                             | `null`                                                                                     |
 | `keys` (phase 4)    | `terminal`, `keys[]`                                                                            | `{terminal, keys, status, turn, screen}`; see "The `keys` tool"                            |
+| `set_config`        | `terminal`, `option?`, `value?`                                                                 | `{terminal, config}`; see "Model and effort"                                               |
 
 A target is a bridge when its terminal carries `herdr.swarm=acp`: the tool
 talks to its socket. Any other terminal is driven through hc (`hc send`,
@@ -895,6 +896,70 @@ working on the console without agents.
 - Runaway protection: no caps on children or on event turns.
 - Verification of remote members (see the facts above).
 
+## Model and effort
+
+Which model an agent runs on, and at which effort, is the agent's own
+session setting. ACP has one mechanism for it, which all three registry
+agents use (checked against live sessions on 2026-11-11, SDK 2.4.0):
+
+- The `session/new` response carries `configOptions`: a list of options,
+  each `{id, name, category?, type: "select"|"boolean", currentValue,
+  options}`. A select's `options` is a flat list of `{value, name,
+  description?}` or a list of groups, each with its own `options`.
+- The client changes one with `session/set_config_option {sessionId,
+  configId, value}`; the response is the full list again. The agent
+  announces a change of its own with a `config_option_update` session
+  update.
+- The categories seen are `mode`, `model`, `thought_level`,
+  `model_config` and `collaboration_mode`.
+
+The option id is the agent's own and differs: the effort is `effort` for
+claude-agent-acp, `reasoning_effort` for codex-acp and `thought_level`
+for agy. The category does not differ. So everything that means "the
+model" or "the effort" finds the option by category (`model`,
+`thought_level`) and falls back to the id; the words a person or an agent
+uses are `model` and `effort`. Any other option is reachable by its id.
+
+What follows from that:
+
+- State: the bridge keeps the options normalised in `State.config`
+  (groups flattened, the group's name on each value), filled from
+  `session/new` and replaced by every set response and every
+  `config_option_update`. `config.set {id, value}` validates against that
+  list before it asks the agent, and a `config` notification carries the
+  list to every client when it changes. The mode stays where it was
+  (`State.modes`, `set_mode`); when the agent also lists it as a config
+  option, the two are kept in step in both directions.
+- At the start: `run --model --effort` set the model, then the effort
+  (the efforts on offer can depend on the model), before the mode and
+  before the session is published, so no client ever sees the session on
+  the wrong model. A value that is not offered, or a refused request,
+  does not fail the start: the agent runs on its default and the bridge
+  says so on its PTY and in its stderr buffer. Failing would turn a
+  mistyped model name into a dead child that the caller has to notice and
+  respawn; running on the default with a warning keeps the work going,
+  and `spawn`'s result repeats the warning for a local child.
+- Before a session exists: the valid values are known only to the agent,
+  and only once a session is open. So every bridge records what its
+  agent offered at session start in `~/.herdr/swarm/agents/<agent>.json`,
+  with the agent's version and a timestamp. The MCP instructions list
+  the cached models and efforts per installed agent (at most twelve of
+  each), and the spawn dialog fills its selectors from the same file. The
+  record is a hint, not a gate: nothing refuses a value because the
+  record lacks it, since the agent may have changed since. An agent that
+  never ran here has no record, and its values show up after its first
+  run.
+- A running agent: `swarm.ts` has `getConfig` and `setConfig`, a local
+  bridge over its socket and a bridge on a machine through `herdr-swarm
+  config` there. The MCP tool `set_config` (which reads when `value` is
+  left out) goes through the same scope check as `prompt` and `kill`.
+- What has no model option: a plain TUI agent and an A2A remote. A
+  template's command line picks a TUI's model (`command: claude --model
+  opus`), and nothing can change it from outside afterwards; A2A exposes
+  no such setting at all. `spawn` refuses `model` and `effort` together
+  with a template and says why, and `config` refuses a terminal that is
+  not a bridge.
+
 ## Decisions
 
 - TypeScript, Node >= 22, pnpm, ESM, one bundled `dist/herdr-swarm.js`.
@@ -918,6 +983,13 @@ working on the console without agents.
   on the first "trust this folder" dialog of every TUI member. The tool
   is limited to the caller's own swarm and refuses bridges; what is
   outside the goal is still escalated.
+- 2026-11-11: an agent's model and effort are ACP session config
+  options, found by category (`model`, `thought_level`) because the
+  option id differs per agent. A value the agent does not offer at the
+  start leaves it on its default with a warning instead of failing the
+  spawn. What each agent offers is cached per agent under
+  `~/.herdr/swarm/agents/`, as a hint for callers, never as a gate. TUI
+  agents and A2A remotes have no model option here.
 - Phase 4 defaults the builder chose; the user has not confirmed them:
   - Kill interrupts and releases adopted members instead of killing them,
     because they are terminals the person started. The alternative is to

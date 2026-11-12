@@ -4,11 +4,15 @@
 
 - `cli.ts`: the only entry point; dispatches `run`, `agents`, `ctl`,
   `spawn`, `ls`, `mcp`, `a2a` and the ops (`prompt`, `wait`, `read`,
-  `cancel`, `kill`, `answer`, `keys`, and a shepherd's `stop`, `adopt`,
-  `release`).
+  `cancel`, `kill`, `answer`, `keys`, `config`, and a shepherd's `stop`,
+  `adopt`, `release`).
 - `bridge.ts`: `run`, one process per agent: spawns the adapter, the ACP
   client, the turn queue, permissions, PTY stdin/stdout, signals, exit
-  paths, and the MCP server it injects into the session. With
+  paths, and the MCP server it injects into the session. The agent's
+  config options: `State.config` from `session/new`, `--model` and
+  `--effort` set before the session is published (`startOption`),
+  `config.set`, and the record of what the agent offers (`writeAgentCache`).
+  With
   `--shepherd`: the `Watcher`, the event buffer and its flush as one
   `event` turn, `State.shepherd`, the waiting status rule, the
   `shepherd.*` requests (pause, resume, stop, adopt, release), and, when
@@ -16,15 +20,18 @@
   of its own role label (`leave`, started by `beginClose`).
 - `rpc-server.ts`: the bridge's TCP line-JSON-RPC server: token auth,
   broadcast.
-- `state.ts`: the merged session snapshot (`State`, `Entry`, `Shepherd`)
-  late clients get, and its merge rules.
+- `state.ts`: the merged session snapshot (`State`, `Entry`, `Shepherd`,
+  `ConfigOption`) late clients get, and its merge rules. `normalizeConfig`
+  turns ACP's `configOptions` into `ConfigOption[]`; `findConfigOption`
+  resolves `model`, `effort`, an id or a category to an option.
 - `stdin.ts`: `PromptReader`: PTY bytes to prompts; a bracketed paste is one
   prompt.
 - `osc.ts`: OSC 7501 status encoding, and a parser used by tests.
 - `handlers.ts`: ACP client handlers `fs/*` and `terminal/*`.
 - `ring.ts`: byte ring buffer.
 - `swarm.ts`: the swarm library: list, spawn, prompt, wait, read, cancel,
-  kill, answer a permission, list pending permissions, press keys in a
+  kill, answer a permission, list pending permissions, read and set a
+  bridge's config options (`getConfig`, `setConfig`), press keys in a
   plain terminal of the caller's swarm (`pressKeys`, the one op that
   checks whose terminal it is), format a transcript, and a shepherd's stop, adopt and release. `listSwarm` marks
   the members of live shepherds (`shepherd`, `via`). Picks the route per
@@ -38,13 +45,14 @@
   `formatEventPrompt`, the text of an event turn.
 - `remote.ts`: driving a bridge on another machine by running
   `herdr-swarm <op> tX --json` there with `hc exec --on`.
-- `ops.ts`: the CLI ops `prompt|wait|read|cancel|kill|answer|keys` and a
+- `ops.ts`: the CLI ops `prompt|wait|read|cancel|kill|answer|keys|config` and a
   shepherd's `stop|adopt|release` with stable JSON; the MCP tools return
   the same shapes. `remote.ts` runs these on a machine, so an op added
   here is one a remote route can use.
 - `mcp.ts`: the stdio MCP server an agent gets: swarm tools over
   `swarm.ts`, `remotes` and `delegate*` over `a2a-client.ts`, and the
-  instructions text. In shepherd mode (`HERDR_SWARM_SHEPHERD=1`, set by a
+  instructions text (per installed agent, the models and efforts in its
+  record). In shepherd mode (`HERDR_SWARM_SHEPHERD=1`, set by a
   shepherd bridge): `adopt` and `release`, `spawn` defaulting to `parent`
   permissions, and the shepherd's rules in the instructions.
 - `a2a-server.ts`: `a2a serve`, the A2A daemon over `node:http` and the SDK
@@ -62,8 +70,10 @@
   file), the socket client.
 - `registry.ts`: the built-in agent table, user overrides, PATH lookup with
   the install-directory fallback (`findCommand`).
-- `agents.ts`: the `agents` listing. `paths.ts`: config, remotes and token
-  paths. `version.ts`, `util.ts`.
+- `agents.ts`: the `agents` listing, and the record of what each agent
+  offers (`writeAgentCache`, `readAgentCache`, `cachedValues`):
+  `~/.herdr/swarm/agents/<agent>.json`. `paths.ts`: config, remotes, token
+  and agent-record paths. `version.ts`, `util.ts`.
 
 ## Conventions
 
@@ -75,14 +85,16 @@
   import nothing local. `bridge.ts` reaches `swarm.ts` only through
   `shepherd.ts`, for its members; `swarm.ts` takes types only from `bridge.ts`
   and `shepherd.ts`, and from `state.ts` types and the pure `toolCallLine`;
-  `state.ts` takes types from `shepherd.ts`.
+  `state.ts` takes types from `shepherd.ts`. `agents.ts` uses
+  `registry.ts`, `paths.ts` and `state.ts`; `bridge.ts` and `mcp.ts` use it.
 - Three routes to a target, chosen in `swarm.ts`: a terminal labelled
   `herdr.swarm=acp` is a bridge and is driven over its socket; a bridge on
   another machine through `remote.ts`, falling back to hc when herdr-swarm
   is not installed there (`NoSwarmThere`); any other terminal through hc
   (`hc send`, `wait`, `read`, `interrupt`, `kill`). A new operation needs
   all three; `keys` has the hc route only, since it refuses a bridge. The shepherd's controls have the first two only: nothing but
-  its bridge holds the buffer and the members.
+  its bridge holds the buffer and the members. `config` has the first two
+  only as well: a terminal that is not a bridge has no config options.
 - The bridge publishes itself through labels on its own terminal
   (`herdr.swarm.port`, `.agent`, `.session`, `.permissions`, `.role`);
   clients find it there, never by scanning ports.

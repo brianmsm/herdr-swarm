@@ -16,12 +16,14 @@ import {
   adopt,
   answerPermission,
   cancel,
+  getConfig,
   kill,
   lastAgentText,
   listSwarm,
   prompt,
   read,
   release,
+  setConfig,
   spawnChild,
   stopShepherd,
   wait,
@@ -493,5 +495,44 @@ describe("a shepherd on a machine", () => {
     await expect(stopShepherd(worker.terminal)).rejects.toThrow(/is not a shepherd/);
     await kill(shep.terminal, false);
     await kill(worker.terminal, false);
+  }, 30_000);
+
+  it("is spawned on a model and has its config read and set through herdr-swarm there", async () => {
+    const child = await spawnChild({ agent: "fake", on: "lab", model: "large", effort: "low" });
+    const run = fake.state.commands.filter((c) => c[0] === "run" && c.includes("--on")).at(-1)!;
+    expect(run.slice(run.indexOf("--") + 1)).toEqual([
+      "herdr-swarm",
+      "run",
+      "fake",
+      "--model=large",
+      "--effort=low",
+    ]);
+    // Its socket is out of reach: the spawn does not say what it runs on.
+    expect(child.model).toBeUndefined();
+    const bare = child.terminal.split("/")[1]!;
+    const current = (r: { config: { id: string; current: string | boolean }[] }) =>
+      Object.fromEntries(r.config.map((o) => [o.id, o.current]));
+
+    const shown = await getConfig(child.terminal);
+    expect(shown.terminal).toBe(child.terminal);
+    expect(current(shown)).toMatchObject({ model: "large", reasoning: "low" });
+    expect(execs("lab").at(-1)).toEqual(["herdr-swarm", "config", bare, "--json"]);
+
+    const set = await setConfig(child.terminal, "effort", "high");
+    expect(set.terminal).toBe(child.terminal);
+    expect(current(set)).toMatchObject({ model: "large", reasoning: "high" });
+    expect(execs("lab").at(-1)).toEqual([
+      "herdr-swarm",
+      "config",
+      bare,
+      "--json",
+      "--",
+      "effort",
+      "high",
+    ]);
+    await expect(setConfig(child.terminal, "model", "huge")).rejects.toThrow(
+      /unknown value for model: huge/,
+    );
+    await kill(child.terminal, false);
   }, 30_000);
 });

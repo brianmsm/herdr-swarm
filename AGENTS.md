@@ -69,6 +69,9 @@ missing: see `mods/AGENTS.md`.
   `HERDR_SWARM_CONFIG`.
 - A2A remotes: `~/.config/herdr-swarm/remotes.json` or `HERDR_SWARM_REMOTES`.
 - Tokens: `~/.herdr/swarm/<terminal>.token`; the A2A daemon's is `a2a.token`.
+- `~/.herdr/swarm/agents/<agent>.json`: what each registry agent offered
+  at its last session start (models, efforts, modes), written by every
+  bridge and read by `mcp.ts` and `mods/acp-new`.
 - `~/.herdr/swarm/repo`: this repo's path, written by `script/install`.
 
 ## Navigation

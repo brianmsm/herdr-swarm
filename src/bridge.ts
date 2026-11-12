@@ -18,6 +18,7 @@ import {
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
 
+import { writeAgentCache } from "./agents.ts";
 import { TerminalManager, readTextFile, writeTextFile } from "./handlers.ts";
 import { hcLabel, hcPath } from "./hc.ts";
 import { oscClear, oscReport, ptySafe, type Status } from "./osc.ts";
@@ -36,8 +37,10 @@ import {
   type SwarmEvent,
 } from "./shepherd.ts";
 import {
+  findConfigOption,
   SHEPHERD_EVENTS_CAP,
   StateStore,
+  type ConfigOption,
   type PermissionRequest,
   type ShepherdEvent,
   type TurnSource,
@@ -53,6 +56,10 @@ export interface RunOptions {
   permissions: Permissions;
   task?: string;
   mode?: string;
+  /** A value of the agent's `model` option, set before the first turn. */
+  model?: string;
+  /** A value of the agent's `thought_level` option, set after the model. */
+  effort?: string;
   name?: string;
   /** Inject the `herdr-swarm` MCP server into the session (default true). */
   swarmTools?: boolean;
@@ -313,7 +320,18 @@ export class Bridge {
         current: session.modes.currentModeId,
       };
     }
+    this.store.setConfig(session.configOptions);
+    try {
+      // What this agent offers, for callers that choose before a session exists.
+      writeAgentCache(this.app, init.agentInfo?.version ?? null, this.store.state.config);
+    } catch {
+      /* the record is a convenience: the session does not depend on it */
+    }
     await this.label({ "herdr.swarm.session": session.sessionId });
+
+    // The model first: the efforts an agent offers can depend on it.
+    await this.startOption(session.sessionId, "model", this.opts.model);
+    await this.startOption(session.sessionId, "effort", this.opts.effort);
 
     const wanted =
       this.opts.mode ?? (this.opts.permissions === "bypass" ? this.entry.bypassMode : undefined);
@@ -325,7 +343,7 @@ export class Bridge {
             sessionId: session.sessionId,
             modeId: wanted,
           });
-          this.store.state.modes.current = wanted;
+          this.store.setMode(wanted);
         } catch (err) {
           this.stderr.append(`herdr-swarm: session/set_mode ${wanted} failed: ${String(err)}\n`);
         }
@@ -336,10 +354,65 @@ export class Bridge {
     this.store.state.sessionId = session.sessionId;
   }
 
+  /**
+   * `--model` or `--effort`: set the option before the session is published.
+   * A value the agent does not offer, or a request it refuses, leaves the
+   * agent on its default; the start goes on.
+   */
+  private async startOption(
+    sessionId: string,
+    key: "model" | "effort",
+    value: string | undefined,
+  ): Promise<void> {
+    if (value === undefined) return;
+    const option = findConfigOption(this.store.state.config, key);
+    let problem: string;
+    if (!option || option.type !== "select") {
+      problem = `${this.app} offers no ${key} option`;
+    } else if (!option.options.some((v) => v.value === value)) {
+      const offered = option.options.map((v) => v.value).join(", ");
+      problem = `${this.app} does not offer it (offered: ${offered})`;
+    } else {
+      try {
+        await this.setConfigOption(sessionId, option, value);
+        return;
+      } catch (err) {
+        problem = `session/set_config_option ${option.id} failed: ${String(err)}`;
+      }
+    }
+    this.stderr.append(`herdr-swarm: --${key} ${value}: ${problem}\n`);
+    this.line(`herdr-swarm: --${key} ${value} not set: ${problem}`);
+  }
+
+  /** Send `session/set_config_option` and take the agent's answer, the full list, as the new config. */
+  private async setConfigOption(
+    sessionId: string,
+    option: ConfigOption,
+    value: string | boolean,
+  ): Promise<ConfigOption[]> {
+    const res = await this.conn!.agent.request(
+      methods.agent.session.setConfigOption,
+      typeof value === "boolean"
+        ? { sessionId, configId: option.id, type: "boolean", value }
+        : { sessionId, configId: option.id, value },
+    );
+    this.store.setConfig(res.configOptions);
+    this.server.broadcast("config", { config: this.store.state.config });
+    return this.store.state.config;
+  }
+
   private onUpdate(update: SessionUpdate, sessionId: string): void {
     const turn = this.running?.turn ?? this.store.state.turn;
+    // Either update can change the config: a mode change moves the `mode` option.
+    const tracked =
+      update.sessionUpdate === "config_option_update" ||
+      update.sessionUpdate === "current_mode_update";
+    const before = tracked ? JSON.stringify(this.store.state.config) : "";
     const printed = this.store.apply(update, turn);
     this.server.broadcast("update", { sessionId, update });
+    if (tracked && JSON.stringify(this.store.state.config) !== before) {
+      this.server.broadcast("config", { config: this.store.state.config });
+    }
     if (printed === null) return;
     if (update.sessionUpdate === "agent_message_chunk") this.out(printed);
     else this.line(printed);
@@ -727,8 +800,36 @@ export class Bridge {
           sessionId: this.sessionId!,
           modeId: p.modeId,
         });
-        this.store.state.modes.current = p.modeId;
+        this.setModeState(p.modeId);
         return null;
+      }
+      case "config.set": {
+        this.requireSession();
+        if (typeof p.id !== "string" || p.id === "") {
+          throw new RpcError(ERR.invalidParams, "id required");
+        }
+        const option = this.store.state.config.find((o) => o.id === p.id);
+        if (!option) {
+          const known = this.store.state.config.map((o) => o.id).join(", ") || "none";
+          throw new RpcError(ERR.invalidParams, `unknown option: ${p.id} (known: ${known})`);
+        }
+        const value = p.value;
+        if (option.type === "boolean") {
+          if (typeof value !== "boolean") {
+            throw new RpcError(ERR.invalidParams, `${option.id} takes true or false`);
+          }
+        } else if (typeof value !== "string" || !option.options.some((v) => v.value === value)) {
+          const offered = option.options.map((v) => v.value).join(", ");
+          throw new RpcError(
+            ERR.invalidParams,
+            `unknown value for ${option.id}: ${String(value)} (offered: ${offered})`,
+          );
+        }
+        const config = await this.setConfigOption(this.sessionId!, option, value);
+        if (option.category === "mode" && typeof value === "string") {
+          this.store.state.modes.current = value;
+        }
+        return { config };
       }
       case "close":
         setImmediate(() => void this.close("close requested"));
@@ -762,6 +863,15 @@ export class Bridge {
       }
       default:
         throw new RpcError(ERR.methodNotFound, `unknown method: ${method}`);
+    }
+  }
+
+  /** A mode set by request: the state, and `config` when the `mode` option moved with it. */
+  private setModeState(modeId: string): void {
+    const before = JSON.stringify(this.store.state.config);
+    this.store.setMode(modeId);
+    if (JSON.stringify(this.store.state.config) !== before) {
+      this.server.broadcast("config", { config: this.store.state.config });
     }
   }
 

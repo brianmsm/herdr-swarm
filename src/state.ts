@@ -3,6 +3,7 @@ import type {
   ContentBlock,
   PermissionOption,
   PlanEntry,
+  SessionConfigOption,
   SessionMode,
   SessionUpdate,
   ToolCall,
@@ -58,6 +59,76 @@ export interface PermissionRequest {
   options: PermissionOption[];
 }
 
+/** One value of a `select` option; `group` is the name of the group ACP listed it under. */
+export interface ConfigValue {
+  value: string;
+  name: string;
+  description?: string;
+  group?: string;
+}
+
+/**
+ * `ConfigOption` in docs/bridge-protocol.md: one ACP session config option,
+ * normalised. A `boolean` option has no `options`.
+ */
+export interface ConfigOption {
+  id: string;
+  name: string;
+  /** ACP's category (`model`, `thought_level`, `mode`, ...): the key that is the same across agents. */
+  category: string | null;
+  type: "select" | "boolean";
+  current: string | boolean;
+  options: ConfigValue[];
+}
+
+/** The names a caller may use instead of an option id, and the ACP category each stands for. */
+export const CONFIG_ALIASES: Record<string, string> = {
+  model: "model",
+  effort: "thought_level",
+};
+
+/** ACP's `configOptions` as `ConfigOption[]`: groups flattened, the group's name kept on each value. */
+export function normalizeConfig(options: SessionConfigOption[] | null | undefined): ConfigOption[] {
+  const out: ConfigOption[] = [];
+  for (const option of options ?? []) {
+    const base = { id: option.id, name: option.name, category: option.category ?? null };
+    if (option.type === "boolean") {
+      out.push({ ...base, type: "boolean", current: option.currentValue, options: [] });
+      continue;
+    }
+    const values: ConfigValue[] = [];
+    const add = (
+      o: { value: string; name: string; description?: string | null },
+      group?: string,
+    ) => {
+      const value: ConfigValue = { value: o.value, name: o.name };
+      if (o.description) value.description = o.description;
+      if (group !== undefined) value.group = group;
+      values.push(value);
+    };
+    for (const entry of option.options) {
+      if ("options" in entry) for (const o of entry.options) add(o, entry.name);
+      else add(entry);
+    }
+    out.push({ ...base, type: "select", current: option.currentValue, options: values });
+  }
+  return out;
+}
+
+/**
+ * The option `key` names. The option id differs per agent, so an alias
+ * (`model`, `effort`) is looked up by its category first; then `key` as an
+ * id, then as a category.
+ */
+export function findConfigOption(config: ConfigOption[], key: string): ConfigOption | undefined {
+  const category = CONFIG_ALIASES[key];
+  return (
+    (category ? config.find((o) => o.category === category) : undefined) ??
+    config.find((o) => o.id === key) ??
+    config.find((o) => o.category === key)
+  );
+}
+
 export interface State {
   status: Status;
   sessionId: string | null;
@@ -69,6 +140,8 @@ export interface State {
   toolCalls: Record<string, ToolCall & { turn: number }>;
   plan: PlanEntry[] | null;
   modes: { available: SessionMode[]; current: string | null };
+  /** The agent's session config options (model, effort, ...); empty when it offers none. */
+  config: ConfigOption[];
   commands: AvailableCommand[];
   pendingPermissions: PermissionRequest[];
   lastStopReason: string | null;
@@ -113,6 +186,7 @@ export class StateStore {
     toolCalls: {},
     plan: null,
     modes: { available: [], current: null },
+    config: [],
     commands: [],
     pendingPermissions: [],
     lastStopReason: null,
@@ -183,11 +257,34 @@ export class StateStore {
         this.state.commands = update.availableCommands;
         return null;
       case "current_mode_update":
-        this.state.modes.current = update.currentModeId;
+        this.setMode(update.currentModeId);
+        return null;
+      case "config_option_update":
+        this.setConfig(update.configOptions);
         return null;
       default:
         return null;
     }
+  }
+
+  /**
+   * Replace the config options with what the agent sent. A `mode` option
+   * that names one of the session's modes moves `modes.current` with it.
+   */
+  setConfig(options: SessionConfigOption[] | null | undefined): void {
+    this.state.config = normalizeConfig(options);
+    const mode = this.state.config.find((o) => o.category === "mode");
+    if (mode && typeof mode.current === "string") {
+      const id = mode.current;
+      if (this.state.modes.available.some((m) => m.id === id)) this.state.modes.current = id;
+    }
+  }
+
+  /** The session's mode changed: `modes.current`, and the `mode` config option when it offers the id. */
+  setMode(modeId: string): void {
+    this.state.modes.current = modeId;
+    const mode = this.state.config.find((o) => o.category === "mode");
+    if (mode && mode.options.some((v) => v.value === modeId)) mode.current = modeId;
   }
 
   private appendChunk(turn: number, role: Role, text: string): boolean {

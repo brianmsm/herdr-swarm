@@ -7,7 +7,9 @@
   `startBridge` and `connectBridge` (a real `herdr-swarm run` process and a
   socket client), `TestClient`.
 - `fake-agent.ts`: a scripted ACP agent over stdio. Its behaviour is set by
-  `FAKE_*` environment variables, listed in its header comment.
+  `FAKE_*` environment variables, listed in its header comment. It offers
+  four config options (`model` in two groups, `reasoning` as its effort,
+  `mode`, the boolean `fast`), listed there too.
 - `helpers.ts` also has `DIALOG`, a program that shows a dialog and prints
   the bytes typed at each Enter, for the `keys` tests.
 - `fake-hc.ts`: `startFakeHc`: an in-process fake herdr-core plus the `hc`
@@ -26,7 +28,9 @@
 - `shepherd.test.ts`: the `Watcher` in process against the fake hc, with
   probe programs (TUI members), template programs and real bridges as
   members.
-- `bridge.test.ts`: the bridge end to end over its socket and PTY.
+- `bridge.test.ts`: the bridge end to end over its socket and PTY, and
+  its config options: `State.config`, `config.set`, `--model` and
+  `--effort`, the agent record.
 - `bridge-shepherd.test.ts`: a `--shepherd` bridge in a fake hc terminal
   with probe and bridge members: event turns, batching, the status rule,
   `wait` on a shepherd; pause and resume, Stop, every exit path's cleanup,
@@ -47,7 +51,8 @@
   sandbox home, with and without `--shepherd`, and the shepherd mod's
   `Model` (`mods/shepherd/bridge.js`, imported at run time) folded from
   the mock's notifications against its `state`; the acp mod's `Model` and
-  `eventSummary` (`mods/acp/bridge.js`) on the mock's event turns.
+  `eventSummary` (`mods/acp/bridge.js`) on the mock's event turns; the
+  mock's `config.set` and both mods' `config` folding and `configOption`.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`: unit suites.
 
 ## Conventions

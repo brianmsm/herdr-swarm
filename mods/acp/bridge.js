@@ -45,9 +45,18 @@ import { Buffer } from "buffer";
 /** @typedef {{ id: string, name: string, description?: string | null }} Mode */
 /** @typedef {{ name: string, description: string, input?: { hint: string } | null }} AvailableCommand */
 /** @typedef {{ optionId: string, name: string, kind: "allow_once" | "allow_always" | "reject_once" | "reject_always" }} PermissionOption */
+/** One value of a `select` config option; `group` is the name of the group the agent listed it under. */
+/** @typedef {{ value: string, name: string, description?: string, group?: string }} ConfigValue */
+/**
+ * One of the agent's session config options (`State.config`): its model, its
+ * effort (category `thought_level`), its mode. The id differs per agent; the
+ * category does not. A `boolean` option has no `options`.
+ * @typedef {{ id: string, name: string, category: string | null, type: "select" | "boolean", current: string | boolean, options: ConfigValue[] }} ConfigOption
+ */
 /**
  * ACP's `session/update` params, the variants the pane reads apart; the rest
- * (`config_option_update`, `usage_update`, ...) fall through `Model.update`.
+ * (`usage_update`, ...) fall through `Model.update`, and so does
+ * `config_option_update`: the bridge follows it with a `config` notification.
  * @typedef {{ sessionUpdate: "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk", content: ContentBlock }
  *   | ({ sessionUpdate: "tool_call" } & ToolCall)
  *   | ({ sessionUpdate: "tool_call_update" } & ToolCallUpdate)
@@ -79,6 +88,7 @@ import { Buffer } from "buffer";
  * @property {Record<string, ToolCall>} toolCalls the latest merged fields per call
  * @property {PlanEntry[] | null} plan
  * @property {{ available: Mode[], current: string | null }} modes
+ * @property {ConfigOption[]} config the agent's config options; empty when it offers none
  * @property {AvailableCommand[]} commands
  * @property {PermissionRequest[]} pendingPermissions
  * @property {string | null} lastStopReason
@@ -201,11 +211,29 @@ export function emptyState() {
     toolCalls: {},
     plan: null,
     modes: { available: [], current: null },
+    config: [],
     commands: [],
     pendingPermissions: [],
     lastStopReason: null,
     error: null,
   };
+}
+
+/** The config categories the pane names by a word of its own. */
+/** @type {Record<string, string>} */
+const CONFIG_ALIASES = { model: "model", effort: "thought_level" };
+
+/**
+ * The option `key` names: `model` and `effort` by category (the option id
+ * differs per agent), else by id.
+ * @param {ConfigOption[] | null | undefined} config
+ * @param {string} key
+ * @returns {ConfigOption | undefined}
+ */
+export function configOption(config, key) {
+  const list = Array.isArray(config) ? config : [];
+  const category = CONFIG_ALIASES[key];
+  return (category ? list.find((o) => o?.category === category) : undefined) ?? list.find((o) => o?.id === key);
 }
 
 /**
@@ -251,7 +279,8 @@ export class Model {
   /** @param {Partial<State>} [state] the snapshot `hello` or `state` gave */
   reset(state) {
     /** @type {State} */
-    this.state = { ...emptyState(), ...state, modes: { available: [], current: null, ...(state?.modes ?? {}) } };
+    // An older bridge has no `config`.
+    this.state = { ...emptyState(), ...state, modes: { available: [], current: null, ...(state?.modes ?? {}) }, config: Array.isArray(state?.config) ? state.config : [] };
     /** @type {Turn[]} */
     this.turns = [];
     /** @type {Map<number, Turn>} */
@@ -356,7 +385,7 @@ export class Model {
    * A notification from the bridge. True when something shown may have changed.
    * @param {string} method
    * @param {Record<string, unknown>} [p] its params: `TurnStart`, `TurnEnd`, `Status`, `Queue`,
-   *   `Update`, `PermissionRequest`, `PermissionAnswered` or `Exit`, by `method`
+   *   `Update`, `PermissionRequest`, `PermissionAnswered`, `{ config }` or `Exit`, by `method`
    * @returns {boolean}
    */
   apply(method, p = {}) {
@@ -394,6 +423,10 @@ export class Model {
       }
       case "permission.answered":
         s.pendingPermissions = s.pendingPermissions.filter((r) => r.requestId !== p.requestId);
+        return true;
+      case "config":
+        // The full list, sent whenever an option or its values changed.
+        s.config = Array.isArray(p.config) ? /** @type {ConfigOption[]} */ (p.config) : [];
         return true;
       case "exit":
         this.ended = true;

@@ -9,19 +9,22 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod";
 
 import { delegate, delegateCancel, delegateWait, listRemotes, loadRemotes } from "./a2a-client.ts";
-import { listAgents } from "./agents.ts";
+import { cachedValues, listAgents, readAgentCache } from "./agents.ts";
 import { hcMachines, hcTemplates } from "./hc.ts";
 import { remotesFile } from "./paths.ts";
+import { findConfigOption } from "./state.ts";
 import {
   adopt,
   answerPermission,
   cancel,
+  getConfig,
   kill,
   listSwarm,
   pressKeys,
   prompt,
   read,
   release,
+  setConfig,
   spawnChild,
   wait,
   requireInSwarm,
@@ -35,6 +38,8 @@ const DEFAULT_READ_CHARS = 16_000;
 /** A capped `wait` answers this long before the agent's own tool timeout. */
 const TOOL_TIMEOUT_MARGIN_SECONDS = 10;
 const MIN_WAIT_CAP_SECONDS = 5;
+/** The instructions name at most this many values of an agent's option. */
+const VALUES_SHOWN = 12;
 
 /**
  * The longest a `wait` may block, from `HERDR_SWARM_TOOL_TIMEOUT` (the seconds
@@ -115,6 +120,18 @@ function spawnSchema(shepherd: boolean) {
           ? "\"parent\" (default for an agent) holds each of the child's tool calls until you answer it with answer_permission (a blocked event or wait gives the pending requests); bypass auto-allows them. A template's own command decides instead."
           : 'bypass (default) auto-allows the child\'s tool calls; "parent" holds each one until you answer it with answer_permission (wait returns pendingPermissions).',
       ),
+    model: z
+      .string()
+      .optional()
+      .describe(
+        "The model the agent runs on: one of the values the instructions list for that agent (or set_config shows for a running one). Leave it out for the agent's default. With agent only: a template's command picks its own model. A value the agent does not offer leaves it on its default; the result's warnings say so.",
+      ),
+    effort: z
+      .string()
+      .optional()
+      .describe(
+        "The agent's reasoning effort (thought level), one of the values listed for that agent; set after the model. Leave it out for the default. With agent only.",
+      ),
     show: z
       .boolean()
       .optional()
@@ -174,11 +191,27 @@ async function machineLines(): Promise<string[]> {
   }
 }
 
+/** `a, b, c`, the first `VALUES_SHOWN` of them, then how many more there are. */
+function shown(values: string[]): string {
+  const more = values.length - VALUES_SHOWN;
+  return values.slice(0, VALUES_SHOWN).join(", ") + (more > 0 ? `, +${more} more` : "");
+}
+
+/** One line per installed agent, with the models and efforts it offered at its last start. */
 function agentLines(): string[] {
   try {
     return listAgents()
       .filter((a) => a.installed)
-      .map((a) => `- ${a.name}`);
+      .map((a) => {
+        const cache = readAgentCache(a.name);
+        const models = cachedValues(cache, "model");
+        const efforts = cachedValues(cache, "effort");
+        const parts = [
+          ...(models.length ? [`model: ${shown(models)}`] : []),
+          ...(efforts.length ? [`effort: ${shown(efforts)}`] : []),
+        ];
+        return `- ${a.name}${parts.length ? ` (${parts.join("; ")})` : ""}`;
+      });
   } catch {
     return [];
   }
@@ -226,7 +259,8 @@ export async function buildInstructions(shepherd = shepherdMode()): Promise<stri
     "These tools run other coding agents as sub-agents, each in its own terminal.",
     "Workflow: spawn returns at once with the child's terminal; wait blocks until its turn ends, a permission is pending, it exits, or the timeout, and returns the reply; read gives the transcript; prompt sends a follow-up; kill ends it. list shows the swarm.",
     'With permissions "parent", wait returns pendingPermissions: answer each with answer_permission. show: true opens a Herdr tab for the child.',
-    `prompt, wait, read, cancel, kill, answer_permission and keys reach only your own swarm: the terminals you spawned${shepherd ? ", what was started under them and the members you adopted" : " and what was started under them"}. Any other terminal is refused; list still shows them all.`,
+    "spawn takes model and effort for a registry agent: the values each agent offered at its last start are listed with it below (none are listed for an agent that has not run here yet). set_config changes them on a running bridge, and without value shows what the agent offers and runs on. A template's command picks its own model, and an A2A remote exposes none.",
+    `prompt, wait, read, cancel, kill, answer_permission, set_config and keys reach only your own swarm: the terminals you spawned${shepherd ? ", what was started under them and the members you adopted" : " and what was started under them"}. Any other terminal is refused; list still shows them all.`,
     "A plain terminal agent (a template whose command is the agent itself) has no permission requests: it shows dialogs on its screen. read gives the screen, and keys presses keys there to answer one.",
     ...(shepherd ? shepherdLines() : []),
     "",
@@ -276,6 +310,11 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       const cwd = args.cwd ? path.resolve(process.cwd(), args.cwd) : undefined;
       // A shepherd answers its children's permissions; a template's command sets its own.
       const permissions = args.permissions ?? (shepherd && args.agent ? "parent" : undefined);
+      if (args.template && (args.model || args.effort)) {
+        throw new Error(
+          `model and effort apply to agent only: the command of the template "${args.template}" picks its own model`,
+        );
+      }
       const child = await spawnChild({
         ...args,
         ...(cwd ? { cwd } : {}),
@@ -410,6 +449,44 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       await mine(args.terminal, "answer_permission");
       await answerPermission(args.terminal, args.requestId, args.optionId);
       return null;
+    }),
+  );
+
+  server.registerTool(
+    "set_config",
+    {
+      title: "Read or set a sub-agent's model, effort or mode",
+      description:
+        "The session config options of a bridge in your swarm: its model, its effort (thought level), its mode and whatever else the agent offers. Without value: returns {terminal, config}, each option with id, category, current and the values it offers (with option: that option only). With option and value: sets it and returns the full list. option is model or effort (found by category, since the option id differs per agent) or an option id from the list. A change applies from the agent's next turn. Refused for a plain terminal agent (its command line picks its model) and for any terminal outside your swarm.",
+      inputSchema: z.object({
+        terminal: terminalArg,
+        option: z
+          .string()
+          .optional()
+          .describe("model, effort, or an option id. Leave it out to read every option."),
+        value: z
+          .union([z.string(), z.boolean()])
+          .optional()
+          .describe(
+            "One of the option's values (true or false for a boolean option). Leave it out to read.",
+          ),
+      }),
+    },
+    tool(async (args) => {
+      await mine(args.terminal, "set_config");
+      if (args.value !== undefined) {
+        if (!args.option) throw new Error("set_config needs option with value");
+        return setConfig(args.terminal, args.option, args.value);
+      }
+      const result = await getConfig(args.terminal);
+      if (!args.option) return result;
+      const key = args.option;
+      const option = findConfigOption(result.config, key);
+      if (!option) {
+        const known = result.config.map((o) => o.id).join(", ") || "none";
+        throw new Error(`${args.terminal} has no option ${key} (it has: ${known})`);
+      }
+      return { terminal: result.terminal, config: [option] };
     }),
   );
 

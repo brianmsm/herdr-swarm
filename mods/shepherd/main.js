@@ -12,7 +12,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { terminals, focused, theme, props, run, hc, home, readTextFile, notify, nextCommand, openOverlay, closeOverlay, settings } from "herdr";
-import { Connection, Model, call } from "./bridge.js";
+import { Connection, Model, call, configOption } from "./bridge.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("gpui-kit").AsyncContext} AsyncContext */
@@ -26,6 +26,7 @@ import { Connection, Model, call } from "./bridge.js";
 /** @typedef {import("./bridge.js").EventPermission} EventPermission */
 /** @typedef {import("./bridge.js").PermissionOption} PermissionOption */
 /** @typedef {import("./bridge.js").Stopped} Stopped */
+/** @typedef {import("./bridge.js").ConfigOption} ConfigOption */
 /** Theme colours are hex, which the colour setters want; `theme()` only says `string`. */
 /** @typedef {Record<string, import("gpui-kit").Color>} Theme */
 /** An agent's OSC 7501 report, as hc keeps it. */
@@ -157,6 +158,8 @@ export default class Shepherd extends View {
     this.closing = false;
     this.arm = 0; // not 0: Kill was clicked once; the number tells the timers apart
     this.arms = 0;
+    /** @type {"model" | "effort" | null} */
+    this.configOpen = null; // the header chip whose list of values is open
     /** @type {Set<number>} */
     this.open = new Set(); // events shown in full
     /** @type {Map<string, EventPermission[]>} */
@@ -248,6 +251,7 @@ export default class Shepherd extends View {
     this.model = new Model();
     this.error = null;
     this.arm = 0;
+    this.configOpen = null;
     this.open.clear();
     this.perms.clear();
     this.permsFor.clear();
@@ -638,6 +642,7 @@ export default class Shepherd extends View {
   key(e, cx) {
     if (e.key !== "escape") return;
     if (this.adopting) closeOverlay(props()?.overlay);
+    else if (this.configOpen) this.configOpen = null;
     else if (this.arm) this.arm = 0;
     else return;
     cx.stop_propagation();
@@ -730,6 +735,8 @@ export default class Shepherd extends View {
       .child(this.dot(t, st, !ended))
       .child(div().flex_none().max_w(200).font_semibold().truncate().text_color(t.foreground).child(name || "Shepherd"))
       .child(div().flex_none().text_size(11.5).text_color(color).child(word))
+      .when(connected && Boolean(this.picks("model")), (el) => el.child(this.chip(t, "model")))
+      .when(connected && Boolean(this.picks("effort")), (el) => el.child(this.chip(t, "effort")))
       .when(connected && Boolean(s.status?.msg), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(s.status.msg)))
       .when(connected && sh.paused, (el) => el.child(div().flex_none().px(5).h(16).rounded(4).bg(`${t.blocked}26`).text_size(10).font_semibold().text_color(t.blocked).flex().items_center().child("paused")))
       .when(connected && sh.pending > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`${sh.pending} held`)))
@@ -751,6 +758,113 @@ export default class Shepherd extends View {
           .child(this.button("shepherd-stop", "Stop", t, (_e, cx) => this.stop(cx))),
       )
       .when(!ended && Boolean(this.address) && this.killable(), (el) => el.child(this.button("shepherd-kill", this.arm ? "Sure?" : "Kill", t, (_e, cx) => this.kill(cx), "danger")));
+  }
+
+  /**
+   * The shepherd's own model (or effort) option, when its agent has one to pick.
+   * @param {"model" | "effort"} key
+   * @returns {ConfigOption | null}
+   */
+  picks(key) {
+    const o = configOption(this.model.state.config, key);
+    return o && o.type === "select" && o.options.length > 0 ? o : null;
+  }
+
+  /**
+   * A header chip with the shepherd's current model (or effort); a click
+   * opens the list of its values under the header.
+   * @param {Theme} t
+   * @param {"model" | "effort"} key
+   */
+  chip(t, key) {
+    const option = this.picks(key);
+    const label = option.options.find((v) => v.value === option.current)?.name ?? String(option.current);
+    const open = this.configOpen === key;
+    return h_flex()
+      .id(`shepherd-config-${key}`)
+      .h(18)
+      .px(7)
+      .gap(4)
+      .flex_none()
+      .max_w(140)
+      .items_center()
+      .rounded(9)
+      .border_1()
+      .border_color(open ? t.accent : t.border)
+      .text_size(10.5)
+      .text_color(open ? t.foreground : t.muted)
+      .cursor_pointer()
+      .hover((h) => h.bg(t.hover).text_color(t.foreground))
+      .tooltip(`${option.name}: ${label}`)
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.configOpen = open ? null : key;
+        cx.notify();
+      })
+      .child(div().min_w(0).truncate().child(label))
+      .child(div().flex_none().text_size(8).child(open ? "▴" : "▾"));
+  }
+
+  /**
+   * The values of the open chip's option, under the header; choosing one
+   * sends `config.set` and closes the list, and so does Esc.
+   * @param {Theme} t
+   * @param {"model" | "effort"} key
+   */
+  configList(t, key) {
+    const option = this.picks(key);
+    /** @type {string | undefined} */
+    let group;
+    return v_flex()
+      .id("shepherd-config-list")
+      .flex_none()
+      .max_h(230)
+      .overflow_y_scrollbar()
+      .px(6)
+      .py(4)
+      .bg(t.surface)
+      .border_b(1)
+      .border_color(t.border)
+      .child(
+        h_flex()
+          .px(6)
+          .pb(2)
+          .gap(6)
+          .items_center()
+          .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(option.name.toUpperCase()))
+          .child(div().flex_1())
+          .child(div().text_size(10.5).text_color(t.dim).child("esc")),
+      )
+      .children(
+        option.options.flatMap((v) => {
+          const row = h_flex()
+            .id(`shepherd-config-${key}-${v.value}`)
+            .h(22)
+            .flex_none()
+            .px(6)
+            .gap(6)
+            .items_center()
+            .rounded(5)
+            .cursor_pointer()
+            .hover((h) => h.bg(t.hover))
+            .on_click((_e, cx) => {
+              this.configOpen = null;
+              this.act(cx, option.name, async () => {
+                // The bridge answers the full list: another option's values can change with this one.
+                const r = /** @type {{ config?: ConfigOption[] }} */ (await this.request("config.set", { id: option.id, value: v.value }));
+                if (Array.isArray(r?.config)) this.model.state.config = r.config;
+              });
+              cx.notify();
+            })
+            .child(div().w(12).flex_none().text_color(t.accent).child(v.value === option.current ? "✓" : ""))
+            .child(div().flex_none().text_size(12).text_color(t.foreground).child(v.name ?? v.value))
+            .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(v.description ?? ""));
+          // The agent's own grouping, as a heading where the group changes.
+          if (v.group === group) return [row];
+          group = v.group;
+          return v.group ? [div().px(6).pt(4).pb(1).text_size(10.5).text_color(t.dim).child(v.group), row] : [row];
+        }),
+      );
   }
 
   /** @param {Theme} t */
@@ -1020,7 +1134,7 @@ export default class Shepherd extends View {
         .items_start()
         .child(div().text_color(t.foreground).child("No shepherd is running."))
         .child(div().text_size(11.5).text_color(t.dim).child("A shepherd is an agent that runs other agents toward a goal. Start one from the spawn dialog, or run `herdr-swarm spawn <agent> --shepherd --task \"<goal>\"` in a terminal."))
-        .child(this.button("shepherd-start", "Start shepherd", t, () => openOverlay({ mod: "acp-new", kind: "dialog", width: 520, height: 420, props: { shepherd: true } }), "primary"));
+        .child(this.button("shepherd-start", "Start shepherd", t, () => openOverlay({ mod: "acp-new", kind: "dialog", width: 520, height: 454, props: { shepherd: true } }), "primary"));
     }
     return v_flex()
       .id("shepherd-picker")
@@ -1183,6 +1297,7 @@ export default class Shepherd extends View {
     }
     return root
       .child(this.header(t, st, ended, !props()?.terminal && (ended || shepherds.some((k) => k.address !== this.address))))
+      .when(!ended && this.phase === "connected" && Boolean(this.configOpen) && Boolean(this.picks(this.configOpen)), (el) => el.child(this.configList(t, this.configOpen)))
       .when(Boolean(trouble), (el) => el.child(div().flex_none().px(10).py(4).text_size(11.5).bg(`${t.ansi1}22`).text_color(t.ansi1).truncate().child(trouble)))
       .child(
         v_flex()

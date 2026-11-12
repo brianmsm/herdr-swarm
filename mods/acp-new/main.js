@@ -1,12 +1,15 @@
-// The spawn dialog: pick an agent, a task, a permission mode and a folder,
-// and whether it is a shepherd (`herdr-swarm run --shepherd`); Spawn opens a
-// tab whose only pane is the acp mod, which starts the bridge.
+// The spawn dialog: pick an agent, its model and effort, a task, a permission
+// mode and a folder, and whether it is a shepherd (`herdr-swarm run
+// --shepherd`); Spawn opens a tab whose only pane is the acp mod, which
+// starts the bridge. The models and efforts come from what the agent offered
+// at its last start (~/.herdr/swarm/agents/<agent>.json, written by the
+// bridge); an agent that has not run yet has none to pick.
 // Open with openOverlay({ mod: "acp-new", kind: "dialog" }); props
 // `{ shepherd: true }` open it with the Shepherd switch on.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { exec, focused, panes, spaces, home, run, props, closeOverlay, theme } from "herdr";
+import { exec, focused, panes, spaces, home, run, props, closeOverlay, theme, readTextFile } from "herdr";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("gpui-kit").AsyncContext} AsyncContext */
@@ -20,12 +23,42 @@ import { exec, focused, panes, spaces, home, run, props, closeOverlay, theme } f
  * another shape may name the agent `id`, say `available`, or carry a `title`.
  * @typedef {{ name?: string, id?: string, installed?: boolean, available?: boolean, install?: string, description?: string, title?: string, command?: string | string[] }} AgentRow
  */
+/** One value of a config option; `group` is the name of the group the agent listed it under. */
+/** @typedef {{ value: string, name: string, description?: string, group?: string }} ConfigValue */
+/** One of an agent's session config options, as the bridge recorded it (src/state.ts `ConfigOption`). */
+/** @typedef {{ id: string, name: string, category: string | null, type: "select" | "boolean", current: string | boolean, options: ConfigValue[] }} ConfigOption */
+/** What the dialog lets the person pick; the bridge finds the option by its category. */
+/** @typedef {"model" | "effort"} Pick */
 /** What a `catch` holds: an Error, or whatever was thrown. */
 /** @typedef {{ message?: string }} Thrown */
 
 const INSTALL = "In the herdr-swarm repo run `pnpm install && script/install`: it builds herdr-swarm and installs it as ~/.local/bin/herdr-swarm, which must be on your PATH.";
 /** @type {Agent} */
 const MOCK = { name: "mock", description: "A canned bridge for trying the pane (tools/mock-bridge.mjs)", installed: true, mock: true };
+
+// Where a bridge records what its agent offers: ~/.herdr/swarm/agents/<agent>.json.
+/** @param {string} agent */
+const CACHE = (agent) => `${home()}/.herdr/swarm/agents/${agent.replace(/[^A-Za-z0-9._-]/g, "_")}.json`;
+/** @type {Record<Pick, string>} */
+const CATEGORY = { model: "model", effort: "thought_level" };
+/** @type {Record<Pick, string>} */
+const LABEL = { model: "Model", effort: "Effort" };
+
+/**
+ * The options in an agent's record, or null when there is none to read.
+ * @param {string | null} text
+ * @returns {ConfigOption[] | null}
+ */
+function parseCache(text) {
+  if (!text) return null;
+  try {
+    // JSON.parse: `{ agent, version, at, config }` (src/agents.ts `AgentCache`).
+    const config = JSON.parse(text)?.config;
+    return Array.isArray(config) ? config : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * `herdr-swarm agents --json` as a list of { name, description, installed }.
@@ -62,6 +95,14 @@ export default class AcpNew extends View {
     this.permissions = "bypass";
     /** @type {boolean} */
     this.shepherd = props()?.shepherd === true; // start it with --shepherd
+    /** @type {Map<string, ConfigOption[] | null>} */
+    this.offers = new Map(); // agent -> what it offered at its last start; null: it has not run
+    /** @type {string | null} */
+    this.model = null; // null: the agent's default, nothing passed
+    /** @type {string | null} */
+    this.effort = null;
+    /** @type {Pick | null} */
+    this.choosing = null; // the selector whose values take the list's place
     this.error = "";
     const tab = focused()?.tab;
     const cwd = panes().find((p) => p.tab === tab && p.cwd)?.cwd || spaces().find((s) => s.active)?.folder || home();
@@ -109,7 +150,30 @@ export default class AcpNew extends View {
       }
       this.agent = this.agents.find((a) => a.installed)?.name ?? null;
       cx.notify();
+      for (const a of this.agents) {
+        if (!a.installed) continue;
+        /** @type {string | null} */
+        let text = null;
+        try {
+          text = await readTextFile(CACHE(a.name));
+        } catch {
+          // No record: the agent has not run here.
+        }
+        this.offers.set(a.name, parseCache(text));
+        cx.notify();
+      }
     });
+  }
+
+  /**
+   * The chosen agent's model (or effort) option, when it has run here and has one.
+   * @param {Pick} key
+   * @returns {ConfigOption | null}
+   */
+  option(key) {
+    const config = (this.agent ? this.offers.get(this.agent) : null) ?? [];
+    const o = config.find((k) => k?.category === CATEGORY[key]) ?? config.find((k) => k?.id === key);
+    return o && o.type === "select" && Array.isArray(o.options) && o.options.length > 0 ? o : null;
   }
 
   close() {
@@ -127,8 +191,11 @@ export default class AcpNew extends View {
     const cwd = (this.folder.value().trim() || home()).replace(/^~(?=\/|$)/, home());
     const f = focused();
     const name = `${this.shepherd ? "shepherd " : ""}${agent} ${task.slice(0, 24)}`.trim();
+    // Only what this agent offers: a choice made for another agent is not passed on.
+    const model = this.option("model") ? (this.model ?? undefined) : undefined;
+    const effort = this.option("effort") ? (this.effort ?? undefined) : undefined;
     this.close();
-    run("tab.new", { name, space: f?.space, mod: "acp", props: { spawn: { agent, task: task || undefined, permissions: this.permissions, cwd, shepherd: this.shepherd || undefined } } });
+    run("tab.new", { name, space: f?.space, mod: "acp", props: { spawn: { agent, task: task || undefined, permissions: this.permissions, cwd, shepherd: this.shepherd || undefined, model, effort } } });
   }
 
   /**
@@ -137,7 +204,11 @@ export default class AcpNew extends View {
    */
   key(e, cx) {
     if (e.key === "escape") {
-      this.close();
+      // First out of an open list of values, then out of the dialog.
+      if (this.choosing) {
+        this.choosing = null;
+        cx.notify();
+      } else this.close();
       return cx.stop_propagation();
     }
     if (e.key === "enter" && (e.modifiers.platform || e.modifiers.control)) {
@@ -247,6 +318,8 @@ export default class AcpNew extends View {
                 .cursor_pointer()
                 .hover((h) => h.bg(t.hover))
                 .on_click((_e, cx) => {
+                  // Another agent offers other values: back to its defaults.
+                  if (this.agent !== a.name) this.model = this.effort = null;
                   this.agent = a.name;
                   this.error = "";
                   cx.notify();
@@ -260,8 +333,104 @@ export default class AcpNew extends View {
       );
   }
 
+  /**
+   * The Model and Effort selectors of the chosen agent, or why there are none.
+   * @param {Theme} t
+   */
+  selectors(t) {
+    const row = h_flex().h(26).flex_none().gap(8).items_center();
+    if (!this.agent || this.agents === undefined) return row;
+    /** @type {Pick[]} */
+    const keys = ["model", "effort"];
+    const shown = keys.filter((k) => this.option(k));
+    if (!shown.length) {
+      const known = this.offers.get(this.agent);
+      const hint = known === undefined ? "" : known === null ? "Model and effort appear here after this agent's first run." : "This agent offers no model or effort to pick.";
+      return row.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(hint));
+    }
+    return row.children(
+      shown.map((key) => {
+        const option = this.option(key);
+        const value = key === "model" ? this.model : this.effort;
+        const on = this.choosing === key;
+        const label = value === null ? "agent default" : (option.options.find((v) => v.value === value)?.name ?? value);
+        return h_flex()
+          .id(`acp-new-${key}`)
+          .h(26)
+          .px(9)
+          .gap(6)
+          .min_w(0)
+          .items_center()
+          .rounded(6)
+          .border_1()
+          .border_color(on ? t.accent : t.input)
+          .bg(on ? t.selected : t.raised)
+          .cursor_pointer()
+          .hover((h) => h.bg(t.hover))
+          .on_click((_e, cx) => {
+            this.choosing = on ? null : key;
+            cx.notify();
+          })
+          .child(div().flex_none().text_size(11.5).text_color(t.dim).child(LABEL[key]))
+          .child(div().min_w(0).truncate().text_color(value === null ? t.muted : t.foreground).child(label))
+          .child(div().flex_none().text_size(9).text_color(t.dim).child(on ? "▴" : "▾"));
+      }),
+    );
+  }
+
+  /**
+   * The values of the open selector, in the agent list's place: "agent
+   * default" first, then what the agent offered. A click chooses and closes.
+   * @param {Theme} t
+   * @param {Pick} key
+   */
+  valueList(t, key) {
+    const option = this.option(key);
+    const value = key === "model" ? this.model : this.effort;
+    /** @type {{ value: string | null, name: string, description?: string, group?: string }[]} */
+    const values = [{ value: null, name: "agent default", description: `whatever ${this.agent} starts on` }, ...option.options];
+    /** @type {string | undefined} */
+    let group;
+    return v_flex()
+      .id("acp-new-values")
+      .flex_1()
+      .min_h(0)
+      .overflow_y_scrollbar()
+      .gap(1)
+      .children(
+        values.flatMap((v, i) => {
+          const on = value === v.value;
+          const row = h_flex()
+            .id(`acp-new-value-${i}`)
+            .h(26)
+            .flex_none()
+            .px(8)
+            .gap(8)
+            .items_center()
+            .rounded(6)
+            .when(on, (el) => el.bg(t.selected))
+            .cursor_pointer()
+            .hover((h) => h.bg(t.hover))
+            .on_click((_e, cx) => {
+              if (key === "model") this.model = v.value;
+              else this.effort = v.value;
+              this.choosing = null;
+              cx.notify();
+            })
+            .child(div().w(12).flex_none().text_color(t.accent).child(on ? "●" : ""))
+            .child(div().flex_none().text_color(v.value === null ? t.muted : t.foreground).child(v.name ?? v.value))
+            .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(v.description ?? ""));
+          // The agent's own grouping, as a heading where the group changes.
+          if (v.group === group) return [row];
+          group = v.group;
+          return v.group ? [div().flex_none().px(8).pt(4).text_size(10.5).text_color(t.dim).child(v.group), row] : [row];
+        }),
+      );
+  }
+
   render() {
     const t = /** @type {Theme} */ (theme());
+    const choosing = this.choosing && this.option(this.choosing) ? this.choosing : null;
     /** @param {boolean} focusedNow */
     const box = (focusedNow) => div().rounded(7).border_1().border_color(focusedNow ? t.accent : t.input).bg(t.background);
     /**
@@ -298,7 +467,7 @@ export default class AcpNew extends View {
       .text_color(t.foreground)
       .text_size(13)
       .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child("New agent")).child(div().text_size(11).text_color(t.dim).child("Esc")))
-      .child(this.field(t, "Agent"))
+      .child(this.field(t, choosing ? `${LABEL[choosing]} for ${this.agent}` : "Agent"))
       .when(this.agents === null, (el) =>
         el.child(
           v_flex()
@@ -314,7 +483,8 @@ export default class AcpNew extends View {
         ),
       )
       .when(Boolean(this.failure), (el) => el.child(div().px(8).py(6).rounded(7).bg(t.raised).text_size(11.5).text_color(t.blocked).child(`herdr-swarm agents --json failed: ${this.failure}`)))
-      .child(div().h(this.agents ? Math.min(5, this.agents.length) * 27 + 4 : 30).flex_none().flex().child(this.agentList(t).w_full()))
+      .child(div().h(this.agents ? Math.min(5, this.agents.length) * 27 + 4 : 30).flex_none().flex().child((choosing ? this.valueList(t, choosing) : this.agentList(t)).w_full()))
+      .child(this.selectors(t))
       .child(this.field(t, "Task"))
       .child(box(this.taskFocused).flex_none().px(8).py(4).child(Textarea.new(this.task).w_full().text_size(12.5).text_color(t.foreground)))
       .child(

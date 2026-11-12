@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import { encodeMsg, oscClear, oscReport, parseReports } from "../src/osc.ts";
 import { RingBuffer } from "../src/ring.ts";
-import { StateStore } from "../src/state.ts";
+import type { SessionConfigOption } from "@agentclientprotocol/sdk";
+import { findConfigOption, normalizeConfig, StateStore } from "../src/state.ts";
 
 describe("state merge", () => {
   it("folds chunks per turn and role and lets an agent echo replace the synthetic user entry", () => {
@@ -99,6 +100,85 @@ describe("state merge", () => {
     expect(s.state.commands).toEqual([{ name: "b", description: "B" }]);
     s.apply({ sessionUpdate: "current_mode_update", currentModeId: "yolo" }, 1);
     expect(s.state.modes.current).toBe("yolo");
+  });
+
+  it("normalises config options and keeps the mode option and modes.current in step", () => {
+    const s = new StateStore();
+    s.state.modes = {
+      available: [
+        { id: "normal", name: "Normal" },
+        { id: "yolo", name: "YOLO" },
+      ],
+      current: "normal",
+    };
+    const options = (mode: string): SessionConfigOption[] => [
+      {
+        id: "m",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "b",
+        options: [
+          { group: "g1", name: "One", options: [{ value: "a", name: "A", description: "first" }] },
+          { group: "g2", name: "Two", options: [{ value: "b", name: "B", description: null }] },
+        ],
+      },
+      {
+        id: "mode",
+        name: "Mode",
+        category: "mode",
+        type: "select",
+        currentValue: mode,
+        options: [
+          { value: "normal", name: "Normal" },
+          { value: "yolo", name: "YOLO" },
+        ],
+      },
+      { id: "fast", name: "Fast", type: "boolean", currentValue: true },
+    ];
+    s.apply({ sessionUpdate: "config_option_update", configOptions: options("yolo") }, 0);
+    expect(s.state.config).toEqual([
+      {
+        id: "m",
+        name: "Model",
+        category: "model",
+        type: "select",
+        current: "b",
+        options: [
+          { value: "a", name: "A", description: "first", group: "One" },
+          { value: "b", name: "B", group: "Two" },
+        ],
+      },
+      {
+        id: "mode",
+        name: "Mode",
+        category: "mode",
+        type: "select",
+        current: "yolo",
+        options: [
+          { value: "normal", name: "Normal" },
+          { value: "yolo", name: "YOLO" },
+        ],
+      },
+      { id: "fast", name: "Fast", category: null, type: "boolean", current: true, options: [] },
+    ]);
+    expect(s.state.modes.current).toBe("yolo");
+    s.apply({ sessionUpdate: "current_mode_update", currentModeId: "normal" }, 0);
+    expect(s.state.config[1]!.current).toBe("normal");
+    expect(normalizeConfig(null)).toEqual([]);
+
+    // An alias goes by category first, then anything by id, then by category.
+    const config = s.state.config;
+    expect(findConfigOption(config, "model")!.id).toBe("m");
+    expect(findConfigOption(config, "m")!.id).toBe("m");
+    expect(findConfigOption(config, "fast")!.id).toBe("fast");
+    expect(findConfigOption(config, "effort")).toBeUndefined();
+    expect(
+      findConfigOption(
+        [{ id: "effort", name: "E", category: null, type: "select", current: "x", options: [] }],
+        "effort",
+      )!.id,
+    ).toBe("effort");
   });
 
   it("keeps only the tail of a single entry that outgrows the cap", () => {

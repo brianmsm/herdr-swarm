@@ -10,6 +10,11 @@ new notifications it can drop, and requests it never sends. A client that
 reads them treats a missing `Bridge.shepherd` as `false`, a missing
 `source` as unknown and a missing `State.shepherd` as `null`.
 
+The config options (`State.config`, `config.set`, the `config`
+notification) are optional for an old client in the same way. A client
+that reads them treats a missing `State.config` as empty, and a bridge
+that answers `config.set` with `-32601` as one that has none.
+
 ## Transport
 
 - TCP on `127.0.0.1`, random port. The bridge writes the port to the hc
@@ -87,7 +92,27 @@ Answers a pending request (parent mode). Result: `null`. Error
 
 ### `set_mode {modeId}`
 
-Sends `session/set_mode`. Result: `null`.
+Sends `session/set_mode`. Result: `null`. When the agent also lists its
+mode as a config option (category `mode`), that option's `current`
+follows, and a `config` notification says so.
+
+### `config.set {id, value}`
+
+Sets one of the agent's session config options (`State.config`): sends
+ACP's `session/set_config_option` and takes the agent's answer, the full
+list of options, as the new `State.config`. `id` is the option's `id`;
+`value` is one of its `options[].value` for a `select` option and `true`
+or `false` for a `boolean` one. Result: `{config: ConfigOption[]}`, the
+list after the change; a `config` notification carries the same list to
+every client. Changing one option can change another's values (the
+efforts a model has), which is why the whole list comes back.
+
+Errors: `-32602` when `id` names no option of this agent, when `value` is
+not one the option offers, or when a boolean option gets anything but a
+boolean; the message lists what is known or offered. `-32003 no_session`
+before the session is ready. `-32603` when the agent refuses the request;
+`State.config` is then unchanged. When the option's category is `mode`,
+`State.modes.current` follows.
 
 ### `close`
 
@@ -195,6 +220,15 @@ Parent mode only. `toolCall` and `options` as ACP sends them.
 
 ### `permission.answered {requestId, optionId?, cancelled?}`
 
+### `config {config}`
+
+The full `ConfigOption[]` (below), sent whenever it changes: after a
+`config.set`, after a `set_mode` or the agent's `current_mode_update`
+moved the `mode` option, and after the agent's own `config_option_update`
+(which also passes through as an `update`). Not sent for the options
+`session/new` listed, nor for `--model` and `--effort` at the start: both
+are in the state before the session is published.
+
 ### `shepherd.event {event}`
 
 Shepherd only. Sent when an `Event` (below) enters the buffer, after its
@@ -233,6 +267,7 @@ State = {
   toolCalls: { [toolCallId]: ToolCall },   // latest merged ACP fields
   plan: PlanEntry[] | null,
   modes: { available: Mode[], current: string|null },
+  config: ConfigOption[],           // the agent's config options; [] when it has none
   commands: AvailableCommand[],
   pendingPermissions: PermissionRequest[],
   lastStopReason: string|null,
@@ -244,6 +279,51 @@ Entry = { turn, role: "user"|"agent"|"thought"|"tool", text, toolCallId?, source
 // chunks merged per turn and role; a "tool" entry (text = title) marks where a
 // tool call first appeared, so tool cards interleave with the text
 ```
+
+```
+ConfigOption = {
+  id: string,                       // the agent's id for it: "model", "effort",
+                                    // "reasoning_effort", "fast-mode", ...
+  name: string,
+  category: string|null,            // ACP's: "model", "thought_level", "mode",
+                                    // "model_config", or the agent's own
+  type: "select"|"boolean",
+  current: string|boolean,          // a select's value, a boolean's state
+  options: ConfigValue[]            // [] for a boolean
+}
+ConfigValue = { value: string, name: string, description?: string,
+                group?: string }    // group: the name of the group ACP listed it in
+```
+
+`config` is ACP's `configOptions` normalised: the options `session/new`
+listed, replaced by every `session/set_config_option` answer and every
+`config_option_update`. ACP lists a select's values flat or in groups;
+here they are always flat, each value carrying its group's name. The
+option `id` differs per agent (the effort is `effort` for one agent,
+`reasoning_effort` for another, `thought_level` for a third), so a client
+that wants "the model" or "the effort" finds the option by `category`
+(`model`, `thought_level`) and falls back to the id. `--model` and
+`--effort` of `herdr-swarm run` do the same, before the session is
+published: the model first, then the effort. A value the agent does not
+offer, or a request it refuses, leaves the agent on its default and the
+start goes on; the bridge prints
+`herdr-swarm: --model <value> not set: <why>` on its PTY.
+
+At every session start the bridge also writes what the agent offered to
+`~/.herdr/swarm/agents/<agent>.json` (mode 0600, written whole and
+renamed into place; a failure to write is ignored):
+
+```
+{ agent: string,                    // the registry name
+  version: string|null,             // the agent's own, from ACP initialize
+  at: number,                       // ms since the epoch
+  config: ConfigOption[] }          // as session/new listed them: `current`
+                                    // is the agent's default
+```
+
+It tells a client the valid values before a session exists. `<agent>` is
+the registry name with every character outside `A-Za-z0-9._-` replaced
+by `_`.
 
 `PlanEntry`, `Mode`, `AvailableCommand` are ACP's shapes. `ToolCall` is
 ACP's `ToolCall` plus `turn`: the turn in which the call was first seen,
@@ -398,7 +478,9 @@ Rules:
   go to stdout too. No JSON. Agent text is stripped of every control
   character except tab and newline before it reaches the PTY, so an agent
   cannot forge a status report.
-- Start: prints `herdr-swarm <version> · <agent> · <cwd> · port <port>`.
+- Start: prints `herdr-swarm <version> · <agent> · <cwd> · port <port>`,
+  and one `herdr-swarm: --model <value> not set: <why>` line (or
+  `--effort`) for a start option the agent did not take.
 
 ## OSC 7501 mapping
 
@@ -454,7 +536,7 @@ status is not `working`.
 
 JSON-RPC error codes: `-32700` parse error, `-32600` invalid request,
 `-32601` unknown method, `-32602` invalid params (also a `shepherd.*`
-request to a bridge that is not a shepherd, and a refused
-`shepherd.adopt`), `-32603` internal (a handler threw), `-32001`
+request to a bridge that is not a shepherd, a refused `shepherd.adopt`,
+and a `config.set` with an unknown option or value), `-32603` internal (a handler threw), `-32001`
 unauthorized, `-32002` unknown_request, `-32003` no_session (before
 `session/new` succeeds or after close).

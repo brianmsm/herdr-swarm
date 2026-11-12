@@ -23,6 +23,10 @@ export interface SpawnOptions extends HcRunOptions {
   agent: string;
   task?: string;
   permissions?: Permissions;
+  /** `--model`: a value of the agent's model option. */
+  model?: string;
+  /** `--effort`: a value of the agent's thought-level option. */
+  effort?: string;
   /** `--shepherd`: the bridge watches its members and runs their events as turns. */
   shepherd?: boolean;
 }
@@ -65,6 +69,8 @@ export function buildSpawnArgs(opts: SpawnOptions): string[] {
   args.push("--", "herdr-swarm", "run", opts.agent);
   if (cwd) args.push(`--cwd=${cwd}`);
   if (opts.permissions) args.push(`--permissions=${opts.permissions}`);
+  if (opts.model) args.push(`--model=${opts.model}`);
+  if (opts.effort) args.push(`--effort=${opts.effort}`);
   if (opts.shepherd) args.push("--shepherd");
   if (opts.task) args.push(`--task=${opts.task}`);
   return args;
