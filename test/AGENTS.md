@@ -13,7 +13,9 @@
 - `helpers.ts` also has `DIALOG`, a program that shows a dialog and prints
   the bytes typed at each Enter, for the `keys` tests, and `MENU`
   (`menuArgv`), a scripted Claude Code AskUserQuestion dialog that redraws
-  on each key, for the `answer_menu` tests.
+  on each key, for the `answer_menu` tests, and `INPUT_BOX`
+  (`inputBoxArgv`), Claude Code's input box holding a suggestion or a
+  draft, for the `command` tests.
 - `fake-hc.ts`: `startFakeHc`: an in-process fake herdr-core plus the `hc`
   shim it writes into the sandbox's `bin/`. Simulates terminals, labels,
   templates and machines (`--on`, `machine/tX`, `exec`, `file write`,
@@ -21,7 +23,8 @@
   program that reports no status within `fake.settings.statusWaitMs` gets
   `first_message: {sent: false, reason}` and never its first message.
   `hc keys` types each key's bytes and records its name in the terminal's
-  `keys`. Serves
+  `keys`. `hc send` wraps the text in `<hc from=...>` only when the caller has
+  an `HC_TERMINAL_ID`, as hc does. Serves
   `hc events` as a stream fed by every change it makes, and finishes a
   killed or exited terminal's descendants. `fake.eventStreams()` lists the
   open streams; `fake.endEventStreams()` cuts them like a core restart.
@@ -29,7 +32,8 @@
   snapshot, each event type, the filters, the kill cascade.
 - `shepherd.test.ts`: the `Watcher` in process against the fake hc, with
   probe programs (TUI members), template programs and real bridges as
-  members.
+  members; with `--gsd`, a fake `GsdAdvisor`: `next`, `nextError`,
+  `held` and the advance recorded in `Caps`.
 - `bridge.test.ts`: the bridge end to end over its socket and PTY, and
   its config options: `State.config`, `config.set`, `--model` and
   `--effort`, the agent record.
@@ -37,12 +41,15 @@
   with probe and bridge members: event turns, batching, the status rule,
   `wait` on a shepherd; pause and resume, Stop, every exit path's cleanup,
   adopt and release over the socket, the `stop|adopt|release` commands;
-  and the event prompt's text.
-- `swarm.test.ts`: the swarm library and `ls` against the fake hc.
+  `--gsd` refused without `--shepherd`; and the event prompt's text,
+  `<next>` included.
+- `swarm.test.ts`: the swarm library and `ls` against the fake hc,
+  `command` (untagged send, the input-box probe) included.
 - `mcp.test.ts`: the MCP server through an MCP client over stdio.
   `mcp-shepherd.test.ts`: the same in shepherd mode, as the agent of a
   real `--shepherd` bridge: the tool list, the instructions, the `spawn`
-  default, `adopt` and `release`, the member marks in `list`.
+  default, `adopt` and `release`, the member marks in `list`; a second
+  client with `HERDR_SWARM_GSD=1` for the `<next>` lines.
 - `ops.test.ts`: the CLI ops' JSON. `remote.test.ts`: driving a fake
   machine, a shepherd there included. `install-remote.test.ts`:
   `script/install-remote` against one.
@@ -54,11 +61,13 @@
   `Model` (`mods/shepherd/bridge.js`, imported at run time) folded from
   the mock's notifications against its `state`; the acp mod's `Model` and
   `eventSummary` (`mods/acp/bridge.js`) on the mock's event turns; the
-  mock's `config.set` and both mods' `config` folding and `configOption`.
+  mock's `config.set` and both mods' `config` folding and `configOption`;
+  the mock's `next` and `held` (mock-3's stall).
 - `gsd-*.test.ts`: `src/gsd` case for case against shepherd's Python
   suites, with `gsd-helpers.ts` faking the runner and fs and the fixtures in
   `fixtures/gsd/`; nothing runs git, node or python3. `gsd-menu.test.ts`
-  drives the answerer against an in-process fake TUI.
+  drives the answerer against an in-process fake TUI. `gsd-next.test.ts`
+  covers `next.ts`: `nextFor` on faked projects, the caps, `wantsClear`.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`: unit suites.
 
 ## Conventions

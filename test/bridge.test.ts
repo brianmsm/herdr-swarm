@@ -563,6 +563,14 @@ describe("bridge", () => {
       { name: "HERDR_SWARM_PARENT_PORT", value: "1" },
       { name: "HERDR_SWARM_SHEPHERD", value: "1" },
     ]);
+    // A --gsd shepherd's too; --gsd alone is no shepherd.
+    expect(swarmMcpServer(1, { PATH: "/bin" }, undefined, true, true).env).toEqual([
+      { name: "PATH", value: "/bin" },
+      { name: "HERDR_SWARM_PARENT_PORT", value: "1" },
+      { name: "HERDR_SWARM_SHEPHERD", value: "1" },
+      { name: "HERDR_SWARM_GSD", value: "1" },
+    ]);
+    expect(swarmMcpServer(1, { PATH: "/bin" }, undefined, false, true).env).toHaveLength(2);
   });
 
   it("tells the MCP server the agent's tool timeout from the registry entry", async () => {

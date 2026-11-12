@@ -19,6 +19,7 @@ import {
 } from "@agentclientprotocol/sdk";
 
 import { writeAgentCache } from "./agents.ts";
+import { Caps, nextFor } from "./gsd/next.ts";
 import { TerminalManager, readTextFile, writeTextFile } from "./handlers.ts";
 import { hcLabel, hcPath } from "./hc.ts";
 import { oscClear, oscReport, ptySafe, type Status } from "./osc.ts";
@@ -65,6 +66,8 @@ export interface RunOptions {
   swarmTools?: boolean;
   /** Shepherd mode: watch the members and run what happens to them as event turns. */
   shepherd?: boolean;
+  /** With `shepherd`: a TUI member's `done` event carries the GSD rules' suggestion. */
+  gsd?: boolean;
 }
 
 /** The environment the swarm MCP server needs; Codex passes the child nothing else. */
@@ -82,13 +85,15 @@ const MCP_ENV_KEYS = [
  * The `session/new` entry that starts `herdr-swarm mcp` from this same program.
  * `toolTimeoutSeconds` (the registry's `mcpToolTimeout`) tells the server how
  * long the agent lets a tool call run, so its `wait` answers before that.
- * `shepherd` gives the server its shepherd mode (`HERDR_SWARM_SHEPHERD=1`).
+ * `shepherd` gives the server its shepherd mode (`HERDR_SWARM_SHEPHERD=1`),
+ * `gsd` the lines about the GSD rules' suggestions (`HERDR_SWARM_GSD=1`).
  */
 export function swarmMcpServer(
   port: number,
   env: NodeJS.ProcessEnv = process.env,
   toolTimeoutSeconds?: number,
   shepherd = false,
+  gsd = false,
 ): McpServerStdio {
   const vars: { name: string; value: string }[] = [];
   for (const name of MCP_ENV_KEYS) {
@@ -100,6 +105,7 @@ export function swarmMcpServer(
     vars.push({ name: "HERDR_SWARM_TOOL_TIMEOUT", value: String(toolTimeoutSeconds) });
   }
   if (shepherd) vars.push({ name: "HERDR_SWARM_SHEPHERD", value: "1" });
+  if (shepherd && gsd) vars.push({ name: "HERDR_SWARM_GSD", value: "1" });
   return {
     name: "herdr-swarm",
     command: process.execPath,
@@ -185,6 +191,7 @@ export class Bridge {
     this.app = this.entry.name;
     this.terminalId = process.env.HC_TERMINAL_ID || null;
     this.shepherd = opts.shepherd === true;
+    if (opts.gsd && !this.shepherd) throw new Error("--gsd needs --shepherd");
     if (this.shepherd && !this.terminalId) {
       throw new Error(
         "--shepherd needs a herdr-core terminal (HC_TERMINAL_ID is not set): " +
@@ -311,7 +318,15 @@ export class Bridge {
     const session = await conn.agent.request(methods.agent.session.new, {
       cwd: this.opts.cwd,
       mcpServers: this.swarmToolsEnabled()
-        ? [swarmMcpServer(this.port, process.env, this.entry.mcpToolTimeout, this.shepherd)]
+        ? [
+            swarmMcpServer(
+              this.port,
+              process.env,
+              this.entry.mcpToolTimeout,
+              this.shepherd,
+              this.opts.gsd === true,
+            ),
+          ]
         : [],
     });
     if (session.modes) {
@@ -576,9 +591,13 @@ export class Bridge {
   /** Follow the members once the session accepts prompts. */
   private startWatcher(): void {
     if (!this.shepherd || !this.terminalId) return;
+    const caps = new Caps();
     this.watcher = new Watcher(this.terminalId, {
       onEvent: (event) => this.onSwarmEvent(event),
       onMembers: (members) => this.onMembers(members),
+      ...(this.opts.gsd
+        ? { gsd: { caps, next: (info, screenText) => nextFor(info, { screenText, caps }) } }
+        : {}),
     });
     this.watcher.start();
   }

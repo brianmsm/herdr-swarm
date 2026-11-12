@@ -238,6 +238,53 @@ process.stdin.on("data", (d) => {
 });
 `;
 
+/**
+ * A program that draws Claude Code's input box (`❯ <text>` between two
+ * rules) and reports `done` as the app claude-code. Its argument, JSON
+ * `{box, ghost}`, is what the box holds at the start and whether that is a
+ * suggestion (typing replaces it) or a draft (typing appends). Backspace
+ * deletes; Enter prints `submitted <box as JSON>`, empties the box, and runs
+ * a turn (working, then done) unless the box held `/clear`, which reports
+ * idle and starts none. Run it with `inputBoxArgv`.
+ */
+export const INPUT_BOX = `
+const spec = JSON.parse(process.argv[1]);
+let box = spec.box;
+let ghost = spec.ghost;
+const rule = "\u2500".repeat(40);
+const report = (state) => process.stdout.write("\\x1b]7501;state=" + state + ":app=claude-code\\x1b\\\\");
+const draw = () => process.stdout.write("\\n" + rule + "\\n\u276f " + box + "\\n" + rule + "\\n  footer\\n");
+report("done");
+draw();
+process.stdin.on("data", (d) => {
+  for (const ch of d.toString("utf8")) {
+    if (ch === "\\r") {
+      process.stdout.write("submitted " + JSON.stringify(box) + "\\n");
+      const clear = box === "/clear";
+      box = "";
+      ghost = false;
+      if (clear) report("idle");
+      else {
+        report("working");
+        setTimeout(() => { report("done"); draw(); }, 100);
+      }
+    } else if (ch === "\\x7f" || ch === "\\b") {
+      box = ghost ? "" : box.slice(0, -1);
+      ghost = false;
+    } else if (ghost) {
+      box = ch;
+      ghost = false;
+    } else box += ch;
+  }
+  draw();
+});
+`;
+
+/** The argv of an `INPUT_BOX` program whose box starts with `box`, a suggestion when `ghost`. */
+export function inputBoxArgv(box = "", ghost = false): string[] {
+  return [process.execPath, "-e", INPUT_BOX, JSON.stringify({ box, ghost })];
+}
+
 /** One question of a `MENU` dialog. */
 export interface MenuQuestion {
   header: string;

@@ -16,6 +16,7 @@ interface Member {
   kind: string;
   via: string;
   status: string | null;
+  held?: { rule: string; reason: string };
 }
 interface SwarmEvent {
   id: number;
@@ -23,6 +24,7 @@ interface SwarmEvent {
   terminal: string;
   batch: number | null;
   dropped?: true;
+  next?: { action: string; rule: string; workflow: string };
 }
 interface Shepherd {
   paused: boolean;
@@ -358,6 +360,29 @@ describe("tools/mock-bridge.mjs", () => {
     expect(
       (await events()).filter((e) => e.type === "done" && e.terminal === "mock-1").length,
     ).toBe(1);
+  });
+
+  it("shows a --gsd shepherd's suggestion and a held member", async () => {
+    const { c } = await startMock(["--shepherd", "--pace", "0.02"]);
+    const held = await c.notification("shepherd.members", (p: { members: Member[] }) =>
+      p.members.some((m) => m.held),
+    );
+    expect((held.params as { members: Member[] }).members.find((m) => m.held)).toMatchObject({
+      terminal: "mock-3",
+      held: { rule: "stall" },
+    });
+    const done = (await c.call("state")) as State;
+    const event = done.shepherd!.events.find((e) => e.next)!;
+    expect(event).toMatchObject({ type: "done", terminal: "mock-3", kind: "tui" });
+    expect(event.next).toMatchObject({ action: "inbox", rule: "stall", workflow: "core" });
+    const turn = await c.notification(
+      "turn.start",
+      (p: { source: string; text: string }) => p.source === "event" && p.text.includes("<next "),
+    );
+    expect((turn.params as { text: string }).text).toContain(
+      '<next action="inbox" rule="stall" reason="last 2 advances left the state unchanged" workflow="core" phase="04"/>',
+    );
+    c.end();
   });
 
   it("marks an event turn for the acp pane, live and from a snapshot", async () => {

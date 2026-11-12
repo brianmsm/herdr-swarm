@@ -1,5 +1,5 @@
 /**
- * `herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu|config <terminal> ...` and a
+ * `herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu|command|config <terminal> ...` and a
  * shepherd's `stop|adopt|release <shepherd> ...`: the swarm library as
  * commands with stable JSON (`--json`), the shapes of the MCP tools. A bridge on another machine is driven by running these there
  * through `hc exec --on`; they work on local terminals just the same.
@@ -19,6 +19,7 @@ import {
   prompt,
   read,
   release,
+  sendCommand,
   setConfig,
   stopShepherd,
   wait,
@@ -36,6 +37,7 @@ export const OPS = [
   "keys",
   "config",
   "answer-menu",
+  "command",
   "stop",
   "adopt",
   "release",
@@ -52,6 +54,7 @@ export const OPS_USAGE = `usage:
   herdr-swarm keys <terminal> <key>... [--json]
   herdr-swarm config <terminal> [<id|model|effort> <value>] [--json]
   herdr-swarm answer-menu <terminal> [--dry-run] [--json]
+  herdr-swarm command <terminal> <slash-command> [--json]
   herdr-swarm stop <shepherd> [--json]
   herdr-swarm adopt <shepherd> <terminal> [--json]
   herdr-swarm release <shepherd> <terminal> [--json]`;
@@ -204,6 +207,23 @@ export async function runOp(op: Op, args: string[]): Promise<number> {
       const result = await pressKeys(terminal, keys);
       if (values.json) print(result);
       else process.stdout.write(`${result.screen ?? result.screenError ?? ""}\n`);
+      return 0;
+    }
+    case "command": {
+      const { values, positionals } = parseArgs({
+        args,
+        allowPositionals: true,
+        options: { json: { type: "boolean" } },
+      });
+      const [terminal, ...words] = positionals;
+      if (!terminal || words.length === 0)
+        throw new Error(`command takes a terminal and a slash command\n${OPS_USAGE}`);
+      const result = await sendCommand(terminal, words.join(" "));
+      if (values.json) print(result);
+      else
+        process.stdout.write(
+          `sent ${result.command} to ${result.terminal}${result.started ? "" : " (no turn started)"}\n`,
+        );
       return 0;
     }
     case "config": {

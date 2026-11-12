@@ -29,6 +29,8 @@ export interface SpawnOptions extends HcRunOptions {
   effort?: string;
   /** `--shepherd`: the bridge watches its members and runs their events as turns. */
   shepherd?: boolean;
+  /** `--gsd`, with `shepherd`: its TUI members' `done` events carry the GSD rules' suggestion. */
+  gsd?: boolean;
 }
 
 export interface TemplateSpawnOptions extends HcRunOptions {
@@ -72,6 +74,7 @@ export function buildSpawnArgs(opts: SpawnOptions): string[] {
   if (opts.model) args.push(`--model=${opts.model}`);
   if (opts.effort) args.push(`--effort=${opts.effort}`);
   if (opts.shepherd) args.push("--shepherd");
+  if (opts.shepherd && opts.gsd) args.push("--gsd");
   if (opts.task) args.push(`--task=${opts.task}`);
   return args;
 }

@@ -78,13 +78,14 @@ afterAll(async () => {
 });
 
 describe("herdr-swarm mcp", () => {
-  it("lists the fourteen tools and tells the agent its terminal, agents, templates and remotes", async () => {
+  it("lists the fifteen tools and tells the agent its terminal, agents, templates and remotes", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
         "answer_menu",
         "answer_permission",
         "cancel",
+        "command",
         "delegate",
         "delegate_cancel",
         "delegate_wait",
@@ -109,7 +110,7 @@ describe("herdr-swarm mcp", () => {
     // Not a shepherd: no adopt or release, bypass stays the default, no shepherd rules.
     expect(JSON.stringify(spawn.inputSchema)).toContain("bypass (default)");
     const instructions = client.getInstructions() ?? "";
-    expect(instructions).not.toMatch(/shepherd|swarm-events/);
+    expect(instructions).not.toMatch(/shepherd|swarm-events|<next>/);
     expect(instructions).toContain("terminal t1");
     // t1 has run the fake agent here: what it offered is listed with it.
     expect(instructions).toContain(

@@ -32,6 +32,22 @@ import { Buffer } from "buffer";
  * @property {string | null} msg
  * @property {number} turn
  * @property {"not sent"} [task] hc could not send its first message and it has not been ready since
+ * @property {{ rule: string, reason: string }} [held] `--gsd`: a cap (stall, rate-repo, rate-global) holds it until the person acts
+ */
+/**
+ * The GSD rules' suggestion on a `done` event of a `--gsd` shepherd.
+ * @typedef {object} GsdNext
+ * @property {"path" | "core"} workflow
+ * @property {string} root the project root
+ * @property {string | null} phase
+ * @property {string} situation
+ * @property {"advance" | "hold" | "inbox" | "triage"} action
+ * @property {string} rule
+ * @property {string} reason
+ * @property {string} [command] what to send
+ * @property {string} [clear] advance: send this first, a fresh session
+ * @property {string} [input] advance: the input box's text, a suggested prompt or a draft
+ * @property {string} [fingerprint]
  */
 /**
  * What happened to a member.
@@ -56,6 +72,8 @@ import { Buffer } from "buffer";
  * @property {string} [reason] exit: hc's reason; joined with `task`: why hc did not send
  * @property {number | null} [exitCode]
  * @property {string} [enrichError]
+ * @property {GsdNext} [next] done, `--gsd`, a TUI member in a GSD project: what the GSD rules would do next
+ * @property {string} [nextError] done, `--gsd`: working out `next` failed
  */
 /** One value of a `select` config option; `group` is the name of the group the agent listed it under. */
 /** @typedef {{ value: string, name: string, description?: string, group?: string }} ConfigValue */

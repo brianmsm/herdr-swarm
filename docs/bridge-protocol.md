@@ -354,8 +354,10 @@ Member = {
   status: "idle"|"working"|"blocked"|"done"|"error"|null,   // null: none reported
   msg: string|null,                 // the status msg
   turn: number,                     // hc's turn counter
-  task?: "not sent"                 // hc could not send its first message and it
+  task?: "not sent",                // hc could not send its first message and it
                                     // has not been ready since: likely a dialog
+  held?: { rule: string,            // --gsd: a cap holds it ("stall", "rate-repo",
+           reason: string }         // "rate-global") until a done without one
 }
 Event = {
   id: number,                       // counts up from 1 per bridge
@@ -379,7 +381,26 @@ Event = {
                                     //       or "removed"
                                     // joined with task: why hc did not send
   exitCode?: number|null,           // exit
-  enrichError?: string              // fetching reply or permissions failed
+  enrichError?: string,             // fetching reply or permissions failed
+  next?: Next,                      // done, --gsd, a TUI member of this machine
+                                    // in a GSD project: see below
+  nextError?: string                // done, --gsd: working out next failed
+}
+Next = {
+  workflow: "core"|"path",
+  root: string,                     // the project root (the git toplevel)
+  phase: string|null,
+  situation: string,                // core: smart-entry's situation;
+                                    // path: "<phase>/<status>"
+  action: "advance"|"hold"|"inbox"|"triage",
+  rule: string,                     // the policy rule that decided: "advance",
+                                    // "gate-human", "stall", "rate-repo", ...
+  reason: string,
+  command?: string,                 // what to send: an advance's, or a gate's
+  clear?: string,                   // advance: send this first ("/clear", "/new")
+  input?: string,                   // advance: the input box's text (a suggested
+                                    // prompt or the person's draft); probe it first
+  fingerprint?: string              // the router's state fingerprint
 }
 ```
 
@@ -399,6 +420,15 @@ its first status and that status is `idle`, one `ready` event follows,
 also with `task: "not sent"`: the member is at its prompt and has no
 task. A first status of `working` or `done` means the task arrived some
 other way, and nothing follows. `ready` has no other use.
+
+A shepherd started with `--gsd` asks the GSD rules (`src/gsd/next.ts`)
+about every `done` of a TUI member on its own machine and puts their
+answer on the event as `next`: a suggestion, which nothing types into
+the member. A member that is not in a GSD project, or whose agent the
+rules do not know (`claude-code`, `codex`), gets none; a bridge member
+gets none either. When the answer is a cap (`rule` `stall`, `rate-repo`
+or `rate-global`), the member carries `held` until a later `done` whose
+answer is not a cap. `docs/design.md` ("GSD suggestions") has the rest.
 
 ### Delivery
 
@@ -437,6 +467,15 @@ it is at its prompt:
 <event type="ready" terminal="t15" name="ui" agent="claude" kind="tui" via="child" task="not sent"/>
 ```
 
+A `--gsd` shepherd's `done` of a member in a GSD Core project:
+
+```
+<event type="done" terminal="t20" name="exec" agent="claude" kind="tui" via="child" turn="4">
+<next action="advance" rule="advance" reason="Phase 4 of 7 · 0% · executing" command="/gsd-progress --next" clear="/clear" workflow="core" phase="04"/>
+⏺ Plan 03 complete. All tests pass.
+</event>
+```
+
 Rules:
 
 - One `<swarm-events count="N">` block, N the number of events, events in
@@ -445,18 +484,26 @@ Rules:
 - Every `<event>` has `type`, `terminal`, `agent`, `kind` and `via`, in
   that order with `name` after `terminal` when the member has one. Then,
   when present, in this order: `turn`, `blocked`, `msg`, `task`, `reason`, `code`
-  (`exitCode`; left out when null), `truncated="true"`, `enrich-error`.
+  (`exitCode`; left out when null), `truncated="true"`, `enrich-error`,
+  `next-error` (`nextError`).
   On a `done` event `msg` is left out.
 - An event with no body is self-closing, with no space before `/>`. The
   body of `done` is the reply, on its own lines; an empty reply gives a
-  self-closing element. The body of `blocked` is one `<permission>` element per pending request, each
+  self-closing element. A `done` with `next` starts its body with one
+  self-closing `<next>` line, before the reply: `action`, `rule`, `reason`,
+  `command`, `clear` and `input` when present, `workflow`, and `phase` unless it is
+  null; `root`, `situation` and `fingerprint` stay out of the prompt. An
+  event with `next` and no reply has a body of that line alone.
+  The body of `blocked` is one `<permission>` element per pending request, each
   holding one `<option id kind>name</option>` line per option.
 - Attribute values escape `&` as `&amp;`, `"` as `&quot;`, `<` as `&lt;`
   and `>` as `&gt;`; a run of whitespace that contains a line break
   becomes one space. Option names are escaped the same way.
 - A reply is copied as it is, except that `</event` and `</swarm-events`
   inside it are written `&lt;/event` and `&lt;/swarm-events`, so a
-  member's text cannot close the block.
+  member's text cannot close the block, and `<next` followed by a
+  non-word character is written `&lt;next`, so it cannot pass for the
+  rules' suggestion.
 
 ## PTY behaviour
 
