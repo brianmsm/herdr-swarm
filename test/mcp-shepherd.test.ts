@@ -97,6 +97,7 @@ describe("herdr-swarm mcp in shepherd mode", () => {
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
         "adopt",
+        "answer_menu",
         "answer_permission",
         "cancel",
         "delegate",

@@ -117,6 +117,7 @@ appear to Claude and Codex as `mcp__herdr-swarm__<tool>`.
 | `answer_permission` | `terminal`, `requestId`, `optionId`                                                             | `null`                                                                                     |
 | `keys` (phase 4)    | `terminal`, `keys[]`                                                                            | `{terminal, keys, status, turn, screen}`; see "The `keys` tool"                            |
 | `set_config`        | `terminal`, `option?`, `value?`                                                                 | `{terminal, config}`; see "Model and effort"                                               |
+| `answer_menu`       | `terminal`, `dryRun?`                                                                           | `{terminal, answered, picks, stopped?, reason?, trace, screen}`; see "The menu answerer"   |
 
 A target is a bridge when its terminal carries `herdr.swarm=acp`: the tool
 talks to its socket. Any other terminal is driven through hc (`hc send`,
@@ -521,15 +522,15 @@ The watcher turns hc events into seven kinds. `working` and `idle` are
 tracked on the member and produce nothing, except for the one `idle`
 that is `ready`.
 
-| Event     | When                                              | Carries                                                  |
-| --------- | ------------------------------------------------- | -------------------------------------------------------- |
+| Event     | When                                              | Carries                                                   |
+| --------- | ------------------------------------------------- | --------------------------------------------------------- |
 | `joined`  | a child is created, or a terminal gains the label | the member; `task: "not sent"` and hc's reason, see below |
-| `left`    | an adopted member loses the label                 | the member                                               |
-| `ready`   | a member whose task was not sent reports `idle`   | `task: "not sent"`                                       |
-| `done`    | a member's status becomes `done`                  | status msg, turn, the reply                              |
-| `blocked` | a member's status becomes `blocked`               | kind, status msg, a bridge's pending permission requests |
-| `error`   | a member's status becomes `error`                 | status msg                                               |
-| `exit`    | a member's terminal finishes or is removed        | reason, exit code                                        |
+| `left`    | an adopted member loses the label                 | the member                                                |
+| `ready`   | a member whose task was not sent reports `idle`   | `task: "not sent"`                                        |
+| `done`    | a member's status becomes `done`                  | status msg, turn, the reply                               |
+| `blocked` | a member's status becomes `blocked`               | kind, status msg, a bridge's pending permission requests  |
+| `error`   | a member's status becomes `error`                 | status msg                                                |
+| `exit`    | a member's terminal finishes or is removed        | reason, exit code                                         |
 
 A created child's `joined` waits for its first status report, at most
 1 s, and goes out before any other event about it: a bridge started from
@@ -822,9 +823,10 @@ other holds (#19, step 0):
 
 - here: `adopt` refuses a `shepherd=auto` terminal, and the tools that type
   into a terminal or interrupt it (`prompt`, `cancel`, `answer_permission`,
-  `keys`) refuse it, even one the server spawned itself. `read`, `wait` and
+  `keys`, `answer_menu`) refuse it, even one the server spawned itself. `read`, `wait` and
   `kill` are not refused: they do not compete for the turn, and a parent
-  may still end its child. The `keys` command goes through the same check;
+  may still end its child. The `keys` and `answer-menu` commands go through the same check
+  (`requireKeysTarget`);
   the other commands are the person's and are not checked.
 - there: `shepherd optin` refuses a bridge (`herdr.swarm=acp`), a live
   shepherd's child and a terminal whose `herdr.swarm.shepherd` label names a
@@ -833,6 +835,44 @@ other holds (#19, step 0):
 
 `shepherd optout <t>` removes the label and hands the terminal back. The
 plan to merge the GSD supervisor into this project is #19.
+
+### The menu answerer
+
+`answer_menu` (`terminal`, `dryRun?`; the command `herdr-swarm
+answer-menu <terminal> [--dry-run]`) answers a Claude Code question menu
+(AskUserQuestion) on a plain terminal agent's screen on the golden path:
+the one option marked (Recommended) of a single-select question, every
+real option of a multi-select one, then the Submit tab. It is shepherd's
+`menu.py` ported to `src/gsd/menu.ts`: the dialog is parsed from screen
+text (tab bar or header, question, numbered options with descriptions,
+checkboxes, the preview layout's box beside the options, the footerless
+Submit tab), and the answerer is closed-loop: one key per `hc keys`,
+then the screen is read again (`hc read --lines 0`, up to eight looks a
+quarter second apart) and must show what the key should have done, the
+cursor moved, the box ticked, the question changed. Anything else stops
+it and leaves the dialog as it is. It never presses Esc, which would
+cancel the agent's question, and never chooses "Type something." or
+"Chat about this".
+
+It refuses before pressing anything when the question, or an option it
+would choose, matches the never-auto words of `src/gsd/policy.ts`
+(`DENY_PATTERN`: prod, deploy, migrations, delete, force, secrets,
+tokens, and the like), and when no option, or more than one, is marked
+recommended: that is the user's call, and the tool says so. A
+multi-select question that picks which areas to discuss
+(`isDiscussionMenu`, shepherd's D13b) is exempt from the deny check,
+since its options are topics, not actions; the questions asked inside
+the discussion keep it. A refusal is a result (`stopped`, `reason`),
+not an error; `trace` lists every key pressed, so an empty trace means
+the dialog was not touched. `dryRun` returns `plan` and the refusal a
+real run would hit on this screen, and presses nothing.
+
+Its scope is that of `keys`, through the same check
+(`requireKeysTarget` in `src/swarm.ts`), and hc is its only route.
+Every agent gets it, like `keys`. The live dialog checks in shepherd's
+DESIGN §7k (Claude Code 2.1.316 and 2.1.319) have not yet been repeated
+through this tool; the suites run it against a scripted dialog under
+the fake hc.
 
 ### Nested shepherds
 
@@ -932,10 +972,10 @@ agents use (checked against live sessions on 2026-11-11, SDK 2.4.0):
 
 - The `session/new` response carries `configOptions`: a list of options,
   each `{id, name, category?, type: "select"|"boolean", currentValue,
-  options}`. A select's `options` is a flat list of `{value, name,
-  description?}` or a list of groups, each with its own `options`.
+options}`. A select's `options` is a flat list of `{value, name,
+description?}` or a list of groups, each with its own `options`.
 - The client changes one with `session/set_config_option {sessionId,
-  configId, value}`; the response is the full list again. The agent
+configId, value}`; the response is the full list again. The agent
   announces a change of its own with a `config_option_update` session
   update.
 - The categories seen are `mode`, `model`, `thought_level`,
@@ -979,11 +1019,11 @@ What follows from that:
   run.
 - A running agent: `swarm.ts` has `getConfig` and `setConfig`, a local
   bridge over its socket and a bridge on a machine through `herdr-swarm
-  config` there. The MCP tool `set_config` (which reads when `value` is
+config` there. The MCP tool `set_config` (which reads when `value` is
   left out) goes through the same scope check as `prompt` and `kill`.
 - What has no model option: a plain TUI agent and an A2A remote. A
   template's command line picks a TUI's model (`command: claude --model
-  opus`), and nothing can change it from outside afterwards; A2A exposes
+opus`), and nothing can change it from outside afterwards; A2A exposes
   no such setting at all. `spawn` refuses `model` and `effort` together
   with a template and says why, and `config` refuses a terminal that is
   not a bridge.
@@ -1018,6 +1058,10 @@ What follows from that:
   spawn. What each agent offers is cached per agent under
   `~/.herdr/swarm/agents/`, as a hint for callers, never as a gate. TUI
   agents and A2A remotes have no model option here.
+- 2026-11-12 (#19 step 2): `answer_menu` ports shepherd's menu answerer
+  as a tool beside `keys`, for every agent and with its scope. Golden
+  mode (answering or advancing without an agent turn) is not part of it:
+  that waits on the open question in #19.
 - Phase 4 defaults the builder chose; the user has not confirmed them:
   - Kill interrupts and releases adopted members instead of killing them,
     because they are terminals the person started. The alternative is to
