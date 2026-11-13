@@ -109,9 +109,8 @@
   offers (`writeAgentCache`, `readAgentCache`, `cachedValues`):
   `~/.herdr/swarm/agents/<agent>.json`. `paths.ts`: config, remotes, token
   and agent-record paths. `version.ts`. `util.ts`: `errorMessage`,
-  `toError`, `printJson`, `formatTable`, `tailChars`, `withTimeout`,
-  `writePrivateFile` (every token and record this tool writes), `sleep`,
-  `gitToplevel`.
+  `toError`, `tokenMatches`, `positiveNumber`, `printJson`, `formatTable`, `tailChars`, `withTimeout`,
+  `writePrivateFile` (every token and record this tool writes), `sleep`.
 
 ## Conventions
 
@@ -119,7 +118,7 @@
   A2A files reach terminals through `swarm.ts`; `swarm.ts` uses `hc.ts`,
   `ctl.ts`, `remote.ts`, `spawn.ts` and `gsd/menu.ts` and `gsd/policy.ts`;
   `shepherd.ts` uses `hc.ts`,
-  `swarm.ts` and `gsd/next.ts` (and `util.ts`); `bridge.ts` builds the
+  `swarm.ts`, `gsd/next.ts` and `gsd/resolver.ts` (`gitRoot`); `bridge.ts` builds the
   advisor from `gsd/next.ts`. `osc.ts`, `paths.ts`, `ring.ts`,
   `width.ts`, `util.ts` and `version.ts` import nothing local, and anything
   may import `util.ts`; `rpc-server.ts` imports it only; `stdin.ts` and

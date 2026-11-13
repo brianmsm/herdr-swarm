@@ -8,8 +8,10 @@ import { capTail } from "../src/swarm.ts";
 import {
   errorMessage,
   formatTable,
+  positiveNumber,
   tailChars,
   toError,
+  tokenMatches,
   withTimeout,
   writePrivateFile,
 } from "../src/util.ts";
@@ -95,5 +97,28 @@ describe("writePrivateFile", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("tokenMatches", () => {
+  it("takes the token only, whole", () => {
+    expect(tokenMatches("s3cret", "s3cret")).toBe(true);
+    expect(tokenMatches("s3cre", "s3cret")).toBe(false);
+    expect(tokenMatches("s3crex", "s3cret")).toBe(false);
+    expect(tokenMatches("", "s3cret")).toBe(false);
+    expect(tokenMatches(null, "s3cret")).toBe(false);
+  });
+});
+
+describe("positiveNumber", () => {
+  it("reads a flag's value, falls back when there is none, and refuses the rest", () => {
+    expect(positiveNumber("timeout", "2.5", 600)).toBe(2.5);
+    expect(positiveNumber("timeout", undefined, 600)).toBe(600);
+    expect(() => positiveNumber("timeout", "0", 600)).toThrow(
+      "--timeout must be a positive number, not 0",
+    );
+    expect(() => positiveNumber("idle-timeout", "soon", 600, "seconds")).toThrow(
+      "--idle-timeout must be a positive number of seconds, not soon",
+    );
   });
 });

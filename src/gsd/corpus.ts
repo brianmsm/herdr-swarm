@@ -19,7 +19,14 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { writePrivateFile } from "../util.ts";
-import { CLASSES, classify, GOLDEN_VETO, type TriageBackend, type TriageCase } from "./triage.ts";
+import {
+  CLASSES,
+  classify,
+  isClass,
+  GOLDEN_VETO,
+  type TriageBackend,
+  type TriageCase,
+} from "./triage.ts";
 
 export const CASES_DIR = join(homedir(), ".local", "state", "shepherd", "cases");
 export const MIN_CASES = 30;
@@ -116,8 +123,7 @@ export interface EvalResult {
 /** Classify every labelled case with `backend` and score it. A failed case counts as `unclear`. */
 export async function evaluate(records: CaseRecord[], backend: TriageBackend): Promise<EvalResult> {
   const labelled = records.filter(
-    (r): r is CaseRecord & { label: string } =>
-      r.label !== null && (CLASSES as readonly string[]).includes(r.label),
+    (r): r is CaseRecord & { label: string } => r.label !== null && isClass(r.label),
   );
   const rows: EvalResult["rows"] = [];
   for (const r of labelled) {
@@ -168,7 +174,7 @@ export function formatEvaluation(result: EvalResult, dir: string): string {
  * and `labeled_by`, and stays mode 0600 (it holds real project text).
  */
 export function labelCase(id: string, label: string, dir: string = CASES_DIR, by = "owner"): void {
-  if (!(CLASSES as readonly string[]).includes(label)) {
+  if (!isClass(label)) {
     throw new Error(`a label is one of ${CLASSES.join(", ")}`);
   }
   if (!/^[\w.-]+$/.test(id)) throw new Error(`not a case id: ${id}`);
