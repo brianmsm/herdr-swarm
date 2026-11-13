@@ -44,9 +44,11 @@ every start, so read them there.
   and `tools/mock-bridge.mjs`.
 - Plain JS with JSDoc types under a strict `jsconfig.json`; not linted or
   formatted by eslint or prettier.
-- To check a mod without touching the live setup, copy it to a scratch
-  folder, run `herdr-app check <copy>` (loads it once and writes
-  `gpui-kit.d.ts` there), then `tsc -p <copy>/jsconfig.json`. `script/lint`
+- To check the mods without touching the live setup, run
+  `script/check-mods [name...]`: it copies each mod to a scratch folder,
+  runs `herdr-app check <copy>` (loads it once and writes `gpui-kit.d.ts`
+  there), then `tsc -p <copy>/jsconfig.json`. CI has no Herdr and does
+  not run it. `script/lint`
   type-checks a mod only when its `gpui-kit.d.ts` is present in the repo
   folder.
 - `herdr-app check` renders the initial state only. Try the mod in Herdr

@@ -19,8 +19,8 @@ the swarm, and bridges it to A2A agents outside Herdr. One bundle:
 - `templates/`: role templates for `hc run <name> "<task>"`; the body is the
   role prompt. Every `*.md` here is installed as a template, so no index
   file lives in it.
-- `script/`: `build`, `test`, `lint`, `install`, `dock-swarm`,
-  `install-remote`; `lib-templates.sh` is sourced by the two installers.
+- `script/`: `build`, `test`, `lint`, `check-mods`, `install`,
+  `dock-swarm`, `install-remote`; `lib-templates.sh` is sourced by the two installers.
 
 ## Required
 
@@ -47,13 +47,15 @@ pnpm install
 script/build                 # esbuild bundle, version injected
 script/test                  # vitest run; args pass through: script/test test/swarm.test.ts
 script/lint                  # tsc, eslint, prettier on src and test; tsc per mod
+script/check-mods            # load and type-check each mod on a scratch copy (needs herdr-app)
 prek run --all-files         # the pre-commit hooks
 script/install               # build, wrapper in ~/.local/bin, mods, missing or unedited templates, dock
 script/install-remote <machine>
 ```
 
 `script/lint` skips a mod, with a note, while its `gpui-kit.d.ts` is
-missing: see `mods/AGENTS.md`.
+missing, which is the normal state of a checkout and of CI: after a
+change under `mods/`, run `script/check-mods`. See `mods/AGENTS.md`.
 
 ## Key libraries
 
