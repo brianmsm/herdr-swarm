@@ -63,7 +63,8 @@ export function mergeRegistry(
   builtin: Registry,
   user: Record<string, UserEntry | null | undefined>,
 ): Registry {
-  const out: Registry = {};
+  // No prototype: a name such as `constructor` or `__proto__` is a name like any other.
+  const out = Object.create(null) as Registry;
   for (const [name, entry] of Object.entries(builtin)) out[name] = { ...entry };
   for (const [name, patch] of Object.entries(user)) {
     if (patch === null) {
@@ -104,7 +105,8 @@ export function loadRegistry(): Registry {
 }
 
 export function resolveAgent(name: string, registry = loadRegistry()): AgentEntry {
-  const entry = registry[name];
+  // An own entry only: `registry` may be a plain object, where `constructor` is inherited.
+  const entry = Object.hasOwn(registry, name) ? registry[name] : undefined;
   if (!entry) {
     const known = Object.keys(registry).sort().join(", ");
     throw new Error(`unknown agent "${name}" (known: ${known})`);
