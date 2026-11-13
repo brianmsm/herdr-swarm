@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { capTail } from "../src/swarm.ts";
-import { errorMessage, formatTable } from "../src/util.ts";
+import { errorMessage, formatTable, tailChars, toError } from "../src/util.ts";
 
 describe("formatTable", () => {
   it("pads every column but the last and leaves no trailing spaces", () => {
@@ -27,6 +27,23 @@ describe("errorMessage", () => {
     expect(errorMessage(new Error("boom"))).toBe("boom");
     expect(errorMessage("plain")).toBe("plain");
     expect(errorMessage(undefined)).toBe("undefined");
+  });
+});
+
+describe("toError", () => {
+  it("keeps an Error and wraps anything else", () => {
+    const err = new Error("boom");
+    expect(toError(err)).toBe(err);
+    expect(toError("plain").message).toBe("plain");
+  });
+});
+
+describe("tailChars", () => {
+  it("keeps the last characters and never half of a surrogate pair", () => {
+    expect(tailChars("abcdef", 9)).toBe("abcdef");
+    expect(tailChars("abcdef", 2)).toBe("ef");
+    expect(tailChars("ab😀cd", 3)).toBe("cd");
+    expect(tailChars("ab😀cd", 4)).toBe("😀cd");
   });
 });
 

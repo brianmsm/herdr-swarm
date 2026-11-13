@@ -32,6 +32,20 @@ export function formatTable(rows: string[][]): string {
     .join("\n");
 }
 
+/** What was thrown, as an Error. */
+export function toError(err: unknown): Error {
+  return err instanceof Error ? err : new Error(String(err));
+}
+
+/** The last `maxChars` characters of `text`; the cut never halves a surrogate pair. */
+export function tailChars(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let start = text.length - maxChars;
+  const unit = text.charCodeAt(start);
+  if (unit >= 0xdc00 && unit <= 0xdfff) start++;
+  return text.slice(start);
+}
+
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

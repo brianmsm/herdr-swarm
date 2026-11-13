@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { hcGet, type HcTerminal } from "./hc.ts";
 import { tokenDir, tokenFile } from "./paths.ts";
-import { printJson } from "./util.ts";
+import { printJson, toError } from "./util.ts";
 
 export interface CtlArgs {
   target: string;
@@ -237,7 +237,7 @@ export async function connectBridge(
       const hello = await client.request("hello", { token, client: clientName });
       return { client, hello };
     } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
+      lastError = toError(err);
       off?.();
       client.end();
       if ((lastError as { code?: number }).code !== -32001) throw lastError;

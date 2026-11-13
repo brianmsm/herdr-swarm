@@ -25,7 +25,7 @@ import {
   splitAddress,
   type HcTerminal,
 } from "./hc.ts";
-import { labelledShepherd, SHEPHERD_LABEL } from "./membership.ts";
+import { isShepherd, labelledShepherd, SHEPHERD_LABEL } from "./membership.ts";
 import type { Status } from "./osc.ts";
 import { resolveAgent } from "./registry.ts";
 import {
@@ -45,7 +45,7 @@ import {
   type PermissionRequest,
   type State,
 } from "./state.ts";
-import { errorMessage, formatTable, sleep } from "./util.ts";
+import { errorMessage, formatTable, sleep, tailChars, toError } from "./util.ts";
 
 export const CLIENT_NAME = "herdr-swarm mcp";
 /** `reply` keeps this many characters of the last turn's agent text. */
@@ -127,9 +127,6 @@ export interface SwarmMember {
   via?: "child" | "adopted";
 }
 
-/** The labels of src/shepherd.ts, which this file must not import code from. */
-const ROLE_LABEL = "herdr.swarm.role";
-
 /**
  * Each live terminal's shepherd among `byAddress`: the parent when that is a
  * live shepherd, else the terminal its `herdr.swarm.shepherd` label names. A
@@ -140,12 +137,7 @@ const ROLE_LABEL = "herdr.swarm.role";
 function shepherdsOf(
   byAddress: Map<string, HcTerminal>,
 ): Map<string, { shepherd: string; via: "child" | "adopted" }> {
-  const live = (address: string): boolean => {
-    const info = byAddress.get(address);
-    return (
-      info !== undefined && info.state !== "finished" && info.labels?.[ROLE_LABEL] === "shepherd"
-    );
-  };
+  const live = (address: string): boolean => isShepherd(byAddress.get(address));
   const out = new Map<string, { shepherd: string; via: "child" | "adopted" }>();
   for (const [address, info] of byAddress) {
     if (info.state === "finished") continue;
@@ -812,8 +804,7 @@ export interface KeysResult {
 async function inSwarmOf(caller: string, info: HcTerminal): Promise<boolean> {
   const address = info.address ?? "";
   if (labelledShepherd(info.labels?.[SHEPHERD_LABEL], address)?.address === caller) {
-    const mine = await hcGet(caller).catch(() => null);
-    if (mine?.state !== "finished" && mine?.labels?.[ROLE_LABEL] === "shepherd") return true;
+    if (isShepherd(await hcGet(caller).catch(() => null))) return true;
   }
   const seen = new Set<string>();
   let parent = info.parent ?? null;
@@ -1335,7 +1326,7 @@ export async function wait(
   const results: WaitResult[] = [];
   for (const outcome of outcomes) {
     if (outcome.status === "rejected") {
-      throw outcome.reason instanceof Error ? outcome.reason : new Error(String(outcome.reason));
+      throw toError(outcome.reason);
     }
     results.push(outcome.value);
   }
@@ -1725,13 +1716,10 @@ function agentText(state: State, turn: number): string {
     .join("");
 }
 
-/** Keep the last `maxChars` characters, marked as cut. The cut never halves a surrogate pair. */
+/** Keep the last `maxChars` characters (`tailChars`), marked as cut. */
 export function capTail(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
-  let start = text.length - maxChars;
-  const unit = text.charCodeAt(start);
-  if (unit >= 0xdc00 && unit <= 0xdfff) start++;
-  return `${TRUNCATED}\n${text.slice(start)}`;
+  return `${TRUNCATED}\n${tailChars(text, maxChars)}`;
 }
 
 // ---- helpers ----------------------------------------------------------------------
