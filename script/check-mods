@@ -1,0 +1,54 @@
+#!/usr/bin/env sh
+# Check the Herdr mods without touching the live setup: copy each mod to a
+# scratch folder, load it once with `herdr-app check` (which also writes the
+# gpui-kit.d.ts the type-check needs), then type-check the copy with tsc.
+# Needs herdr-app on PATH, so it runs on a machine with Herdr, not in CI.
+#
+#   script/check-mods            every mod
+#   script/check-mods acp swarm  the named ones
+set -eu
+cd "$(dirname "$0")/.."
+repo="$(pwd)"
+
+if ! command -v herdr-app > /dev/null 2>&1; then
+  echo "check-mods: herdr-app is not on PATH; the mods cannot be checked here" >&2
+  exit 2
+fi
+
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+
+if [ "$#" -gt 0 ]; then
+  mods="$*"
+else
+  mods="$(for cfg in mods/*/mod.json; do basename "$(dirname "$cfg")"; done)"
+fi
+
+failed=""
+for name in $mods; do
+  if [ ! -f "mods/$name/mod.json" ]; then
+    echo "check-mods: no mod mods/$name" >&2
+    failed="$failed $name"
+    continue
+  fi
+  cp -R "mods/$name" "$scratch/$name"
+  if ! out="$(herdr-app check "$scratch/$name" 2>&1)"; then
+    echo "$out" | sed "s|$scratch/||g" >&2
+    echo "FAIL $name: herdr-app check" >&2
+    failed="$failed $name"
+    continue
+  fi
+  # From the scratch folder, so tsc names files as `<mod>/main.js`.
+  if ! out="$(cd "$scratch" && "$repo/node_modules/.bin/tsc" -p "$name/jsconfig.json" --noEmit 2>&1)"; then
+    echo "$out" | sed "s|^|mods/|" >&2
+    echo "FAIL $name: tsc" >&2
+    failed="$failed $name"
+    continue
+  fi
+  echo "ok $name"
+done
+
+if [ -n "$failed" ]; then
+  echo "check-mods: failed:$failed" >&2
+  exit 1
+fi
