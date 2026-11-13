@@ -199,6 +199,16 @@ describe("state merge", () => {
     expect(text).not.toContain("\uFFFD");
   });
 
+  it("cuts that tail at a character, whatever the character's length", () => {
+    // 3 bytes then 4-byte characters: the cap of 9 falls after the first byte of an emoji.
+    const s = new StateStore(9);
+    s.apply(
+      { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "abc😀😀😀" } },
+      1,
+    );
+    expect(s.state.transcript[0]!.text).toBe("😀😀");
+  });
+
   it("prunes tool calls older than the oldest surviving turn", () => {
     const s = new StateStore(100);
     s.apply({ sessionUpdate: "tool_call", toolCallId: "old", title: "Old" }, 1);
