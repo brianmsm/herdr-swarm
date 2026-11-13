@@ -1274,6 +1274,22 @@ Smart discuss (`/gsd-autonomous`) drew its "Accept all" menu with no
 "Discuss deeper" and no table, its proposals in the question; since #39
 the answerer takes "Accept all" there when the question and the option
 pass the deny check, so a golden run gets through it.
+
+GSD Path's interview (2026-11-13, a throwaway Path project, its define
+phase): the agent asks a round of questions and ends with "Reply in
+this form:" and a template; one question had no recommendation, two had
+a lower-case "(recommended)". The question check read that as no
+question at all, since no line ended in "?" and the marker match was
+case-sensitive, so both `--gsd` and `--golden` suggested advancing
+`/gsd-path` over the round (golden: `/clear` first, losing it). GSD
+Path keeps no record of the round on disk (`pending_answers` is
+discuss's `ANSWERS.md` only), so the screen is the only signal. The
+check now takes "(recommended)" in any case and a reply form ("Reply in
+this form", "Questions, round N") as a question, and golden mode never
+replies to a reply form: one recommended option answers one question,
+not a round with a question that has none. The round goes to the agent
+as `triage`, and so to the user.
+
 ### Shepherd's decision log
 
 #19 step 4 folds the decision log of the Python shepherd

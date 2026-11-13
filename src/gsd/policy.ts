@@ -39,9 +39,15 @@ const RECOMMENDED_OPTION = /\(recommended\)/iu;
 
 // Screen chrome to drop before looking for a trailing question.
 const CHROME = /^[\s─━═│┃╭╮╰╯┊⏵❯>·•\-_=]*$|^\s*(⏵⏵|✻|\? for shortcuts|esc to|ctrl\+)/iu;
-// A question line, or an explicit recommended-option marker. A numbered list alone is NOT a
-// menu: agents end summaries with numbered lists all the time (M3 false-positive fix).
-const QUESTION_TAIL = /\?[\s*_`"')\]]*(\([^)]*\))?\s*$|\(Recommended\)/mu;
+// A question line, or an explicit recommended-option marker (any case: GSD Path writes
+// "(recommended)"). A numbered list alone is NOT a menu: agents end summaries with numbered
+// lists all the time (M3 false-positive fix).
+const QUESTION_TAIL = /\?[\s*_`"')\]]*(\([^)]*\))?\s*$|\(recommended\)/imu;
+// A round of questions that wants one composed reply: GSD Path's interview ("Questions, round
+// 1" ... "Reply in this form:" and a template). Its questions may end in ":" or run on past
+// the "?", and one may have no recommendation, so it is a question but never a golden reply.
+const REPLY_FORM =
+  /^\s*(reply in this form|reply with|answer in this form)\b|^\s*questions, round \d+/imu;
 
 /** What the policy needs to know about past actions for one repo. */
 export interface History {
@@ -126,7 +132,7 @@ export function endsWithQuestion(screenText: string, window = 12): boolean {
   const lines = splitlines(output).map((ln) => ln.trimEnd());
   const meaningful = lines.filter((ln) => ln.trim() && !CHROME.test(ln));
   const tail = meaningful.slice(-window).join("\n");
-  return QUESTION_TAIL.test(tail);
+  return QUESTION_TAIL.test(tail) || REPLY_FORM.test(tail);
 }
 
 /** The last question-looking line of the output, for an inbox item a person can act on. */
@@ -308,7 +314,8 @@ export function decide(view: TerminalView, step: NextStep, opts: DecideOptions =
       const { output } = splitScreen(screenText);
       const tail = splitlines(output).slice(-15).join("\n");
       const excerpt = questionExcerpt(screenText) || "";
-      if (RECOMMENDED_OPTION.test(tail) && !denyReason(tail)) {
+      // One recommended option answers one question: never a round that wants a composed reply.
+      if (RECOMMENDED_OPTION.test(tail) && !REPLY_FORM.test(tail) && !denyReason(tail)) {
         if (sibling) return decision(HOLD, "sibling-active", sibling);
         return decision(REPLY, "golden-prose", `golden path: ${head(excerpt, 160)}`, GOLDEN_REPLY);
       }
