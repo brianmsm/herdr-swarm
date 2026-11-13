@@ -194,9 +194,22 @@ export function splitScreen(screenText: string): SplitScreen {
  * Only the output above the input box is considered (the footer and status
  * line are not output). Conservative: a false positive only routes to triage.
  */
+/**
+ * The output above the input box from the agent's last message on: Claude Code starts each
+ * message with `⏺`, and a question the agent asked before the user's answer, still on screen
+ * above it, is not the question now. The whole output when no `⏺` is on screen (another agent,
+ * or a message taller than the screen).
+ */
+export function lastMessageLines(screenText: string): string[] {
+  const lines = splitlines(splitScreen(screenText).output);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if ((lines[i] ?? "").trimStart().startsWith("⏺")) return lines.slice(i);
+  }
+  return lines;
+}
+
 export function endsWithQuestion(screenText: string, window = 12): boolean {
-  const { output } = splitScreen(screenText);
-  const lines = splitlines(output).map((ln) => ln.trimEnd());
+  const lines = lastMessageLines(screenText).map((ln) => ln.trimEnd());
   const meaningful = lines.filter((ln) => ln.trim() && !CHROME.test(ln));
   const tail = meaningful.slice(-window).join("\n");
   return QUESTION_TAIL.test(tail) || REPLY_FORM.test(tail) || OWNER_TURN.test(tail);
@@ -377,12 +390,8 @@ export function decide(view: TerminalView, step: NextStep, opts: DecideOptions =
   // A question comes first: it needs triage whatever the input box holds (the actuator deals
   // with the box if a reply is ever sent).
   if (screenText !== null && endsWithQuestion(screenText)) {
-    if (
-      golden &&
-      !OWNER_TURN.test(splitlines(splitScreen(screenText).output).slice(-15).join("\n"))
-    ) {
-      const { output } = splitScreen(screenText);
-      const tail = splitlines(output).slice(-15).join("\n");
+    if (golden && !OWNER_TURN.test(lastMessageLines(screenText).slice(-15).join("\n"))) {
+      const tail = lastMessageLines(screenText).slice(-15).join("\n");
       const excerpt = questionExcerpt(screenText) || "";
       if (REPLY_FORM.test(tail)) {
         // A round of questions: answered only when every question has a recommended option and
