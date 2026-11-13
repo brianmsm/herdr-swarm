@@ -288,7 +288,7 @@ one turn of that child.
    `COMPLETED`. `error` and `exit` publish `FAILED` with the message.
    `permission` publishes `FAILED` ("child asked for a permission; A2A
    children run in bypass mode"). `timeout` keeps waiting until
-   `--task-timeout`, then `FAILED`.
+   `--task-timeout`, then cancels the child's turn and publishes `FAILED`.
 3. `CancelTask` calls `cancel` on the child and publishes `CANCELED`.
 4. `SendStreamingMessage` sends the same events as they happen (the task,
    `WORKING`, the artifact, the terminal state). Token-level streaming of
