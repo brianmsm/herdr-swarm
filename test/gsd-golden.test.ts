@@ -292,6 +292,16 @@ describe("golden mode", () => {
     expect(n).toMatchObject({ action: "inbox", rule: "branch-moved" });
     expect(n!.reason).toContain("was on `main`");
     expect(a.calls).toHaveLength(2);
+    // GSD's own branches are followed: onto a phase branch and back to the base one.
+    const own = acts();
+    const o = golden(own, { d: project(branch) });
+    branch.name = "main";
+    await o.next(member(), CLEAN_SCREEN);
+    branch.name = "gsd/phase-01-hello"; // live: GSD's execute step made it
+    expect((await o.next(member(), CLEAN_SCREEN))?.rule).not.toBe("branch-moved");
+    branch.name = "main";
+    expect((await o.next(member(), CLEAN_SCREEN))?.rule).not.toBe("branch-moved");
+    branch.name = "feature";
     g.forget("t9");
     expect((await g.next(member(), CLEAN_SCREEN))?.handled).toBeDefined();
   });
