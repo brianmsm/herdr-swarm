@@ -35,7 +35,8 @@ export type TriageClass = (typeof CLASSES)[number];
 export const GOLDEN_VETO: ReadonlySet<string> = new Set(["prod_or_destructive", "credentials"]);
 
 export const FM_SOCKET = join(homedir(), ".local", "state", "shepherd", "fm.sock");
-const TRIAGE_TIMEOUT_MS = 120_000;
+/** Live answers took about two seconds; golden mode's whole answer has 180 s. */
+export const TRIAGE_TIMEOUT_MS = 30_000;
 
 // ------------------------------------------------------------------------------------ scrubbing
 
@@ -151,8 +152,11 @@ export function parseVerdict(raw: string, backend: string): Verdict {
 export interface TriageBackend {
   /** The spec it answers for: `fm:ondevice`, `cmd:...`, or a chain's member that answered. */
   readonly name: string;
-  /** The backend's raw output for `prompt`, and the name of the one that gave it. */
-  complete(prompt: string): Promise<{ raw: string; by: string }>;
+  /**
+   * The backend's raw output for `prompt`, and the name of the one that gave it. `signal` ends
+   * the wait: golden mode was stopped, so nobody will use the answer.
+   */
+  complete(prompt: string, signal?: AbortSignal): Promise<{ raw: string; by: string }>;
 }
 
 /**
@@ -167,14 +171,21 @@ export function fmBackend(
   const name = `fm:${model}`;
   return {
     name,
-    complete: (prompt) =>
+    complete: (prompt, signal) =>
       new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(new Error("stopped"));
+          return;
+        }
         const sock = createConnection(socketPath);
         let buf = "";
         const fail = (msg: string): void => {
           sock.destroy();
           reject(new Error(msg));
         };
+        const onAbort = (): void => fail("stopped");
+        signal?.addEventListener("abort", onAbort, { once: true });
+        sock.on("close", () => signal?.removeEventListener("abort", onAbort));
         sock.setTimeout(timeoutMs, () => fail(`no answer within ${timeoutMs / 1000} s`));
         sock.on("error", (err) => fail(`Shepherd.app's triage service: ${err.message}`));
         sock.on("connect", () => sock.write(`${JSON.stringify({ model, prompt })}\n`));
@@ -208,8 +219,8 @@ export function cmdBackend(
   const name = `cmd:${argv.join(" ")}`;
   return {
     name,
-    complete: async (prompt) => {
-      const r = await run(argv, { timeoutMs, input: prompt });
+    complete: async (prompt, signal) => {
+      const r = await run(argv, { timeoutMs, input: prompt, ...(signal ? { signal } : {}) });
       if (r.code !== 0)
         throw new Error(`${argv[0]} exited ${r.code}: ${r.stderr.trim().slice(0, 300)}`);
       return { raw: r.stdout, by: name };
@@ -221,11 +232,12 @@ export function cmdBackend(
 export function chainBackend(backends: TriageBackend[]): TriageBackend {
   return {
     name: backends.map((b) => b.name).join(">"),
-    complete: async (prompt) => {
+    complete: async (prompt, signal) => {
       const errors: string[] = [];
       for (const b of backends) {
+        if (signal?.aborted) throw new Error("stopped");
         try {
-          return await b.complete(prompt);
+          return await b.complete(prompt, signal);
         } catch (err) {
           errors.push(`${b.name}: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -261,9 +273,13 @@ export function makeBackend(spec: string, run: Runner, fmSocket = FM_SOCKET): Tr
 }
 
 /** Classify a case; a backend failure is an `unclear` verdict with `error`, never a throw. */
-export async function classify(c: TriageCase, backend: TriageBackend): Promise<Verdict> {
+export async function classify(
+  c: TriageCase,
+  backend: TriageBackend,
+  signal?: AbortSignal,
+): Promise<Verdict> {
   try {
-    const { raw, by } = await backend.complete(buildPrompt(c));
+    const { raw, by } = await backend.complete(buildPrompt(c), signal);
     return parseVerdict(raw, by);
   } catch (err) {
     return {

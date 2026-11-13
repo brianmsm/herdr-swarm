@@ -530,6 +530,27 @@ describe("golden mode, --triage", () => {
     expect(t.prompts[0]).toContain("Plan 03 adds a column");
   });
 
+  it("a backend that hangs: the watcher giving up ends the wait, and nothing is pressed", async () => {
+    let ended = false;
+    const hung: TriageBackend = {
+      name: "hung",
+      complete: (_prompt, signal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            ended = true;
+            reject(new Error("stopped"));
+          });
+        }),
+    };
+    const a = acts();
+    const gaveUp = new AbortController();
+    setTimeout(() => gaveUp.abort(), 50);
+    const n = await golden(a, { triage: hung }).next(MENU, null, gaveUp.signal);
+    expect(ended).toBe(true);
+    expect(a.calls).toEqual([]);
+    expect(n?.handled).toBeUndefined();
+  });
+
   it("another class, a failure, or a discussion-area menu: answered as before", async () => {
     for (const backend of [triage("human_judgment"), triage(new Error("PCC quota"))]) {
       const a = acts();

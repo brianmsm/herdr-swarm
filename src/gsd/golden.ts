@@ -58,6 +58,7 @@ import {
   valid,
   type TriageBackend,
   type TriageCase,
+  type Verdict,
 } from "./triage.ts";
 import { cachedRootOf, checkoutBranch, Workspace } from "./space.ts";
 import { defaultGsdConfig, viewOf, type GsdConfig, type TerminalView } from "./types.ts";
@@ -66,6 +67,8 @@ import { defaultGsdConfig, viewOf, type GsdConfig, type TerminalView } from "./t
 export const RECHECK_POLL_MS = 60_000;
 /** One re-check, its act included (the bridge's own limit for an answer). */
 const RECHECK_TIMEOUT_MS = 180_000;
+/** How often a triage wait looks whether golden mode was stopped. */
+const STOP_POLL_MS = 250;
 /** Past the sibling's quiet time, so it reads as quiet. */
 const RECHECK_MARGIN_MS = 1_000;
 
@@ -338,7 +341,8 @@ export class Golden {
     const terminal = info.address;
     // D13b: a menu that picks which areas to discuss acts on nothing: no veto to ask for.
     const msg = info.status?.msg ?? null;
-    if (!isDiscussionMenu(menuQuestion(msg)) && (await this.vetoed(info, next, null))) return;
+    if (!isDiscussionMenu(menuQuestion(msg)) && (await this.vetoed(info, next, null, stopped)))
+      return;
     if (stopped()) return;
     const r = await this.opts.acts.answerMenu(terminal, stopped);
     const picks = r.picks
@@ -372,7 +376,7 @@ export class Golden {
           : `the input box holds text; nothing sent: ${typed}`;
       return;
     }
-    if (await this.vetoed(info, next, screen)) return;
+    if (await this.vetoed(info, next, screen, stopped)) return;
     if (stopped()) return;
     await this.opts.acts.reply(terminal, next.reply);
     next.handled = `replied: ${next.reply}`;
@@ -383,7 +387,12 @@ export class Golden {
    * a vetoing class turns the answer into an inbox item (`golden-veto`). No backend, a failure or
    * an invalid answer vetoes nothing: the never-auto words already ran, as in shepherd.
    */
-  private async vetoed(info: HcTerminal, next: GsdNext, screen: string | null): Promise<boolean> {
+  private async vetoed(
+    info: HcTerminal,
+    next: GsdNext,
+    screen: string | null,
+    stopped: () => boolean,
+  ): Promise<boolean> {
     const backend = this.opts.triage;
     if (!backend) return false;
     let text = screen;
@@ -413,7 +422,17 @@ export class Golden {
       screen_tail: scrub(tail),
       next_command: next.command ?? null,
     };
-    const v = await classify(c, backend);
+    // Stop, a pause or the watcher giving up ends the wait: the caller types nothing then.
+    const gaveUp = new AbortController();
+    const watch = setInterval(() => {
+      if (stopped()) gaveUp.abort();
+    }, STOP_POLL_MS);
+    let v: Verdict;
+    try {
+      v = await classify(c, backend, gaveUp.signal);
+    } finally {
+      clearInterval(watch);
+    }
     next.triage = valid(v)
       ? { class: v.cls, confidence: v.confidence, rationale: v.rationale, backend: v.backend }
       : { error: v.error ?? "no verdict", backend: v.backend };

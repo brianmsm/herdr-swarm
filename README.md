@@ -300,8 +300,19 @@ menu and reply before golden mode gives it, and leaves one it calls
 `golden-veto`). `fm:ondevice` and `fm:pcc` ask Shepherd.app's Foundation
 Models service (the app must be running), `cmd:<argv>` any program that
 reads the prompt on stdin and prints `{"class", "confidence",
-"rationale"}`, and `a>b` tries `a`, then `b`. A backend that fails
-vetoes nothing; the never-auto words still apply.
+"rationale"}`, and `a>b` tries `a`, then `b`. A backend that fails, or
+does not answer within 30 s, vetoes nothing; the never-auto words still
+apply. `cmd:` splits its argv on spaces, with no quoting: for an
+argument that holds a space, point it at a wrapper script.
+
+What `--triage` sends to the backend, for each menu or reply: the
+question, the last 30 lines of the member's screen above its input box,
+the name of the repo's folder, the workflow and the next command.
+`fm:ondevice` keeps that on the Mac; `fm:pcc` sends it to Apple's
+Private Cloud Compute; a `cmd:` program sends it wherever that program
+does. Secrets are cut out first by a list of patterns (keys, tokens,
+`password: ...`), which is best effort and not a guarantee: what is on
+the member's screen may leave the machine.
 
 Adopting a terminal into a `--golden` shepherd hands it over: after
 any turn of that terminal, yours included, golden mode may clear its

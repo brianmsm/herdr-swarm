@@ -20,6 +20,8 @@ export interface RunOptions {
   timeoutMs: number;
   /** Written to the program's stdin, which is then closed (a triage `cmd:` backend). */
   input?: string;
+  /** Ends the program when aborted; the run then rejects. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -58,6 +60,7 @@ export const nodeRunner: Runner = (argv, opts) =>
         maxBuffer: 64 * 1024 * 1024,
         encoding: "utf8",
         ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        ...(opts.signal ? { signal: opts.signal } : {}),
       },
       (err, stdout, stderr) => {
         if (err) {

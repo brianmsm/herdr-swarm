@@ -1272,6 +1272,16 @@ shepherd: the classifier is a second gate behind the never-auto words,
 not the first, and a dead backend should not halt a golden run. The
 verdict, or why there is none, rides on `next.triage`.
 
+A dialog is classified once, as it opens, from its `status.msg` and the
+screen then; the answerer walks every question of the dialog after
+that. Questions past the first are covered by the never-auto words
+only: the veto is per dialog, not per question. A backend has 30 s
+(`TRIAGE_TIMEOUT_MS`; live answers took about two), inside golden
+mode's 180 s for the whole answer, and Stop, a pause or the watcher
+giving up ends the wait at once: the backend's program is killed or its
+socket closed, and nothing is typed. The scrub is a list of patterns,
+best effort; the README says what leaves the machine.
+
 The backends are named by a spec, backend-neutral (D5):
 - `fm:ondevice` and `fm:pcc`: Shepherd.app's Foundation Models service on
   its Unix socket, `~/.local/state/shepherd/fm.sock` (shepherd DESIGN
@@ -1279,7 +1289,8 @@ The backends are named by a spec, backend-neutral (D5):
   On-device stays on the Mac; PCC goes to Apple's Private Cloud Compute
   (D9). The app must be running.
 - `cmd:<argv>`: any program that reads the prompt on stdin and prints the
-  verdict (a local model, Hermes, a test double).
+  verdict (a local model, Hermes, a test double). The argv is split on
+  spaces, with no quoting; a wrapper script carries anything more.
 - `a>b`: try `a`, then `b` when `a` fails (D7, D9).
 A bad spec fails at start. Not ported: D10's second-model confirmation of
 `routine_continue`, which only gated shepherd's auto-reply to triaged
