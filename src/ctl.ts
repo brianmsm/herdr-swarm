@@ -132,7 +132,13 @@ export class BridgeClient {
     });
   }
 
-  request(method: string, params?: unknown): Promise<unknown> {
+  /**
+   * How long a request waits for its answer; null waits for as long as the connection lasts.
+   * A bridge whose process is stopped still accepts the connection and then says nothing.
+   */
+  timeoutMs: number | null = null;
+
+  request(method: string, params?: unknown, timeoutMs = this.timeoutMs): Promise<unknown> {
     if (!this.socket || this.closed) {
       return Promise.reject(this.closeError ?? new Error("connection closed"));
     }
@@ -140,7 +146,20 @@ export class BridgeClient {
     const msg: Record<string, unknown> = { jsonrpc: "2.0", id, method };
     if (params !== undefined) msg.params = params;
     return new Promise((resolve, reject) => {
-      this.waiters.set(id, { resolve, reject });
+      const timer =
+        timeoutMs === null
+          ? null
+          : setTimeout(() => {
+              this.waiters.delete(id);
+              reject(new Error(`the bridge did not answer ${method} within ${timeoutMs / 1000} s`));
+            }, timeoutMs);
+      const settle =
+        <T>(fn: (v: T) => void) =>
+        (v: T): void => {
+          if (timer) clearTimeout(timer);
+          fn(v);
+        };
+      this.waiters.set(id, { resolve: settle(resolve), reject: settle(reject) });
       this.socket!.write(JSON.stringify(msg) + "\n");
     });
   }
@@ -223,10 +242,14 @@ export type NotificationListener = (method: string, params: unknown) => void;
  * would otherwise be lost. It sees nothing from a connection whose token was
  * refused.
  */
+/** A live bridge answers `hello` at once. */
+export const HELLO_TIMEOUT_MS = 10_000;
+
 export async function connectBridge(
   endpoint: Endpoint,
   clientName: string,
   listener?: NotificationListener,
+  helloTimeoutMs = HELLO_TIMEOUT_MS,
 ): Promise<{ client: BridgeClient; hello: unknown }> {
   let lastError: Error | null = null;
   for (const token of endpoint.tokens) {
@@ -234,7 +257,7 @@ export async function connectBridge(
     const off = listener ? client.onNotification(listener) : null;
     await client.connect(endpoint.port);
     try {
-      const hello = await client.request("hello", { token, client: clientName });
+      const hello = await client.request("hello", { token, client: clientName }, helloTimeoutMs);
       return { client, hello };
     } catch (err) {
       lastError = toError(err);
@@ -250,27 +273,31 @@ export async function runCtl(args: CtlArgs): Promise<number> {
   const endpoint = await resolveEndpoint(args.target, args.token);
   const { client } = await connectBridge(endpoint, "herdr-swarm ctl");
   try {
-    const waitForEnd =
-      args.wait && args.method === "prompt"
-        ? (() => {
-            let turn: number | null = null;
-            const ended = client.waitFor((method, params) => {
-              if (method !== "turn.end") return false;
-              const p = params as { turn?: number };
-              return turn !== null && p.turn === turn;
-            });
-            return { ended, setTurn: (t: number) => (turn = t) };
-          })()
-        : null;
+    // Every turn's end from before the request on: the reply that names the turn can share a
+    // chunk with that turn's end, which is then dispatched before the reply is looked at.
+    const ends = new Map<number, unknown>();
+    const waiting = args.wait && args.method === "prompt";
+    if (waiting) {
+      client.onNotification((method, params) => {
+        const turn = (params as { turn?: unknown } | null)?.turn;
+        if (method === "turn.end" && typeof turn === "number") ends.set(turn, params);
+      });
+    }
     const result = await client.request(args.method, args.params);
-    if (waitForEnd) {
+    if (waiting) {
       const turn = (result as { turn?: number }).turn;
       if (typeof turn !== "number") {
         printJson(result);
         return 0;
       }
-      waitForEnd.setTurn(turn);
-      printJson(await waitForEnd.ended);
+      const seen = ends.has(turn);
+      const end = seen
+        ? ends.get(turn)
+        : await client.waitFor(
+            (method, params) =>
+              method === "turn.end" && (params as { turn?: number }).turn === turn,
+          );
+      printJson(end);
       return 0;
     }
     printJson(result);

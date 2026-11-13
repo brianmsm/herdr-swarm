@@ -191,6 +191,8 @@ export class Bridge {
   /** A shepherd's rules went out with its first prompt. */
   private rulesSent = false;
   private pending = new Map<string, PendingPermission>();
+  /** The keyboard's line editor, on a real terminal. */
+  private editor: LineEditor | null = null;
   private nextRequestId = 1;
   private closing = false;
   private atLineStart = true;
@@ -508,7 +510,7 @@ export class Bridge {
       this.server.broadcast("permission.request", request);
       const title = permissionTitle(params.toolCall);
       this.line(`[permission] ${title} (request ${requestId})`);
-      this.report({ state: "blocked", kind: "permission", msg: title });
+      this.reportHeld();
       signal.addEventListener("abort", () => this.answer(requestId, null), { once: true });
     });
     return { outcome };
@@ -531,10 +533,25 @@ export class Bridge {
     }
     if (!this.running || this.closing) return true;
     // Still blocked on another request: the status names that one, not the one answered.
-    const next = this.store.state.pendingPermissions[0];
-    if (!next) this.report({ state: "working" });
-    else this.report({ state: "blocked", kind: "permission", msg: permissionTitle(next.toolCall) });
+    if (this.pending.size === 0) this.report({ state: "working" });
+    else this.reportHeld();
     return true;
+  }
+
+  /**
+   * Blocked on the oldest request held, with how many more: the message changes whenever the
+   * set does, so a watcher that compares messages hears of a second request with the same title.
+   */
+  private reportHeld(): void {
+    const held = this.store.state.pendingPermissions;
+    const first = held[0];
+    if (!first) return;
+    const more = held.length > 1 ? ` (+${held.length - 1} more)` : "";
+    this.report({
+      state: "blocked",
+      kind: "permission",
+      msg: permissionTitle(first.toolCall) + more,
+    });
   }
 
   private cancelPending(): void {
@@ -1067,7 +1084,7 @@ export class Bridge {
     // On a real terminal the bridge echoes what is typed itself (raw mode): the tty would
     // print a paste's marks, `^[[200~`, around every prompt hc sends.
     if (this.pretty && process.stdin.isTTY) {
-      const editor = new LineEditor();
+      const editor = (this.editor = new LineEditor());
       process.stdin.setRawMode(true);
       this.rawInput = true;
       process.stdin.on("data", (chunk: Buffer) => {
@@ -1147,7 +1164,9 @@ export class Bridge {
   private showPrompt(): void {
     if (!this.pretty || this.promptShown || this.closing || !process.stdout.writable) return;
     this.endAgentText();
-    process.stdout.write(`${this.atLineStart ? "" : "\n"}${styled(STYLE.prompt, "❯")} `);
+    // With what was typed before a turn's output took the line: it is still the line under way.
+    const draft = this.editor?.text ?? "";
+    process.stdout.write(`${this.atLineStart ? "" : "\n"}${styled(STYLE.prompt, "❯")} ${draft}`);
     this.promptShown = true;
     this.atLineStart = false;
   }

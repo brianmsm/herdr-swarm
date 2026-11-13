@@ -41,11 +41,11 @@ export function oscReport(status: Status, app: string): string {
   return `${OSC}${pairs.join(":")}${ST}`;
 }
 
-/** Agent text made safe for the PTY: every C0 control except tab and newline, and DEL, is dropped.
+/** Agent text made safe for the PTY: every C0 control except tab and newline, DEL and every C1 control is dropped.
  *  An agent message can then never carry an escape sequence (a forged status report, cursor moves). */
 export function ptySafe(text: string): string {
   // eslint-disable-next-line no-control-regex -- stripping control characters is the point
-  return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
+  return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
 }
 
 /** The sequence that removes the record. */

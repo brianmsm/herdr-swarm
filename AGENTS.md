@@ -1,6 +1,6 @@
 # herdr-swarm
 
-TypeScript ESM CLI (Node >= 22, pnpm) that runs ACP agents inside herdr-core
+TypeScript ESM CLI (Node >= 22.4, pnpm) that runs ACP agents inside herdr-core
 terminals, serves a control socket per agent, gives agents MCP tools over
 the swarm, and bridges it to A2A agents outside Herdr. One bundle:
 `dist/herdr-swarm.js`. Default branch `main`; PRs land as merge commits.

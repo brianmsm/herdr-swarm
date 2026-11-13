@@ -66,6 +66,8 @@ const TEMPLATE_SPAWN_TIMEOUT_MS = 90_000;
 const KILL_GRACE_MS = 5000;
 /** A socket `kill` exits at once; this only covers a slow machine before `hc kill` steps in. */
 const KILL_FORCE_MS = 3000;
+/** How long a bridge has to answer `close` or `kill` before hc is asked instead. */
+const KILL_ASK_MS = 3000;
 const KILL_POLL_MS = 250;
 const TRUNCATED = "[truncated]";
 
@@ -360,7 +362,11 @@ export async function spawnChild(opts: SpawnChildOptions): Promise<SpawnChildRes
       ...common,
     });
     const started = await hcJson<HcRunJson>(args);
-    const { info, config } = await waitForBridge(started.address);
+    // The terminal exists from here on: a start that fails still names it, so the caller
+    // (an MCP server outside herdr-core keeps a list of what it started) can read and kill it.
+    const { info, config } = await waitForBridge(started.address).catch((err: unknown) => {
+      throw Object.assign(toError(err), { terminal: started.address });
+    });
     const result: SpawnChildResult = {
       terminal: started.address,
       agent: opts.agent,
@@ -631,9 +637,9 @@ export async function kill(terminal: string, graceful = true): Promise<void> {
   } else if (isBridge(info)) {
     const method = graceful ? "close" : "kill";
     try {
-      await withBridge(info, (c) => c.request(method));
+      await withBridge(info, (c) => c.request(method, undefined, KILL_ASK_MS), KILL_ASK_MS);
     } catch {
-      /* no socket: hc does it */
+      /* no socket, or a bridge that does not answer: hc does it */
     }
     const gone = await pollUntil(
       async () => (await hcGet(terminal)).state === "finished",
@@ -1757,10 +1763,14 @@ class Inbox {
   }
 }
 
+/** No request of this library to a bridge takes this long: its handlers answer, then work. */
+const BRIDGE_REQUEST_TIMEOUT_MS = 60_000;
+
 /** Connect to a bridge for one call: `hello`, run `fn`, end the connection. */
 async function withBridge<T>(
   info: HcTerminal,
   fn: (client: BridgeClient, hello: Hello, inbox: Inbox) => Promise<T>,
+  helloTimeoutMs?: number,
 ): Promise<T> {
   // hc forwards no ports: the port label of a remote bridge means nothing here.
   if (isRemote(info.address)) {
@@ -1768,7 +1778,10 @@ async function withBridge<T>(
   }
   const endpoint = await resolveEndpoint(info.address, undefined, info);
   const inbox = new Inbox();
-  const { client, hello } = await connectBridge(endpoint, CLIENT_NAME, inbox.push);
+  const { client, hello } = await connectBridge(endpoint, CLIENT_NAME, inbox.push, helloTimeoutMs);
+  // As long as the remote route waits: a stopped bridge must not hold `kill`, a cancel or a
+  // shepherd's Stop for ever.
+  client.timeoutMs = BRIDGE_REQUEST_TIMEOUT_MS;
   try {
     return await fn(client, hello as Hello, inbox);
   } finally {

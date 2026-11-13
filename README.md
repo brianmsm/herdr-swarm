@@ -24,7 +24,7 @@ Design: [docs/design.md](docs/design.md). Socket protocol:
 
 ## Quick start
 
-You need Node 22 or newer, pnpm, `hc` (herdr-core) on `PATH`, Herdr for
+You need Node 22.4 or newer, pnpm, `hc` (herdr-core) on `PATH`, Herdr for
 the panes, and at least one agent adapter:
 
 ```sh
