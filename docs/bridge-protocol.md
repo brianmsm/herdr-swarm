@@ -560,6 +560,21 @@ Rules:
   go to stdout too. No JSON. Agent text is stripped of every control
   character except tab and newline before it reaches the PTY, so an agent
   cannot forge a status report.
+- stdout on a real terminal (a tty, without `NO_COLOR` and without
+  `HERDR_SWARM_PLAIN=1`): the same transcript made readable. The agent's
+  markdown is styled as it streams, a word at a time (`src/render.ts`):
+  `**bold**`, `` `code` ``, `# headings` and fenced code lose their marks
+  and get a style, `[text](url)` prints its text, as an OSC 8 link when
+  the target is `http(s)://` or `file://`. Lines wrap at word boundaries,
+  a list item's under its text. Lists, tables and everything else pass
+  through as written. Tool lines, echoed prompts and the start line are
+  dim. A turn that ends with `end_turn` prints a blank line and no
+  marker; any other stop reason prints a dim `-- <stopReason> --`. An
+  idle bridge shows a prompt mark, `❯ `, which is erased when output
+  that is not typed follows. The styles and the link sequences are the
+  bridge's own, added after the agent's text was stripped. Nothing reads
+  this text: clients use the socket, and `read` of a bridge formats the
+  transcript from its state.
 - Start: prints `herdr-swarm <version> · <agent> · <cwd> · port <port>`,
   and one `herdr-swarm: --model <value> not set: <why>` line (or
   `--effort`) for a start option the agent did not take.

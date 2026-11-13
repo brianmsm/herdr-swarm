@@ -34,6 +34,8 @@
   probe programs (TUI members), template programs and real bridges as
   members; with `--gsd`, a fake `GsdAdvisor`: `next`, `nextError`,
   `held` and the advance recorded in `Caps`.
+- `render.test.ts`: `MarkdownStream` alone: styles, links, wrap. The bridge
+  suites run on pipes, so they see the plain transcript.
 - `bridge.test.ts`: the bridge end to end over its socket and PTY, and
   its config options: `State.config`, `config.set`, `--model` and
   `--effort`, the agent record.
