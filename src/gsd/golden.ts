@@ -481,6 +481,14 @@ export class Golden {
       return null;
     }
     if (branch === pinned) return null;
+    // GSD's own branching moves the checkout too: a phase or milestone branch (GSD Core's default
+    // templates `gsd/phase-{phase}-{slug}` and `gsd/{milestone}-{slug}`, GSD Path's
+    // `gsd-path/M001`), and back to the base branch when it merges. Follow those; stop on any
+    // other move, which is someone else switching the checkout.
+    if (isGsdBranch(branch) || isGsdBranch(pinned)) {
+      this.pins.set(view.address, branch);
+      return null;
+    }
     return (
       `checkout is on \`${branch}\`, but ${view.address} was on \`${pinned}\` when golden mode ` +
       `first saw it; release it and adopt it again to accept the new branch`
@@ -490,6 +498,11 @@ export class Golden {
   private now(): number {
     return this.opts.now?.() ?? Date.now();
   }
+}
+
+/** A branch GSD names itself (its default templates); a custom template stays under S4. */
+export function isGsdBranch(branch: string): boolean {
+  return branch.startsWith("gsd/") || branch.startsWith("gsd-path/");
 }
 
 function isSiblingHold(next: GsdNext): boolean {

@@ -1214,7 +1214,12 @@ Safeguards, all decided before a key is pressed:
   sibling).
 - S4, the branch pin: the branch the checkout was on when golden mode
   first saw the member; a later answer on another branch goes to the
-  inbox. The pin is kept in memory and forgotten when the member leaves
+  inbox. GSD's own branches are followed, not stopped on: a move to or
+  from a branch under `gsd/` or `gsd-path/` (GSD Core's default phase and
+  milestone templates, GSD Path's milestone branches) re-pins, since GSD
+  makes them itself (seen live: execute created `gsd/phase-01-hello`). A
+  custom branch template is not recognized and stops, the safe side.
+  The pin is kept in memory and forgotten when the member leaves
   or exits (`GsdAdvisor.forget`), so release and adopt again accepts a
   new branch.
 - Stop, pause, close: while the shepherd is paused (Stop pauses) or
