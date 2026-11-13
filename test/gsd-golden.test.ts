@@ -92,7 +92,8 @@ function acts(over: Partial<GoldenActs> = {}): Fake {
       calls.push(`reply ${t} ${text}`);
     },
     screen: async () => fake.now,
-    state: async () => "idle",
+    // `done` at the end of its turn; `idle` once a `/clear` went in.
+    state: async () => (calls.some((c) => c.endsWith(" /clear")) ? "idle" : "done"),
     list: async () => fake.others.map((o) => ({ address: o.address, cwd: o.cwd ?? null })),
     get: async (t) => {
       const hit = fake.others.find((o) => o.address === t);
@@ -323,6 +324,20 @@ describe("golden mode", () => {
     const drafted = await golden(b).next(member(), PROSE_SCREEN);
     expect(drafted?.goldenError).toBe("the input box holds text; nothing sent: wait, no");
     expect(b.calls).toEqual([]);
+
+    // The person answered meanwhile: the member is working, and the reply is not sent into it.
+    const c = acts({ state: async () => "working" });
+    const answered = await golden(c).next(member(), PROSE_SCREEN);
+    expect(answered?.goldenError).toMatch(/no longer waiting/);
+    expect(c.calls).toEqual([]);
+
+    // A draft started after the first look at the box (while the veto ran) stops it too.
+    const d = acts();
+    let looks = 0;
+    d.screen = async () => (++looks > 1 ? PROSE_SCREEN.replace("❯ ", "❯ hm") : PROSE_SCREEN);
+    const late = await golden(d).next(member(), PROSE_SCREEN);
+    expect(late?.goldenError).toMatch(/input box changed/);
+    expect(d.calls).toEqual([]);
   });
 });
 

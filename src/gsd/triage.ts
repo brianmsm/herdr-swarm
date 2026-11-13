@@ -49,7 +49,8 @@ export const TRIAGE_TIMEOUT_MS = 30_000;
 /** Secrets by their own shape: keys, tokens, a URL's password. */
 const SECRET_PATTERNS: RegExp[] = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----/gs,
-  /\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}\b/g,
+  /\b(sk|pk|rk)[-_][A-Za-z0-9_-]{16,}\b/g,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/g,
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
   /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
@@ -58,14 +59,20 @@ const SECRET_PATTERNS: RegExp[] = [
 ];
 /** A long run of hex digits: applied last, after the named secrets, as in shepherd. */
 const HEX_SECRET = /\b[A-Fa-f0-9]{40,}\b/g;
-/** `password: hunter22` keeps its name and separator. */
+/**
+ * `password: hunter22` keeps its name and separator. The name may be the end of a longer one
+ * (`GITHUB_TOKEN=`, `client_secret:`, `AWS_SECRET_ACCESS_KEY=`) and quoted, as in JSON.
+ */
 const NAMED_SECRET =
-  /\b(password|passwd|pwd|secret|token|api[_-]?key|auth)\b(\s*[:=]\s*)(\S{4,})/gi;
+  /((?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|auth)[A-Za-z0-9_]*["']?)(\s*[:=]\s*)(\S{4,})/gi;
+/** A private key whose BEGIN line is above the cut: its body, base64 lines of full width. */
+const KEY_BODY = /(?:^[A-Za-z0-9+/=]{60,}\n?){2,}/gm;
 
 /** Secrets out of text before it goes to a model (shepherd's `scrub`). */
 export function scrub(text: string): string {
   let out = text;
   for (const pat of SECRET_PATTERNS) out = out.replace(pat, "[REDACTED]");
+  out = out.replace(KEY_BODY, "[REDACTED]\n");
   out = out.replace(NAMED_SECRET, (_m, name: string, sep: string) => `${name}${sep}[REDACTED]`);
   return out.replace(HEX_SECRET, "[REDACTED]");
 }

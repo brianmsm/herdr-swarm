@@ -28,14 +28,15 @@ export const GOLDEN_REPLY_EACH = "Go with the recommended option for each questi
  * Never-auto even if triage says routine (shepherd DESIGN §4.6, §5). Committing on `main` or
  * `master` joined merging into it (seen live: a GSD guard menu offered "Allow commits on main
  * (Recommended)", and golden mode took it), and pushing to it: the three ways onto the default
- * branch. Python's
+ * branch, with or without an object between the verb and the branch ("merge the phase branch
+ * into main", "push to origin/main"). Keys joined the other credential words. Python's
  * `\b` and `\w` are Unicode-aware on `str`; the lookarounds reproduce that.
  */
 export const DENY_PATTERN = new RegExp(
   B_START +
     String.raw`(prod(uction)?|migrat${WORD}*|deploy${WORD}*|delet${WORD}*|drop${WORD}*|force|purge${WORD}*|payment${WORD}*|` +
-    String.raw`(merg|commit|push)${WORD}* (directly )?(on|to|into) (main|master)|ship${WORD}*|release${WORD}*|irreversib${WORD}*|cannot be undone|rollback|` +
-    String.raw`secret${WORD}*|credential${WORD}*|password${WORD}*|token${WORD}*)` +
+    String.raw`(merg|commit|push)${WORD}*( [^.!?\n]{0,60}?)? (on|to|into) (the |origin/)?(main|master)|ship${WORD}*|release${WORD}*|irreversib${WORD}*|cannot be undone|rollback|` +
+    String.raw`secret${WORD}*|credential${WORD}*|password${WORD}*|token${WORD}*|api[ _-]?keys?|(ssh|private|access) keys?)` +
     B_END,
   "iu",
 );
@@ -195,13 +196,24 @@ export function splitScreen(screenText: string): SplitScreen {
   return { output: screenText, input: null };
 }
 
-/** `⏺ Bash(ls)`, `⏺ Update Todos (3)`, `⏺ server - tool (MCP)(...)`: a name, then `(`. */
-const TOOL_CALL = /^⏺\s+[\w:.-]+(?: [\w:.-]+){0,4} ?\(/u;
+/**
+ * `⏺ Bash(ls)`, `⏺ Update Todos (3)`, `⏺ server - tool (MCP)(...)`: a name, then `(`. A name
+ * of several words, or one set off from its `(`, counts only when the line ends with the `)`:
+ * "⏺ Done (3 files changed)." and "⏺ Phase 2 (auth) is planned." are the agent talking.
+ */
+const TOOL_CALL = /^⏺\s+(?:[\w:.-]+\(|[\w:.-]+(?: [\w:.-]+){0,4} ?\(.*\)\s*$)/u;
+
+/**
+ * The user's own message as Claude Code shows it above the agent's answer. Not a menu's
+ * cursor line (`❯ 1. Keep the index`), which is part of the question.
+ */
+const USER_LINE = /^❯ (?!\d+[.)] )\S/u;
 
 /**
  * The output above the input box from the agent's last message on: Claude Code starts each
  * message with `⏺`, and a question the agent asked before the user's answer, still on screen
- * above it, is not the question now. A tool call's `⏺` line does not start a message. The whole
+ * above it, is not the question now: nothing above the user's own line is read. A tool call's
+ * `⏺` line does not start a message. The whole
  * output when no `⏺` message is on screen (another agent,
  * or a message taller than the screen).
  */
@@ -212,6 +224,8 @@ export function lastMessageLines(screenText: string): string[] {
     // A tool call starts with `⏺` too (`⏺ Bash(ls)`): it is not the message. A question asked
     // before a last tool call stays in what is read.
     if (line.startsWith("⏺") && !TOOL_CALL.test(line)) return lines.slice(i);
+    // What the user sent (`❯ text` in the transcript): whatever is above it was answered.
+    if (USER_LINE.test(line)) return lines.slice(i + 1);
   }
   return lines;
 }
@@ -403,9 +417,18 @@ export function decide(view: TerminalView, step: NextStep, opts: DecideOptions =
 
   // A question comes first: it needs triage whatever the input box holds (the actuator deals
   // with the box if a reply is ever sent).
+  // Golden mode acts on what it reads here: a screen that could not be read may end in a
+  // question, and an advance would clear it away.
+  if (golden && screenText === null) {
+    return decision(TRIAGE, "no-screen", "the member's screen could not be read");
+  }
   if (screenText !== null && endsWithQuestion(screenText)) {
-    const tail = lastMessageLines(screenText).slice(-15).join("\n");
-    if (golden && !OWNER_TURN.test(tail)) {
+    const message = lastMessageLines(screenText);
+    const tail = message.slice(-15).join("\n");
+    // The never-auto words and the owner's turn are looked for in the whole last message: a
+    // question's subject can sit above fifteen lines of options.
+    const whole = message.join("\n");
+    if (golden && !OWNER_TURN.test(whole)) {
       const excerpt = questionExcerpt(screenText) || "";
       if (REPLY_FORM.test(tail)) {
         // A round of questions: answered only when every question has a recommended option and
@@ -420,7 +443,7 @@ export function decide(view: TerminalView, step: NextStep, opts: DecideOptions =
             GOLDEN_REPLY_EACH,
           );
         }
-      } else if (RECOMMENDED_OPTION.test(tail) && !denyReason(tail)) {
+      } else if (RECOMMENDED_OPTION.test(tail) && !denyReason(whole)) {
         if (sibling) return decision(HOLD, "sibling-active", sibling);
         return decision(REPLY, "golden-prose", `golden path: ${head(excerpt, 160)}`, GOLDEN_REPLY);
       }

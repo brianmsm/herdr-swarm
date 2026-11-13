@@ -154,6 +154,8 @@ export class Golden {
   private readonly timers = new Map<string, () => void>();
   /** S2 re-checks under way, by address: aborted when a new answer for the member comes. */
   private readonly inflight = new Map<string, AbortController>();
+  /** Bumped by `cancel`: an answer under way then knows it was replaced. */
+  private readonly epochs = new Map<string, number>();
   private notify: GoldenNote | null = null;
 
   constructor(opts: GoldenOptions) {
@@ -201,6 +203,7 @@ export class Golden {
     screenText: string | null,
     signal?: AbortSignal,
   ): Promise<GsdNext | null> {
+    const epoch = this.epochs.get(info.address) ?? 0;
     const next = await nextFor(info, {
       screenText,
       caps: this.opts.caps,
@@ -211,7 +214,9 @@ export class Golden {
     });
     const stopped = (): boolean => this.opts.halted?.() === true || signal?.aborted === true;
     const terminal = info.address;
-    if (next && isSiblingHold(next) && this.opts.closing?.() !== true) {
+    // Cancelled meanwhile (the member left, or a newer answer took over): no re-check for this one.
+    const current = (this.epochs.get(info.address) ?? 0) === epoch;
+    if (next && current && isSiblingHold(next) && this.opts.closing?.() !== true) {
       const quiet = this.quietAt.get(terminal) ?? null;
       this.arm(terminal, quiet === null ? this.poll() : quiet - this.now() + RECHECK_MARGIN_MS);
     }
@@ -241,6 +246,7 @@ export class Golden {
   }
 
   private cancel(terminal: string): void {
+    this.epochs.set(terminal, (this.epochs.get(terminal) ?? 0) + 1);
     this.timers.get(terminal)?.();
     this.timers.delete(terminal);
     this.inflight.get(terminal)?.abort();
@@ -379,6 +385,17 @@ export class Golden {
     }
     if (await this.vetoed(info, next, screen, stopped)) return;
     if (stopped()) return;
+    // The router, the guards and the veto took their time: the person may have answered or
+    // started typing since. Looked at again, right before the send.
+    if ((await this.opts.acts.state(terminal)) !== "done") {
+      next.goldenError = "no longer waiting at the end of its turn; nothing sent";
+      return;
+    }
+    const now = splitScreen(await this.opts.acts.screen(terminal)).input;
+    if (now === null || now) {
+      next.goldenError = "the input box changed while golden mode decided; nothing sent";
+      return;
+    }
     await this.opts.acts.reply(terminal, next.reply);
     next.handled = `replied: ${next.reply}`;
   }

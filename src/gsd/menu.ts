@@ -185,9 +185,12 @@ export function isMulti(d: Dialog): boolean {
   return realOptions(d).some((o) => o.checked !== null);
 }
 
-/** The final Submit tab: confirm the collected answers. */
+/**
+ * The final Submit tab: confirm the collected answers. Only a dialog with tabs has one: a
+ * single question whose option is called "Submit" is a question, checked like any other.
+ */
 export function isReview(d: Dialog): boolean {
-  return d.options.some((o) => SUBMIT.test(o.text.trim()));
+  return d.tabs.length > 0 && d.options.some((o) => SUBMIT.test(o.text.trim()));
 }
 
 export function cursorOf(d: Dialog): Option | null {

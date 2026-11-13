@@ -920,7 +920,7 @@ cancel the agent's question, and never chooses "Type something." or
 It refuses before pressing anything when the question, or an option it
 would choose, matches the never-auto words of `src/gsd/policy.ts`
 (`DENY_PATTERN`: prod, deploy, migrations, delete, force, secrets,
-tokens, a commit, merge or push onto `main` or `master`, and the like),
+tokens, keys, a commit, merge or push onto `main` or `master`, and the like),
 and when no option, or more than one, is marked
 recommended: that is the user's call, and the tool says so. A
 multi-select question that picks which areas to discuss
@@ -1257,8 +1257,12 @@ Why these choices:
 - Golden mode is per shepherd, as `--gsd` is: membership is the opt-in
   (shepherd's daemon used a per-terminal `shepherd=auto` label, which
   herdr-swarm's `adopt` already stands for).
-- The prose reply goes only into an empty box, read again right before
-  sending (the `done` screen is as old as the router and the guards);
+- The prose reply goes only into an empty box of a member still `done`,
+  both read again right before sending, after the veto (the `done`
+  screen is as old as the router and the guards). Its never-auto words
+  and the owner's turn are looked for in the whole last message, which
+  ends at the user's own line above it. A screen that could not be read
+  stops golden mode (`no-screen`): it may end in a question;
   `sendCommand`'s probe takes only slash commands, and a reply appended
   to a draft would send the draft. It runs `requireKeysTarget` first, as
   `command` and `answer_menu` do.
