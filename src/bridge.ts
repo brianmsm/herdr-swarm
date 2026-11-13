@@ -505,7 +505,7 @@ export class Bridge {
       this.pending.set(requestId, { request, resolve });
       this.store.state.pendingPermissions.push(request);
       this.server.broadcast("permission.request", request);
-      const title = params.toolCall.title ?? params.toolCall.toolCallId;
+      const title = permissionTitle(params.toolCall);
       this.line(`[permission] ${title} (request ${requestId})`);
       this.report({ state: "blocked", kind: "permission", msg: title });
       signal.addEventListener("abort", () => this.answer(requestId, null), { once: true });
@@ -528,7 +528,11 @@ export class Bridge {
       entry.resolve({ outcome: "selected", optionId });
       this.server.broadcast("permission.answered", { requestId, optionId });
     }
-    if (this.pending.size === 0 && this.running && !this.closing) this.report({ state: "working" });
+    if (!this.running || this.closing) return true;
+    // Still blocked on another request: the status names that one, not the one answered.
+    const next = this.store.state.pendingPermissions[0];
+    if (!next) this.report({ state: "working" });
+    else this.report({ state: "blocked", kind: "permission", msg: permissionTitle(next.toolCall) });
     return true;
   }
 
@@ -1318,6 +1322,11 @@ export async function runBridge(opts: RunOptions): Promise<void> {
   await new Promise<never>(() => {
     /* the bridge exits through process.exit */
   });
+}
+
+/** What a permission request is called in the terminal and in the blocked status. */
+function permissionTitle(toolCall: RequestPermissionRequest["toolCall"]): string {
+  return toolCall.title ?? toolCall.toolCallId;
 }
 
 /** Bypass picks `allow_always`, else `allow_once`; with no allow option the request is cancelled. */

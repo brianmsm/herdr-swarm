@@ -1,7 +1,7 @@
 /**
  * A minimal scripted ACP agent over stdio, for bridge tests.
  *
- * Env: FAKE_PERMISSION=1 asks for a permission each turn; FAKE_DELAY_MS=N
+ * Env: FAKE_PERMISSION=1 asks for a permission each turn (2: two at once); FAKE_DELAY_MS=N
  * waits N ms before ending the turn (so `cancel` can be observed);
  * FAKE_ECHO=1 echoes the prompt as a user_message_chunk; FAKE_FAIL_ON=<text>
  * fails the prompt (a session/prompt error) when it contains that text; FAKE_EXIT_ON=<text>
@@ -216,7 +216,17 @@ const app = agent({ name: "fake-agent" })
       entries: [{ content: "Say pong", priority: "high", status: "completed" }],
     });
 
-    if (process.env.FAKE_PERMISSION === "1" && mode !== "yolo") {
+    const asks = process.env.FAKE_PERMISSION;
+    if ((asks === "1" || asks === "2") && mode !== "yolo") {
+      // "2": a second request is open while the first waits, as parallel tool calls ask.
+      const second =
+        asks === "2"
+          ? client.request(methods.client.session.requestPermission, {
+              sessionId: SESSION,
+              toolCall: { toolCallId: "tc-second", title: "Second tool", kind: "execute" },
+              options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }],
+            })
+          : null;
       const res = await client.request(methods.client.session.requestPermission, {
         sessionId: SESSION,
         toolCall: { toolCallId: id, title: "Fake tool", kind: "execute" },
@@ -226,7 +236,10 @@ const app = agent({ name: "fake-agent" })
           { optionId: "reject", name: "Reject", kind: "reject_once" },
         ],
       });
-      if (res.outcome.outcome === "cancelled") return { stopReason: "cancelled" };
+      const other = await second;
+      if (res.outcome.outcome === "cancelled" || other?.outcome.outcome === "cancelled") {
+        return { stopReason: "cancelled" };
+      }
       await update(client, {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: ` (${res.outcome.optionId})` },

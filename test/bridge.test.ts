@@ -381,6 +381,29 @@ describe("bridge", () => {
     c.end();
   });
 
+  it("stays blocked on the request still open when another is answered", async () => {
+    bridge = await startBridge(sb, ["--permissions", "parent"], { FAKE_PERMISSION: "2" });
+    const { c } = await connectBridge(bridge);
+    await c.call("prompt", { text: "ping" });
+    const titled = (title: string) => (s: { state: string; msg?: string }) =>
+      s.state === "blocked" && s.msg === title;
+    // The status names the request that arrived last.
+    await c.notification("status", titled("Fake tool"));
+    const pending = ((await c.call("state")) as State).pendingPermissions;
+    expect(pending.map((p) => p.toolCall.title)).toEqual(["Second tool", "Fake tool"]);
+
+    await c.call("answer_permission", { requestId: pending[1]!.requestId, optionId: "allow" });
+    await c.notification("permission.answered");
+    expect(((await c.call("state")) as State).status).toEqual({
+      state: "blocked",
+      kind: "permission",
+      msg: "Second tool",
+    });
+    await c.call("answer_permission", { requestId: pending[0]!.requestId, optionId: "allow" });
+    expect((await c.notification("turn.end")).params).toEqual({ turn: 1, stopReason: "end_turn" });
+    c.end();
+  });
+
   it("cancels the running turn and drops queued ones", async () => {
     bridge = await startBridge(sb, [], { FAKE_DELAY_MS: "5000" });
     const { c } = await connectBridge(bridge);
