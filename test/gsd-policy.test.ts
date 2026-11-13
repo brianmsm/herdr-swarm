@@ -407,6 +407,25 @@ describe("heuristic", () => {
     expect(endsWithQuestion(tooled)).toBe(true);
   });
 
+  it("Claude Code's session survey is not the agent's question", () => {
+    // Live, Claude Code 2.1.323, at the end of a /gsd-plan-phase turn. Before: prose-question,
+    // and golden mode stopped there.
+    const screen = [
+      "⏺ Phase 1 is planned.",
+      "  /clear then:",
+      "  /gsd-execute-phase 1",
+      "✻ Crunched for 10m 25s · done 4:10 AM",
+      "● How is Claude doing this session? (optional)",
+      "  1: Bad    2: Fine   3: Good   0: Dismiss",
+      SEP,
+      "❯ ",
+      SEP,
+      FOOTER,
+    ].join("\n");
+    expect(endsWithQuestion(screen)).toBe(false);
+    expect(decide(view(), step(), { screenText: screen, golden: true }).action).toBe(ADVANCE);
+  });
+
   it("a question far above is ignored", () => {
     const screen =
       "Should I?\n" + Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n") + "\nDone.\n";

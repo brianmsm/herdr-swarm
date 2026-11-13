@@ -40,7 +40,10 @@ export const DENY_PATTERN = new RegExp(
 const RECOMMENDED_OPTION = /\(recommended\)/iu;
 
 // Screen chrome to drop before looking for a trailing question.
-const CHROME = /^[\s─━═│┃╭╮╰╯┊⏵❯>·•\-_=]*$|^\s*(⏵⏵|✻|\? for shortcuts|esc to|ctrl\+)/iu;
+// Claude Code's own session survey ("● How is Claude doing this session? (optional)" and its
+// "1: Bad  2: Fine  3: Good  0: Dismiss") is chrome too: it is not the agent asking.
+const CHROME =
+  /^[\s─━═│┃╭╮╰╯┊⏵❯>·•\-_=]*$|^\s*(⏵⏵|✻|\? for shortcuts|esc to|ctrl\+|● how is claude doing|1: bad\b)/iu;
 // A question line, or an explicit recommended-option marker (any case: GSD Path writes
 // "(recommended)"). A numbered list alone is NOT a menu: agents end summaries with numbered
 // lists all the time (M3 false-positive fix).
