@@ -1318,7 +1318,14 @@ export async function startFakeHc(
     "hc-only/hc",
     `FAKE_HC_SOCKET="${socketPath}" exec "${process.execPath}" "${self}" cli "$@"`,
   );
-  shim("herdr-swarm", `exec "${process.execPath}" "${path.join(ROOT, "src", "cli.ts")}" "$@"`);
+  shim(
+    "herdr-swarm",
+    `exec "${process.execPath}" "${
+      process.env.HERDR_SWARM_TEST_BUNDLE === "1"
+        ? path.join(ROOT, "dist", "herdr-swarm.js")
+        : path.join(ROOT, "src", "cli.ts")
+    }" "$@"`,
+  );
 
   const cores = new Map<string, Core>();
   const hub = new EventHub();

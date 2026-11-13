@@ -7,7 +7,15 @@ import path from "node:path";
 import { oscReport } from "../src/osc.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-export const CLI = path.join(ROOT, "src", "cli.ts");
+/**
+ * The program the suites start: the source, or with `HERDR_SWARM_TEST_BUNDLE=1` the built
+ * bundle, which starts on a third of the CPU. CI sets it: its runner has two cores and the
+ * suites start the program hundreds of times.
+ */
+export const CLI =
+  process.env.HERDR_SWARM_TEST_BUNDLE === "1"
+    ? path.join(ROOT, "dist", "herdr-swarm.js")
+    : path.join(ROOT, "src", "cli.ts");
 export const FAKE_AGENT = path.join(ROOT, "test", "fake-agent.ts");
 
 export interface Sandbox {
