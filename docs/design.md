@@ -743,6 +743,11 @@ pass the warning on. It is worked out for every shepherd, GSD or not,
 within the enrich timeout, and a failure leaves it out. Members on
 other machines are not compared: a path there names another disk.
 
+`spawn` carries no such warning: a child starts in the shepherd's folder
+by default, so nearly every spawn would. The shepherd's rules say it
+once instead: children share one working tree, so give writers parts
+that do not overlap, or a git worktree each as `cwd`.
+
 `release` removes the label (`shepherd.release`, `herdr-swarm release
 <shepherd> <terminal>`, the MCP tool `release`, the mod's Release button)
 and produces `left`. It does nothing for a child: a child leaves by
@@ -1371,8 +1376,9 @@ as `triage`, and so to the user.
 Golden mode does answer a round when every question in it has a
 recommended option (`recommendedRound`): the agent's whole message is on
 screen, from its `⏺` line down to the template, it holds as many
-"(recommended)" marks as the template has lines, one per question, and
-the deny check passes over all of it. The reply is "Go with the
+"(recommended)" marks as the template has lines, each question (found by
+its template key, `3.` or `E2,`) holds one of its own, and the deny
+check passes over all of it. The reply is "Go with the
 recommended option for each question." (rule `golden-round`). Live, it
 answered the define phase's edge-case round; the round before was held
 back by the deny words ("no release" holds "release", and the check
@@ -1387,6 +1393,13 @@ next gap: read as no question, it made golden mode advance `/clear` and
 reply (`OWNER_TURN`) is now a question, and golden mode never replies
 while one is on screen, not even with a "(Recommended)" beside it: an
 approval is the owner's word.
+
+Only the agent's last message is read for a question (`lastMessageLines`:
+from the last `⏺` line on, the whole output when none is on screen).
+Live, golden mode replied "Go with the recommended option." to a prose
+question, the member answered, and the question, still on screen above
+that answer, drew the same reply a second time and then a false
+`prose-question` that woke the agent.
 
 ### Shepherd's decision log
 

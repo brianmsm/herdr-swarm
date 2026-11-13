@@ -61,7 +61,7 @@ const TEMPLATE_LINE = /^\s*[\w.-]{1,12}:\s*\S/u;
 /**
  * The agent's whole message holding a reply form, when the screen shows all of it (from its
  * `⏺` line down to the template) and every question in it has a recommended option: as many
- * "(recommended)" marks as template lines. Null otherwise: a message cut off at the top, a
+ * "(recommended)" marks as template lines, and one under each question's own head. Null otherwise: a message cut off at the top, a
  * question with no recommendation (GSD Path's "What should this milestone deliver?"), or a
  * template that is not one line per question.
  */
@@ -90,9 +90,30 @@ export function recommendedRound(screenText: string): string | null {
     if (!TEMPLATE_LINE.test(line)) return null;
     template.push(line);
   }
-  const message = lines.slice(start, form).join("\n");
-  const marks = message.match(/\(recommended\)/giu)?.length ?? 0;
-  return template.length > 0 && marks === template.length ? message : null;
+  if (template.length === 0) return null;
+  const body = lines.slice(start, form);
+  const message = body.join("\n");
+  const marks = (text: string): number => text.match(/\(recommended\)/giu)?.length ?? 0;
+  if (marks(message) !== template.length) return null;
+  // A count alone passes two marks on one question and none on another: each question, found
+  // by its template key (`3. Tests`, `- E2, empty name`), must hold a mark of its own.
+  const heads: number[] = [];
+  for (const line of template) {
+    const key = /^\s*([\w.-]{1,12}):/u.exec(line)?.[1] ?? "";
+    const head = new RegExp(`^\\s*(?:[-*•]\\s*)?${escapeRegExp(key)}\\s*[.,:)]`, "iu");
+    const from = (heads.at(-1) ?? -1) + 1;
+    const at = body.findIndex((ln, i) => i >= from && head.test(ln));
+    if (at < 0) return null;
+    heads.push(at);
+  }
+  for (let i = 0; i < heads.length; i++) {
+    if (marks(body.slice(heads[i], heads[i + 1]).join("\n")) === 0) return null;
+  }
+  return message;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
 /** What the policy needs to know about past actions for one repo. */
@@ -173,9 +194,22 @@ export function splitScreen(screenText: string): SplitScreen {
  * Only the output above the input box is considered (the footer and status
  * line are not output). Conservative: a false positive only routes to triage.
  */
+/**
+ * The output above the input box from the agent's last message on: Claude Code starts each
+ * message with `⏺`, and a question the agent asked before the user's answer, still on screen
+ * above it, is not the question now. The whole output when no `⏺` is on screen (another agent,
+ * or a message taller than the screen).
+ */
+export function lastMessageLines(screenText: string): string[] {
+  const lines = splitlines(splitScreen(screenText).output);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if ((lines[i] ?? "").trimStart().startsWith("⏺")) return lines.slice(i);
+  }
+  return lines;
+}
+
 export function endsWithQuestion(screenText: string, window = 12): boolean {
-  const { output } = splitScreen(screenText);
-  const lines = splitlines(output).map((ln) => ln.trimEnd());
+  const lines = lastMessageLines(screenText).map((ln) => ln.trimEnd());
   const meaningful = lines.filter((ln) => ln.trim() && !CHROME.test(ln));
   const tail = meaningful.slice(-window).join("\n");
   return QUESTION_TAIL.test(tail) || REPLY_FORM.test(tail) || OWNER_TURN.test(tail);
@@ -356,12 +390,8 @@ export function decide(view: TerminalView, step: NextStep, opts: DecideOptions =
   // A question comes first: it needs triage whatever the input box holds (the actuator deals
   // with the box if a reply is ever sent).
   if (screenText !== null && endsWithQuestion(screenText)) {
-    if (
-      golden &&
-      !OWNER_TURN.test(splitlines(splitScreen(screenText).output).slice(-15).join("\n"))
-    ) {
-      const { output } = splitScreen(screenText);
-      const tail = splitlines(output).slice(-15).join("\n");
+    if (golden && !OWNER_TURN.test(lastMessageLines(screenText).slice(-15).join("\n"))) {
+      const tail = lastMessageLines(screenText).slice(-15).join("\n");
       const excerpt = questionExcerpt(screenText) || "";
       if (REPLY_FORM.test(tail)) {
         // A round of questions: answered only when every question has a recommended option and

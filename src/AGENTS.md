@@ -28,7 +28,8 @@
   turns ACP's `configOptions` into `ConfigOption[]`; `findConfigOption`
   resolves `model`, `effort`, an id or a category to an option.
 - `stdin.ts`: `PromptReader`: PTY bytes to prompts; a bracketed paste is one
-  prompt.
+  prompt. `LineEditor`: the echo and line editing of a bridge that holds
+  its terminal in raw mode.
 - `osc.ts`: OSC 7501 status encoding, and a parser used by tests.
 - `handlers.ts`: ACP client handlers `fs/*` and `terminal/*`.
 - `ring.ts`: byte ring buffer.

@@ -321,6 +321,15 @@ describe("heuristic", () => {
     expect(decide(view(), step(), { screenText: missing, golden: true }).rule).toBe(
       "prose-question",
     );
+    // The count is right but one question has two marks and another none.
+    const lopsided = missing.replace(
+      "b: print Hello, world!",
+      "b (recommended): print Hello, world!",
+    );
+    expect(lopsided.match(/\(recommended\)/gu)).toHaveLength(4);
+    expect(recommendedRound(lopsided)).toBeNull();
+    // A template key with no question of that name in the message.
+    expect(recommendedRound(round3.replace("  E4: a\n", "  E9: a\n"))).toBeNull();
     // The message's start scrolled off: not answered, whatever it counts.
     expect(recommendedRound(round3.replace(/^⏺.*\n/mu, ""))).toBeNull();
     // A never-auto area anywhere in the round stops it.
@@ -367,6 +376,32 @@ describe("heuristic", () => {
     expect(decide(view(), step(), { screenText: marked, golden: true }).rule).toBe(
       "prose-question",
     );
+  });
+
+  it("only the agent's last message counts: an answered question above it is not a question", () => {
+    // Live, Claude Code 2.1.323: golden mode replied to the question, the member answered, and the
+    // question was still on screen above that answer. Before: replied a second time, then woke
+    // the agent with a prose-question.
+    const asked = [
+      "⏺ Should I keep the greeting lowercase?",
+      "  1. Keep it lowercase (Recommended)",
+      "  2. Capitalize it",
+      "✻ Brewed for 1s · done 3:00 AM",
+    ];
+    const answered = [
+      ...asked,
+      '❯ <hc from="t4r">Go with the recommended option.</hc>',
+      "⏺ Keeping the greeting lowercase. Since that's how it already is, there's nothing to change.",
+      "✻ Churned for 2s · done 3:00 AM",
+    ];
+    const box = `${SEP}\n❯ \n${SEP}\n${FOOTER}`;
+    const first = `${asked.join("\n")}\n${box}`;
+    const then = `${answered.join("\n")}\n${box}`;
+    expect(decide(view(), step(), { screenText: first, golden: true }).rule).toBe("golden-prose");
+    expect(endsWithQuestion(then)).toBe(false);
+    expect(decide(view(), step(), { screenText: then, golden: true }).action).toBe(ADVANCE);
+    // No ⏺ on screen (another agent, a tall message): the whole window, as before.
+    expect(endsWithQuestion("Shall I go on?\n✻ done\n")).toBe(true);
   });
 
   it("a question far above is ignored", () => {

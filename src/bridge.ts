@@ -52,7 +52,7 @@ import {
   type ShepherdEvent,
   type TurnSource,
 } from "./state.ts";
-import { PASTE_OFF, PASTE_ON, PromptReader } from "./stdin.ts";
+import { LineEditor, PASTE_OFF, PASTE_ON, PromptReader } from "./stdin.ts";
 import { VERSION } from "./version.ts";
 
 export type Permissions = "bypass" | "parent";
@@ -195,6 +195,8 @@ export class Bridge {
   private readonly md = new MarkdownStream(() => (process.stdout.columns || 80) - 1);
   /** `pretty`: the prompt mark is the last thing on the screen. */
   private promptShown = false;
+  /** stdin is a terminal in raw mode: the bridge echoes input itself, and gives the mode back at exit. */
+  private rawInput = false;
 
   private readonly shepherd: boolean;
   private watcher: Watcher | null = null;
@@ -1045,7 +1047,21 @@ export class Bridge {
     const reader = new PromptReader((text) => {
       if (!this.closing) this.enqueue(text, undefined, "stdin");
     });
-    process.stdin.on("data", (chunk: Buffer) => reader.feed(chunk));
+    // On a real terminal the bridge echoes what is typed itself (raw mode): the tty would
+    // print a paste's marks, `^[[200~`, around every prompt hc sends.
+    if (this.pretty && process.stdin.isTTY) {
+      const editor = new LineEditor();
+      process.stdin.setRawMode(true);
+      this.rawInput = true;
+      process.stdin.on("data", (chunk: Buffer) => {
+        const { echo, cooked, interrupt } = editor.feed(chunk);
+        if (echo && !this.closing && process.stdout.writable) process.stdout.write(echo);
+        if (cooked) reader.feed(cooked);
+        if (interrupt) void this.close("SIGINT");
+      });
+    } else {
+      process.stdin.on("data", (chunk: Buffer) => reader.feed(chunk));
+    }
     process.stdin.on("end", () => reader.end());
     process.stdin.on("error", () => {
       /* stdin gone; the socket still works */
@@ -1127,7 +1143,7 @@ export class Bridge {
     this.atLineStart = true;
   }
 
-  /** A prompt came from the keyboard: the tty echoed it after the mark, and its Enter ended the line. */
+  /** A prompt came from the keyboard: it was echoed after the mark, and its Enter ended the line. */
   private typed(): void {
     this.promptShown = false;
     this.atLineStart = true;
@@ -1271,6 +1287,13 @@ export class Bridge {
     this.terminals.killAll();
     this.server.broadcast("exit", { code, reason });
     this.raw(PASTE_OFF);
+    if (this.rawInput) {
+      try {
+        process.stdin.setRawMode(false);
+      } catch {
+        /* the terminal is gone */
+      }
+    }
     this.raw(oscClear());
     await this.server.close();
     this.removeToken();
