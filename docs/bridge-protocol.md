@@ -542,8 +542,9 @@ Rules:
 
 ## PTY behaviour
 
-- stdin: each line is a `prompt`. Empty lines are ignored. The tty echoes
-  typed lines, so the bridge does not print them again; prompts from
+- stdin: each line is a `prompt`. Empty lines are ignored. Typed lines
+  are echoed, by the tty or, on a real terminal, by the bridge itself
+  (below), so the bridge does not print them again; prompts from
   `--task` or the socket print as `> text`, and so does a shepherd's
   event turn.
 - Bracketed paste: the bridge enables it (`ESC [ ? 2004 h` after the
@@ -571,7 +572,13 @@ Rules:
   dim. A turn that ends with `end_turn` prints a blank line and no
   marker; any other stop reason prints a dim `-- <stopReason> --`. An
   idle bridge shows a prompt mark, `❯ `, which is erased when output
-  that is not typed follows. The styles and the link sequences are the
+  that is not typed follows. When stdin is a terminal too, the bridge
+  holds it in raw mode and echoes input itself (`LineEditor` in
+  `src/stdin.ts`): typed text, a paste as its text without the paste
+  marks the tty would print as `^[[200~`, and no other control sequence.
+  Backspace and Ctrl-U edit the line, Ctrl-C ends the bridge as SIGINT
+  does, arrows and other keys that send a sequence do nothing. The mode
+  is given back at exit. The styles and the link sequences are the
   bridge's own, added after the agent's text was stripped. Nothing reads
   this text: clients use the socket, and `read` of a bridge formats the
   transcript from its state.

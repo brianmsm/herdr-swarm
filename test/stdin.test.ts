@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { PASTE_END, PASTE_START, PromptReader } from "../src/stdin.ts";
+import { LineEditor, PASTE_END, PASTE_START, PromptReader } from "../src/stdin.ts";
 
 function reader(cap?: number): { prompts: string[]; r: PromptReader } {
   const prompts: string[] = [];
@@ -90,5 +90,57 @@ describe("PromptReader", () => {
     r.feed("no newline");
     r.end();
     expect(prompts.at(-1)).toBe("no newline");
+  });
+});
+
+describe("LineEditor", () => {
+  const prompts = (cooked: string): string[] => {
+    const out: string[] = [];
+    new PromptReader((t) => out.push(t)).feed(cooked);
+    return out;
+  };
+
+  it("echoes typed text and ends a line on Enter, once for a CR LF pair", () => {
+    const ed = new LineEditor();
+    expect(ed.feed("hi")).toEqual({ echo: "hi", cooked: "", interrupt: false });
+    expect(ed.feed("\r\n")).toEqual({ echo: "\n", cooked: "hi\n", interrupt: false });
+    expect(ed.feed("\n")).toEqual({ echo: "\n", cooked: "\n", interrupt: false });
+  });
+
+  it("edits the line with backspace and Ctrl-U", () => {
+    const ed = new LineEditor();
+    const a = ed.feed("abé\x7f\x7f\x7f\x7fxy\x15z\r");
+    expect(a.cooked).toBe("z\n");
+    // Three erased, a fourth backspace on an empty line does nothing, two more by Ctrl-U.
+    expect(a.echo).toBe(`abé${"\b \b".repeat(3)}xy${"\b \b".repeat(2)}z\n`);
+  });
+
+  it("shows a paste as its text, without the marks, and hands it on as one prompt", () => {
+    const ed = new LineEditor();
+    const a = ed.feed(`pre ${PASTE_START}one\r\ntwo\x1b[31m${PASTE_END}\r`);
+    expect(a.echo).toBe("pre one\ntwo[31m\n\n");
+    expect(a.echo).not.toContain("\x1b");
+    expect(prompts(a.cooked)).toEqual(["pre one\r\ntwo\x1b[31m"]);
+  });
+
+  it("holds a mark or a sequence split across chunks", () => {
+    const ed = new LineEditor();
+    let echo = "";
+    let cooked = "";
+    for (const part of ["\x1b[20", "0~ab", "c\x1b[2", "01~", "\x1b", "[A", "x\r"]) {
+      const r = ed.feed(part);
+      echo += r.echo;
+      cooked += r.cooked;
+    }
+    expect(echo).toBe("abc\nx\n");
+    expect(prompts(cooked)).toEqual(["abc", "x"]);
+  });
+
+  it("drops arrows and other control input, reports Ctrl-C, and joins split UTF-8", () => {
+    const ed = new LineEditor();
+    expect(ed.feed("a\x1b[Ab\x1bOc\x01\x03")).toEqual({ echo: "ab", cooked: "", interrupt: true });
+    const bytes = Buffer.from("é");
+    expect(ed.feed(bytes.subarray(0, 1)).echo).toBe("");
+    expect(ed.feed(bytes.subarray(1)).echo).toBe("é");
   });
 });
