@@ -39,6 +39,8 @@ function casesDir(cases: { id: string; question: string; label: string | null }[
     writeFileSync(join(dir, `${c.id}.json`), JSON.stringify(record));
   }
   writeFileSync(join(dir, "notes.json"), "not a case");
+  // A record of another shape: a case without screen text, and an id that is not its file's.
+  writeFileSync(join(dir, "odd.json"), JSON.stringify({ id: "elsewhere", case: {} }));
   return dir;
 }
 
