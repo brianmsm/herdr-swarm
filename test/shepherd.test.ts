@@ -971,6 +971,60 @@ describe("shepherd watcher with --gsd", () => {
     expect(plain.nextError).toBeUndefined();
   });
 
+  it("asks the rules off the queue: other members' events pass, the member's own wait their turn", async () => {
+    // The rules take a while for the first question, as a router can.
+    let release: () => void = () => undefined;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    const caps = new Caps();
+    let asked = 0;
+    const gsd: GsdAdvisor = {
+      caps,
+      next: async () => {
+        asked += 1;
+        if (asked === 1) await slow;
+        return suggestion({ fingerprint: `f${asked}` });
+      },
+    };
+    const w = await watch({ gsd });
+    const busy = await probe(w.me, ["--name", "busy"]);
+    const other = await probe(w.me, ["--name", "other"]);
+    tell(busy, "working");
+    tell(other, "working");
+    await until(() => w.watcher.working() === 2, "both at work");
+    tell(busy, "done");
+    await until(() => asked === 1, "the rules to be asked");
+    expect(w.watcher.settling()).toBe(true);
+
+    // Another member's news is not held up by it, and neither is an adoption.
+    tell(other, "error");
+    await w.next("error", other);
+    const stray = await probe();
+    expect(await w.watcher.adopt(stray)).toMatchObject({ terminal: stray, via: "adopted" });
+    expect(w.of("done", busy)).toEqual([]);
+
+    // The member's own later events wait behind its done.
+    tell(busy, "error");
+    await until(
+      () => w.watcher.members().find((m) => m.terminal === busy)?.status === "error",
+      "error",
+    );
+    await sleep(200);
+    expect(w.of("error", busy)).toEqual([]);
+
+    release();
+    const done = await w.next("done", busy);
+    expect(done.next).toMatchObject({ fingerprint: "f1" });
+    await w.next("error", busy);
+    const order = w.events.filter((e) => e.terminal === busy).map((e) => e.type);
+    expect(order.slice(order.indexOf("done"))).toEqual(["done", "error"]);
+    // It had moved on before the suggestion came: no advance is armed for its next turn.
+    tell(busy, "working");
+    await until(() => w.watcher.working() === 1, "busy at work again");
+    await sleep(200);
+    expect(caps.all()).toEqual([]);
+    await until(() => !w.watcher.settling(), "nothing on its way");
+  }, 20_000);
+
   it("keeps the done event when the advisor fails", async () => {
     const gsd = advisor(() => {
       throw new Error("router exploded");

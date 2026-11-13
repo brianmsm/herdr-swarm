@@ -988,6 +988,16 @@ reported that the GSD lines, which start past character 4000 of about
 5800, were truncated in its context. A failure is `nextError` on the event; the `done`
 is never held back for it.
 
+The rules are asked off the watcher's queue. They run `hc get`, git and a
+router, with 45 s to answer, and the watcher has one queue for every
+member's events: asked on it, one member's `done` held up the `blocked`,
+`error` and `exit` of all the others, and `adopt` and `release`, for as
+long as the rules took. Now the `done` waits for its suggestion in a
+per-member list, the member's own later events line up behind it so none
+overtakes it, and other members are not affected. A member that has
+moved on by the time the suggestion arrives still gets it on the event,
+but its next turn is not counted as that suggestion's advance.
+
 Suggestion only. #19 asked whether a rules-layer advance runs with no
 agent turn or reaches the agent as a suggestion it confirms. The answer
 here is the suggestion: nothing is typed into a member without a turn of
