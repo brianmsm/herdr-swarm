@@ -61,7 +61,7 @@ const TEMPLATE_LINE = /^\s*[\w.-]{1,12}:\s*\S/u;
 /**
  * The agent's whole message holding a reply form, when the screen shows all of it (from its
  * `⏺` line down to the template) and every question in it has a recommended option: as many
- * "(recommended)" marks as template lines. Null otherwise: a message cut off at the top, a
+ * "(recommended)" marks as template lines, and one under each question's own head. Null otherwise: a message cut off at the top, a
  * question with no recommendation (GSD Path's "What should this milestone deliver?"), or a
  * template that is not one line per question.
  */
@@ -90,9 +90,30 @@ export function recommendedRound(screenText: string): string | null {
     if (!TEMPLATE_LINE.test(line)) return null;
     template.push(line);
   }
-  const message = lines.slice(start, form).join("\n");
-  const marks = message.match(/\(recommended\)/giu)?.length ?? 0;
-  return template.length > 0 && marks === template.length ? message : null;
+  if (template.length === 0) return null;
+  const body = lines.slice(start, form);
+  const message = body.join("\n");
+  const marks = (text: string): number => text.match(/\(recommended\)/giu)?.length ?? 0;
+  if (marks(message) !== template.length) return null;
+  // A count alone passes two marks on one question and none on another: each question, found
+  // by its template key (`3. Tests`, `- E2, empty name`), must hold a mark of its own.
+  const heads: number[] = [];
+  for (const line of template) {
+    const key = /^\s*([\w.-]{1,12}):/u.exec(line)?.[1] ?? "";
+    const head = new RegExp(`^\\s*(?:[-*•]\\s*)?${escapeRegExp(key)}\\s*[.,:)]`, "iu");
+    const from = (heads.at(-1) ?? -1) + 1;
+    const at = body.findIndex((ln, i) => i >= from && head.test(ln));
+    if (at < 0) return null;
+    heads.push(at);
+  }
+  for (let i = 0; i < heads.length; i++) {
+    if (marks(body.slice(heads[i], heads[i + 1]).join("\n")) === 0) return null;
+  }
+  return message;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
 /** What the policy needs to know about past actions for one repo. */
