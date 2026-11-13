@@ -72,6 +72,25 @@ describe("triage", () => {
     );
   });
 
+  it("scrubs a secret under a longer name, in JSON, as a bearer token, and a key's body", () => {
+    for (const line of [
+      "GITHUB_TOKEN=abcd1234abcd",
+      "DB_PASSWORD=hunter22",
+      "client_secret: s3cr3tvalue",
+      "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENGbPxRfiCY",
+      '"password": "hunter22"',
+      "Authorization: Bearer abcdefgh.ijklmnop",
+      "stripe sk_live_abcdefghijklmnopqrstu",
+    ]) {
+      const out = scrub(line);
+      expect(out, line).toContain("[REDACTED]");
+      expect(out, line).not.toMatch(/hunter22|abcd1234|s3cr3t|wJalr|abcdefgh/);
+    }
+    const body = `${"A".repeat(64)}\n${"b".repeat(64)}\n${"C".repeat(40)}==\n-----END PRIVATE KEY-----`;
+    expect(scrub(`cat key.pem\n${body}`)).not.toContain("A".repeat(64));
+    expect(scrub("the tokens table has 4 rows")).toBe("the tokens table has 4 rows");
+  });
+
   it("reads a verdict, and says why it could not", () => {
     expect(
       parseVerdict('ok {"class": "credentials", "confidence": 1.4, "rationale": "a key"}', "x"),

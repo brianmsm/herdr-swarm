@@ -490,6 +490,34 @@ describe("golden policy", () => {
     expect(decide(view(), goldenStep(), { screenText: plain, golden: true }).action).toBe(TRIAGE);
   });
 
+  it("the never-auto words count wherever they sit in the last message", () => {
+    const sep = "─".repeat(40);
+    const options = Array.from({ length: 9 }, (_, i) => `${i + 1}. Option ${i + 1}\n`).join("\n");
+    const screen =
+      `⏺ How should I handle the production database?\n\n${options}\n` +
+      `10. Leave it (Recommended)\n\nWhich one?\n${sep}\n❯ \n${sep}\n`;
+    expect(decide(view(), goldenStep(), { screenText: screen, golden: true }).action).toBe(TRIAGE);
+    const calm = screen.replace("the production database", "the fixtures");
+    expect(decide(view(), goldenStep(), { screenText: calm, golden: true }).action).toBe(REPLY);
+  });
+
+  it("a short message that opens with a parenthesis is the agent's message, not a tool call", () => {
+    const sep = "─".repeat(40);
+    // The question was answered; the agent's next message must not send golden mode back to it.
+    const screen =
+      `⏺ Continue to plan 04? (Yes (Recommended) / Stop)\n\n❯ Go with the recommended option.\n\n` +
+      `⏺ Done (3 files changed).\n${sep}\n❯ \n${sep}\n`;
+    expect(decide(view(), goldenStep(), { screenText: screen, golden: true }).action).toBe(ADVANCE);
+    const tool = screen.replace("⏺ Done (3 files changed).", "⏺ Bash(git status)\n  ⎿ clean");
+    expect(decide(view(), goldenStep(), { screenText: tool, golden: true }).action).toBe(ADVANCE);
+  });
+
+  it("a screen that could not be read is no clean screen in golden mode", () => {
+    const d = decide(view(), goldenStep(), { screenText: null, golden: true });
+    expect([d.action, d.rule]).toEqual([TRIAGE, "no-screen"]);
+    expect(decide(view(), goldenStep(), { screenText: null }).action).toBe(ADVANCE);
+  });
+
   it("msg helpers", () => {
     const msg = "answer: Which fruit? (Apple · Banana (Recommended) · Cherry)";
     expect(menuQuestion(msg)).toBe("Which fruit?");
@@ -550,6 +578,15 @@ describe("deny pattern word boundaries", () => {
       "merged directly to main",
       "Push to main now?",
       "pushing directly to master",
+      // With an object between the verb and the branch, and the branch by its other names.
+      "Merge the phase branch into main (Recommended)",
+      "Push it to main",
+      "Commit to the main branch",
+      "Push to origin/main",
+      // Keys are credentials too.
+      "Use the existing API key (Recommended)",
+      "Add your SSH key",
+      "Paste the access key",
     ]) {
       expect(denyReason(text), text).not.toBeNull();
     }

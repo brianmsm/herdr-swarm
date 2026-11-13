@@ -253,6 +253,14 @@ describe("parse", () => {
     expect(plan(d)).toBe("submit the collected answers");
   });
 
+  it("an option called Submit is the review only under a tab bar", () => {
+    const single = REVIEW_SCREEN.split("\n")
+      .filter((l) => !l.includes("✔ Submit"))
+      .join("\n");
+    const d = parse(single);
+    if (d !== null) expect(isReview(d)).toBe(false);
+  });
+
   it("numbered output without a dialog is not a menu", () => {
     const sep = "─".repeat(40);
     expect(parse(`Plan:\n1. Build\n2. Test\n${sep}\n❯ \n${sep}\n`)).toBeNull();
