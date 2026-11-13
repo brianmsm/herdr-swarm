@@ -59,6 +59,10 @@ describe("registry", () => {
     expect(BUILTIN.agy?.args).toEqual(["acp"]);
     expect(BUILTIN.agy?.bypassMode).toBeUndefined();
     expect(BUILTIN.agy?.package).toBeUndefined();
+    // OpenCode: `opencode acp`, no bypass mode, the MCP SDK's 60 s per tool call.
+    expect(BUILTIN.opencode?.args).toEqual(["acp"]);
+    expect(BUILTIN.opencode?.bypassMode).toBeUndefined();
+    expect(BUILTIN.opencode?.mcpToolTimeout).toBe(60);
   });
 
   describe("user file", () => {

@@ -31,6 +31,7 @@ the panes, and at least one agent adapter:
 npm install -g @agentclientprotocol/claude-agent-acp   # Claude Code
 npm install -g @agentclientprotocol/codex-acp          # Codex
 curl -fsSL https://antigravity.google/cli/install.sh | bash   # Antigravity CLI (agy)
+npm install -g opencode-ai                            # OpenCode
 
 pnpm install
 script/install
@@ -122,6 +123,15 @@ on any device and takes the code you paste back. With no browser at all,
 set `GEMINI_API_KEY` and write `{"modelProvider":"gemini"}` to
 `~/.gemini/antigravity-cli/settings.json`. Antigravity's FAQ does not
 support `agy` inside a third-party coding agent under consumer plans.
+
+OpenCode (`opencode`, 1.17 or later) speaks ACP itself: the registry runs
+`opencode acp`. Log in once with `opencode auth login`; any provider it
+knows works, coding plans included (Z.AI, Kimi, MiMo and others). The
+pane's model chip lists every model of every provider you are logged in
+to; it has no effort option. Its mode picker holds OpenCode's agents
+(`build`, `plan`, your own), none of them a bypass, so in `--bypass` the
+bridge answers its permission requests. What it asks about is set by its
+own `permission` config.
 
 ## Herdr mods
 
@@ -908,7 +918,7 @@ changes; a template you edited is left as it is.
 
 ## Registry
 
-Built-in agents: `claude-acp`, `codex-acp`, `agy`. Override or add
+Built-in agents: `claude-acp`, `codex-acp`, `agy`, `opencode`. Override or add
 entries in `~/.config/herdr-swarm/agents.json` (or the file named by
 `HERDR_SWARM_CONFIG`; `XDG_CONFIG_HOME` is honoured). Fields merge over the
 built-in entry; `null` removes a field.
@@ -932,14 +942,14 @@ Entry fields: `command`, `args`, `env`, `package`, `install`, `bypassMode`,
 `mcp` (`false` keeps the swarm tools out of that agent's sessions),
 `mcpToolTimeout` (seconds the agent lets one MCP tool call run; the swarm
 `wait` then returns `settled: false` before it, as with the built-in
-`codex-acp` entry's 60).
+`codex-acp` and `opencode` entries' 60).
 
 Any CLI that speaks ACP on stdio can be an entry: give its command and
-the arguments that start its ACP mode (`opencode acp`, `kimi acp`,
-`qwen --acp`). The command is looked for on the `PATH` the agent gets
+the arguments that start its ACP mode (`kimi acp`, `qwen --acp`,
+`gemini --acp`). The command is looked for on the `PATH` the agent gets
 (the entry's `env.PATH` if it sets one), then in Homebrew, `/usr/local/bin`,
 `~/.local/bin` and node's own directory; a CLI installed elsewhere needs
-an absolute `command`. Only the three built-in agents are run against
+an absolute `command`. Only the four built-in agents are run against
 this bridge; check a new entry's permissions and `--bypass` behaviour
 before a shepherd depends on it.
 
