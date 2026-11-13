@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -103,8 +103,20 @@ describe("registry", () => {
       expect(findCommand("tool", env, [first])).toBeNull();
       // A command with a slash is never searched for.
       expect(findCommand("./tool", env, [second])).toBeNull();
-      // With the real fallback list, node is found through its own directory.
-      expect(findCommand("node", env)).toBe(path.join(path.dirname(process.execPath), "node"));
+      // With the real fallback list, node is found: in the first of those directories that
+      // has one (a machine may have a node in /usr/local/bin or Homebrew's too), and at the
+      // latest in its own.
+      const isExec = (file: string): boolean => {
+        try {
+          accessSync(file, constants.X_OK);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const nodes = fallbackDirs(env).map((d) => path.join(d, "node"));
+      expect(nodes.at(-1)).toBe(path.join(path.dirname(process.execPath), "node"));
+      expect(findCommand("node", env)).toBe(nodes.find(isExec));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
