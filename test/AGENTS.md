@@ -80,7 +80,8 @@
   `gsd-tools.cjs` in the sandbox home, `inputBoxArgv` as the member.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`, `util`: unit suites.
 - `mods.test.ts`: the code the mods copy from each other (`Connection`,
-  `call`, `configOption`, `spinner.svg`) is the same in every copy.
+  `call`, `configOption`, `spinner.svg`) is the same in every copy. Also:
+  `tools/mock-bridge.mjs` answers every method `src/bridge.ts` does.
 
 ## Conventions
 

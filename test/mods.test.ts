@@ -46,3 +46,18 @@ describe("the code the mods share", () => {
     expect(spinner("swarm")).toBe(spinner("acp"));
   });
 });
+
+describe("the mock bridge", () => {
+  it("answers every method the bridge does", () => {
+    const root = path.resolve(MODS, "..");
+    /** The `case "..."` labels of the request switch: from `case "hello"` to its `default:`. */
+    const methods = (file: string): string[] => {
+      const text = readFileSync(path.join(root, file), "utf8");
+      const from = text.indexOf('case "hello":');
+      const to = text.indexOf("default:", from);
+      expect(from, file).toBeGreaterThanOrEqual(0);
+      return [...text.slice(from, to).matchAll(/case "([a-z_.]+)":/g)].map((m) => m[1]!).sort();
+    };
+    expect(methods("tools/mock-bridge.mjs")).toEqual(methods("src/bridge.ts"));
+  });
+});
