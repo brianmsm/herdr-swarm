@@ -61,8 +61,15 @@ const RECHECK_TIMEOUT_MS = 180_000;
 /** Past the sibling's quiet time, so it reads as quiet. */
 const RECHECK_MARGIN_MS = 1_000;
 
-/** What a re-check found, for the member's `note` event. */
-export type GoldenNote = (terminal: string, what: { handled: string; next?: GsdNext }) => void;
+/**
+ * What a re-check found, for the member's `note` event: `handled` when it acted (a note that
+ * starts no turn), `next` alone when it did not (the agent is woken, as for a `done` with the
+ * same answer), `nextError` when the re-check failed.
+ */
+export type GoldenNote = (
+  terminal: string,
+  what: { handled?: string; next?: GsdNext; nextError?: string },
+) => void;
 
 /** Run `fn` after `ms`; the answer cancels it. */
 export type Timer = (fn: () => void, ms: number) => () => void;
@@ -129,6 +136,8 @@ export class Golden {
   private readonly quietAt = new Map<string, number | null>();
   /** S2 re-check: one timer per held member, by address; the value cancels it. */
   private readonly timers = new Map<string, () => void>();
+  /** S2 re-checks under way, by address: aborted when a new answer for the member comes. */
+  private readonly inflight = new Map<string, AbortController>();
   private notify: GoldenNote | null = null;
 
   constructor(opts: GoldenOptions) {
@@ -164,8 +173,18 @@ export class Golden {
     screenText: string | null,
     signal?: AbortSignal,
   ): Promise<GsdNext | null> {
-    // A new answer for the member replaces any re-check that was due.
+    // A new answer for the member replaces any re-check, due or under way: two acts never
+    // type into one terminal at once.
     this.cancel(info.address);
+    return this.decideAndAct(info, screenText, signal);
+  }
+
+  /** `next` without the cancel: a re-check's own answer must not abort itself. */
+  private async decideAndAct(
+    info: HcTerminal,
+    screenText: string | null,
+    signal?: AbortSignal,
+  ): Promise<GsdNext | null> {
     const next = await nextFor(info, {
       screenText,
       caps: this.opts.caps,
@@ -207,6 +226,8 @@ export class Golden {
   private cancel(terminal: string): void {
     this.timers.get(terminal)?.();
     this.timers.delete(terminal);
+    this.inflight.get(terminal)?.abort();
+    this.inflight.delete(terminal);
   }
 
   /** S2: ask about a held member again, the full path; tell the watcher what changed. */
@@ -218,36 +239,48 @@ export class Golden {
       this.arm(terminal, this.poll());
       return;
     }
+    // Aborted by `cancel`: a new answer for the member came while this one ran.
+    const mine = new AbortController();
+    this.inflight.set(terminal, mine);
+    try {
+      await this.recheckOnce(terminal, mine.signal);
+    } finally {
+      if (this.inflight.get(terminal) === mine) this.inflight.delete(terminal);
+    }
+  }
+
+  private async recheckOnce(terminal: string, cancelled: AbortSignal): Promise<void> {
     let info: HcTerminal;
     try {
       info = { ...(await this.opts.acts.get(terminal)), address: terminal };
     } catch {
       return; // gone
     }
-    if (info.status?.state !== "done") return; // it moved on: its own events take over
+    if (info.status?.state !== "done" || cancelled.aborted) return; // it moved on
     let screen: string | null = null;
     try {
       screen = await this.opts.acts.screen(terminal);
     } catch {
       /* the rules read a missing screen as such */
     }
+    if (cancelled.aborted) return;
+    const signal = AbortSignal.any([cancelled, AbortSignal.timeout(RECHECK_TIMEOUT_MS)]);
     let next: GsdNext | null;
     try {
-      next = await this.next(info, screen, AbortSignal.timeout(RECHECK_TIMEOUT_MS));
+      next = await this.decideAndAct(info, screen, signal);
     } catch (err) {
-      this.notify?.(terminal, {
-        handled: `re-check after the sibling hold failed: ${err instanceof Error ? err.message : String(err)}`,
-      });
+      if (!cancelled.aborted) {
+        this.notify?.(terminal, {
+          nextError: `re-check after a sibling hold failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
       return;
     }
-    if (next && isSiblingHold(next)) return; // still held: `next` armed the next look
-    if (!next) return;
-    const handled =
-      next.handled ??
-      (next.goldenError
-        ? `re-checked after the sibling hold; it tried and failed: ${next.goldenError}`
-        : `re-checked after the sibling hold; nothing done: ${next.action} (${next.rule})`);
-    this.notify?.(terminal, { handled, next });
+    // Replaced by a new answer: that one speaks for the member.
+    if (cancelled.aborted) return;
+    if (!next || isSiblingHold(next)) return; // still held: the next look is armed
+    // Acted: a note. Did not: the answer alone, which wakes the agent as a `done` would.
+    this.notify?.(terminal, next.handled ? { handled: next.handled, next } : { next });
   }
 
   private async advance(terminal: string, next: GsdNext, stopped: () => boolean): Promise<void> {

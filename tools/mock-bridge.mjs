@@ -555,7 +555,7 @@ const ROUND = [
     () => {
       // As a --golden shepherd's S2 re-check reports it: the sibling went quiet, mock-3 was advanced.
       const next = { workflow: "core", root: "/home/me/demo", phase: "04", situation: "executing", action: "advance", rule: "advance", reason: "Phase 4 of 7 · executing", command: "/gsd-progress --next", clear: "/clear", handled: "advanced: /clear, then /gsd-progress --next" };
-      addEvent("note", "mock-3", { handled: next.handled, next });
+      addEvent("note", "mock-3", { reason: "re-checked after a sibling hold", handled: next.handled, next });
     },
   ],
   [3000, () => removeMember("mock-3", "exit", { reason: "killed", exitCode: 1 })],

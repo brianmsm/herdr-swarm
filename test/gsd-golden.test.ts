@@ -358,7 +358,7 @@ describe("golden mode, S2 re-check", () => {
   it("asks again when the sibling goes quiet, acts, and says so in a note", async () => {
     const a = held();
     const t = timers();
-    const notes: { terminal: string; handled: string }[] = [];
+    const notes: { terminal: string; handled?: string }[] = [];
     const g = golden(a, { timer: t });
     g.attach((terminal, what) => notes.push({ terminal, handled: what.handled }));
     const n = await g.next(member(), CLEAN_SCREEN);
@@ -379,9 +379,9 @@ describe("golden mode, S2 re-check", () => {
   it("polls a busy sibling every minute and stays quiet while the hold holds", async () => {
     const a = held({ busy: true });
     const t = timers();
-    const notes: string[] = [];
+    const notes: unknown[] = [];
     const g = golden(a, { timer: t });
-    g.attach((_t, what) => notes.push(what.handled));
+    g.attach((_t, what) => notes.push(what));
     await g.next(member(), CLEAN_SCREEN);
     expect(t.due.map((d) => d.ms)).toEqual([RECHECK_POLL_MS]);
     await fire(t);
@@ -437,10 +437,10 @@ describe("golden mode, S2 re-check", () => {
     expect(t.due).toEqual([]);
   });
 
-  it("an answer that is no longer the hold goes out as a note, without acting further", async () => {
+  it("an answer that is no longer the hold goes out without handled, to wake the agent", async () => {
     const a = held({ busy: true });
     const t = timers();
-    const notes: { handled: string; rule?: string }[] = [];
+    const notes: { handled?: string; rule?: string }[] = [];
     const branch = { name: "main" };
     const g = golden(a, { timer: t, d: project(branch) });
     g.attach((_t, what) => notes.push({ handled: what.handled, rule: what.next?.rule }));
@@ -449,12 +449,42 @@ describe("golden mode, S2 re-check", () => {
     a.list = async () => [];
     await fire(t);
     expect(a.calls).toEqual([]);
-    expect(notes).toEqual([
-      {
-        handled: "re-checked after the sibling hold; nothing done: inbox (branch-moved)",
-        rule: "branch-moved",
-      },
-    ]);
+    expect(notes).toEqual([{ handled: undefined, rule: "branch-moved" }]);
     expect(t.due).toEqual([]);
+  });
+
+  it("a new answer for the member stops a re-check under way: no more keys, no note", async () => {
+    const a = held({ busy: true });
+    const t = timers();
+    const notes: unknown[] = [];
+    // The re-check's /clear hangs until we let it go: a new done arrives meanwhile.
+    let letGo: () => void = () => undefined;
+    let clearing = false;
+    a.command = async (term, text) => {
+      a.calls.push(`command ${term} ${text}`);
+      if (text === "/clear" && !clearing) {
+        clearing = true;
+        await new Promise<void>((r) => (letGo = r));
+        return { started: false };
+      }
+      return { started: true };
+    };
+    const g = golden(a, { timer: t });
+    g.attach((_t, what) => notes.push(what));
+    await g.next(member(), CLEAN_SCREEN);
+    a.list = async () => [];
+    const due = t.due.shift()!;
+    due.fire();
+    for (let i = 0; i < 50 && !clearing; i++) await new Promise((r) => setImmediate(r));
+    expect(clearing).toBe(true);
+    // The member's own done: its answer replaces the re-check (here it is still mid-/clear).
+    const fresh = g.next(member(), CLEAN_SCREEN);
+    letGo();
+    await fresh;
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    // One /clear from the re-check, then the new answer's own /clear and command; the re-check
+    // pressed nothing after its /clear, and said nothing.
+    expect(a.calls.filter((c) => c === "command t9 /gsd-progress --next")).toHaveLength(1);
+    expect(notes).toEqual([]);
   });
 });

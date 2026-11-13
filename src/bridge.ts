@@ -671,6 +671,10 @@ export class Bridge {
       halted: () => this.closing || this.store.state.shepherd?.paused === true,
       closing: () => this.closing,
       self: this.terminalId,
+      // Tests shorten the S2 re-check's poll; nothing else sets it.
+      ...(Number(process.env.HERDR_SWARM_RECHECK_MS) > 0
+        ? { recheckPollMs: Number(process.env.HERDR_SWARM_RECHECK_MS) }
+        : {}),
     });
     return {
       caps,

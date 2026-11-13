@@ -1269,9 +1269,14 @@ same `next` a `done` gets, so the guards, the caps, the branch pin,
 Stop and a time limit all apply. When it finds the same hold, nothing is
 said and the next look is armed. Anything else goes out as a `note`
 event of the member through `GsdAdvisor.attach`, the watcher's one new
-hook: `advanced: ...` when it acted, or `re-checked after the sibling
-hold; nothing done: <action> (<rule>)` for a gate, a cap or a moved
-branch, and the timer ends. A note goes through the member's own queue,
+hook, with `reason` "re-checked after a sibling hold", and the timer
+ends. When it acted the note has `handled` and starts no turn. When it
+did not (a gate, a cap, a moved branch, a failed act) it has the answer
+and no `handled`, so it wakes the agent as a `done` with the same answer
+would: a member that needs the user must not wait unseen behind a note
+(shakefu's review of #49). A new answer for the member, from its own
+`done`, aborts a re-check under way, between keys, and that re-check
+says nothing: two acts never type into one terminal. A note goes through the member's own queue,
 behind a `done` still waiting on the rules, and a cap in it holds the
 member as a `done`'s would. The timer also ends when the member is gone
 or no longer `done` (its own events take over), on `forget`, and when a

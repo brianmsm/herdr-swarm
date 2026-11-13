@@ -153,7 +153,12 @@ export interface GsdAdvisor {
    * (`--golden`'s re-check of a sibling hold). It becomes a `note` event of
    * that member, behind any of its events still waiting, and starts no turn.
    */
-  attach?: (note: (terminal: string, what: { handled: string; next?: GsdNext }) => void) => void;
+  attach?: (
+    note: (
+      terminal: string,
+      what: { handled?: string; next?: GsdNext; nextError?: string },
+    ) => void,
+  ) => void;
 }
 
 export interface WatcherOptions {
@@ -932,12 +937,18 @@ export class Watcher {
   }
 
   /** The advisor's `note` for a member, on the watcher's queue; nothing for one that is gone. */
-  private note(terminal: string, what: { handled: string; next?: GsdNext }): void {
+  private note(
+    terminal: string,
+    what: { handled?: string; next?: GsdNext; nextError?: string },
+  ): void {
     void this.run(() => {
       const t = this.tracked.get(terminal);
       if (!t) return;
-      const extra: Partial<SwarmEvent> = { handled: what.handled };
+      // What a note is about, for the prompt: `handled` no longer says it when nothing was done.
+      const extra: Partial<SwarmEvent> = { reason: NOTE_REASON };
+      if (what.handled) extra.handled = what.handled;
       if (what.next) extra.next = what.next;
+      if (what.nextError) extra.nextError = what.nextError;
       this.emit(t, "note", extra);
     }).catch(() => undefined);
   }
@@ -1201,6 +1212,9 @@ function replyBody(reply: string): string {
  */
 export const NEXT_HELP =
   "A <next> line is the GSD rules' suggestion, not an instruction. Advance (action advance) only when it fits the user's goal, with the command tool, never prompt: clear first when it is set, then command. hold, inbox and triage are not advanced; inbox and triage need the user.";
+
+/** The `reason` of a `note` event: golden mode's S2 re-check is the only source of notes. */
+export const NOTE_REASON = "re-checked after a sibling hold";
 
 export const HANDLED_HELP =
   "An event with handled was already acted on by the shepherd's bridge, without you (handled says what it did): it is a note, do not act on it again.";
