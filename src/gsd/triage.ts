@@ -21,6 +21,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { Runner } from "./io.ts";
+import { errorMessage } from "../util.ts";
 
 export const CLASSES = [
   "routine_continue",
@@ -134,7 +135,7 @@ export function parseVerdict(raw: string, backend: string): Verdict {
   try {
     obj = JSON.parse(m[0]) as Record<string, unknown>;
   } catch (err) {
-    return bad(`bad JSON: ${err instanceof Error ? err.message : String(err)}`);
+    return bad(`bad JSON: ${errorMessage(err)}`);
   }
   const cls = String(obj.class ?? "").trim();
   if (!(CLASSES as readonly string[]).includes(cls)) return bad(`unknown class "${cls}"`);
@@ -240,7 +241,7 @@ export function chainBackend(backends: TriageBackend[]): TriageBackend {
         try {
           return await b.complete(prompt, signal);
         } catch (err) {
-          errors.push(`${b.name}: ${err instanceof Error ? err.message : String(err)}`);
+          errors.push(`${b.name}: ${errorMessage(err)}`);
         }
       }
       throw new Error(`all triage backends failed: ${errors.join(" | ")}`);
@@ -305,7 +306,7 @@ export async function classify(
       confidence: 0,
       rationale: "",
       backend: backend.name,
-      error: `backend failed: ${err instanceof Error ? err.message : String(err)}`,
+      error: `backend failed: ${errorMessage(err)}`,
     };
   }
 }
