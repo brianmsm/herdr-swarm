@@ -134,7 +134,7 @@ describe("script/install-remote", () => {
       "command: herdr-swarm run claude-acp --shepherd",
     );
     expect(readFileSync(path.join(templates, "claude-tui.md"), "utf8")).toContain(
-      "command: claude\n",
+      "command: claude --name swarm-worker\n",
     );
     // The wrapper runs the installed bundle with that home.
     const version = await execFileAsync(wrapper, ["--version"], {
@@ -176,6 +176,32 @@ describe("script/install-remote", () => {
     expect(again.stdout).not.toContain("templates/");
     expect(again.stdout).toContain('"name"');
     await expect(execFileAsync(SCRIPT, [], { env, cwd: ROOT })).rejects.toMatchObject({ code: 2 });
+  }, 60_000);
+
+  it("replaces a template there that is still an earlier shipped version, and keeps an edited one", async () => {
+    const lab = fake.machine("lab");
+    const templates = path.join(lab.home, ".config", "herdr-core", "templates");
+    mkdirSync(templates, { recursive: true });
+    const rel = "templates/claude-tui.md";
+    const { stdout: revs } = await execFileAsync("git", ["log", "--format=%H", "--", rel], {
+      cwd: ROOT,
+    });
+    const first = revs.trim().split("\n").at(-1)!;
+    const { stdout: shipped } = await execFileAsync("git", ["show", `${first}:${rel}`], {
+      cwd: ROOT,
+    });
+    const now = readFileSync(path.join(ROOT, rel), "utf8");
+    // The file's first committed version differs from today's, or there is nothing to tell apart.
+    expect(shipped).not.toBe(now);
+    writeFileSync(path.join(templates, "claude-tui.md"), shipped);
+    const edited = `${now}\nAnd one line of my own.\n`;
+    writeFileSync(path.join(templates, "shepherd.md"), edited);
+
+    const { stdout } = await execFileAsync(SCRIPT, ["lab"], { env, cwd: ROOT, ...BIG });
+    expect(stdout).toContain("updated lab:~/.config/herdr-core/templates/claude-tui.md");
+    expect(readFileSync(path.join(templates, "claude-tui.md"), "utf8")).toBe(now);
+    expect(stdout).not.toContain("templates/shepherd.md");
+    expect(readFileSync(path.join(templates, "shepherd.md"), "utf8")).toBe(edited);
   }, 60_000);
 
   it("warns when the core on a Mac is outside the GUI session, and skips the check elsewhere", async () => {

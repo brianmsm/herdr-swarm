@@ -708,8 +708,8 @@ script/install-remote <machine>
 
 It finds that machine's node through a login shell, writes the bundle to
 `~/.local/lib/herdr-swarm/`, a wrapper pinning that node to
-`~/.local/bin/herdr-swarm`, and the role templates it does not have, all
-with `hc file write --on`, and ends by running `herdr-swarm agents
+`~/.local/bin/herdr-swarm`, and the role templates it does not have or
+has in an earlier shipped version, all with `hc file write --on`, and ends by running `herdr-swarm agents
 --json` there. Idempotent. When hc cannot reach the machine, the script
 stops with hc's message. A machine without herdr-swarm is remembered for
 the process: its bridges are driven through hc (`hc send`, `hc wait`,
@@ -831,7 +831,8 @@ name is there so Claude Code opens a session and not its agents view,
 which it does for a bare `claude` where that is the default), for a
 shepherd or
 any agent that wants a TUI child. `script/install` copies the ones you do
-not have yet.
+not have yet, and replaces one you never edited when the shipped version
+changes; a template you edited is left as it is.
 
 ## Registry
 

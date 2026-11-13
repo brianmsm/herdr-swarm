@@ -174,7 +174,10 @@ frontmatter `name`, `description`, `command`; the body is the role prompt.
 `hc run <name> "<task>"` starts the command and types the body plus the
 task as the first message. The repo ships examples in `templates/` with
 `command: herdr-swarm run claude-acp`; `script/install` copies the ones
-that are not yet present. Because hc pastes the first message as one
+that are not yet present and replaces one that is still an earlier
+shipped version (identical to a committed version of the file, so never
+edited); a template that differs from every shipped version is the
+user's own and stays. Because hc pastes the first message as one
 block, the bridge enables bracketed paste and treats a paste as one
 prompt.
 
@@ -386,8 +389,8 @@ wait` would sit out a first turn already running). A template spawn
   local socket.
 - `script/install-remote <m>` puts herdr-swarm there: node found through
   a login shell (`hc exec --on m -- sh -lc`), the bundle, a wrapper
-  pinning that node and the missing templates written with `hc file
-write --on`. The registry looks for a bare command off PATH in
+  pinning that node and the templates (missing ones, and ones that are
+  still an earlier shipped version) written with `hc file write --on`. The registry looks for a bare command off PATH in
   `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and node's own
   directory, here and in the bridge there.
 - Verification: the fake hc simulates one machine (`--on`, prefixed

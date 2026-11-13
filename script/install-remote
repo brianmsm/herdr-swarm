@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Install herdr-swarm on an hc machine (`hc machine ls`): the bundle, a
 # wrapper that pins that machine's node, and the role templates it does not
-# have yet. Idempotent. Needs hc here with the machine added, and node there
+# have yet or has in an earlier shipped version. Idempotent. Needs hc here with the machine added, and node there
 # on the login PATH. Ends by running `herdr-swarm agents --json` there.
 set -eu
 cd "$(dirname "$0")/.."
@@ -117,19 +117,30 @@ printf '#!/bin/sh\nexec "%s" "$HOME/%s" "$@"\n' "$node_bin" "$lib" |
 exec_there chmod 755 "$bin"
 echo "installed $machine:~/$bin -> $node_bin ~/$lib"
 
-# Role templates, only the ones missing there: an existing file is the user's own.
+# Role templates: a missing one is written, and one that is still an earlier
+# shipped version is replaced; any other existing file is the user's own and
+# stays (script/lib-templates.sh).
+. "$repo/script/lib-templates.sh"
 templates=".config/herdr-core/templates"
 have="$(exec_there sh -c "ls $templates 2>/dev/null || true")"
+there="$(mktemp)"
+trap 'rm -f "$there"' EXIT
 for tpl in "$repo"/templates/*.md; do
   [ -f "$tpl" ] || continue
   name="$(basename "$tpl")"
+  did=installed
   case "
 $have
 " in *"
 $name
-"*) continue ;; esac
+"*)
+    hc file read --on "$machine" "$templates/$name" > "$there" 2> /dev/null || continue
+    [ "$(template_status "$there" "$tpl")" = older ] || continue
+    did=updated
+    ;;
+  esac
   hc file write --on "$machine" "$templates/$name" < "$tpl" > /dev/null
-  echo "installed $machine:~/$templates/$name"
+  echo "$did $machine:~/$templates/$name"
 done
 
 # On macOS the core and its holder (`hc hold`, which opens its terminals) must

@@ -18,7 +18,7 @@
   draft, for the `command` tests.
 - `fake-hc.ts`: `startFakeHc`: an in-process fake herdr-core plus the `hc`
   shim it writes into the sandbox's `bin/`. Simulates terminals, labels,
-  templates and machines (`--on`, `machine/tX`, `exec`, `file write`,
+  templates and machines (`--on`, `machine/tX`, `exec`, `file read`, `file write`,
   `machine ls`), with and without herdr-swarm installed there. A template
   program that reports no status within `fake.settings.statusWaitMs` gets
   `first_message: {sent: false, reason}` and never its first message.

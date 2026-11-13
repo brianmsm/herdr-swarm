@@ -41,13 +41,19 @@ done
 # puts the swarm board on the right (see script/dock-swarm). Once.
 script/dock-swarm
 
-# Role templates for `hc run <name> "<task>"`. Only missing ones are copied:
-# an existing file is the user's own version.
+# Role templates for `hc run <name> "<task>"`. A missing one is copied, and
+# one that is still an earlier shipped version is replaced; any other
+# existing file is the user's own version and stays (script/lib-templates.sh).
+. "$repo/script/lib-templates.sh"
 mkdir -p "$HOME/.config/herdr-core/templates"
 for tpl in "$repo"/templates/*.md; do
   [ -f "$tpl" ] || continue
   dest="$HOME/.config/herdr-core/templates/$(basename "$tpl")"
-  [ -e "$dest" ] && continue
-  cp "$tpl" "$dest"
-  echo "installed $dest"
+  if [ ! -e "$dest" ]; then
+    cp "$tpl" "$dest"
+    echo "installed $dest"
+  elif [ "$(template_status "$dest" "$tpl")" = older ]; then
+    cp "$tpl" "$dest"
+    echo "updated $dest"
+  fi
 done

@@ -835,11 +835,23 @@ class Core {
     return { stdout: Buffer.concat(out).toString("utf8"), code: 0 };
   }
 
-  /** `hc file write [--json] <path>`: stdin becomes the file, under this machine's home when relative. */
+  /**
+   * `hc file write [--json] <path>`: stdin becomes the file, under this machine's
+   * home when relative. `hc file read <path>` prints the file as it is.
+   */
   private file(flags: Flags, stdin: string | undefined): string {
     const [sub, target] = flags.rest;
-    if (sub !== "write" || !target) throw new FakeError("usage", "the fake hc only has file write");
+    if ((sub !== "write" && sub !== "read") || !target) {
+      throw new FakeError("usage", "the fake hc only has file read and file write");
+    }
     const file = path.isAbsolute(target) ? target : path.join(this.home, target);
+    if (sub === "read") {
+      try {
+        return readFileSync(file, "utf8");
+      } catch {
+        throw new FakeError("not_found", `no file ${file}`);
+      }
+    }
     mkdirSync(path.dirname(file), { recursive: true });
     const data = stdin ?? "";
     writeFileSync(file, data);
