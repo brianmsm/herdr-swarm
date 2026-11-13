@@ -232,9 +232,10 @@ describe("shepherd bridge", () => {
     expect(s.hello.bridge).toMatchObject({ shepherd: true, terminal: s.me });
     expect(s.hello.state.shepherd).toEqual({ paused: false, members: [], pending: 0, events: [] });
     expect(fake.get(s.me)!.labels["herdr.swarm.role"]).toBe("shepherd");
-    // One process per filter, started once the session was ready.
+    // One process per filter (its children, its label, its label on other machines),
+    // started once the session was ready.
     await until(
-      () => fake.eventStreams().filter((a) => a.join(" ").includes(s.me)).length === 2,
+      () => fake.eventStreams().filter((a) => a.join(" ").includes(s.me)).length === 3,
       "the event streams",
     );
 

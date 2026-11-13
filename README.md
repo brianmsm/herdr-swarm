@@ -439,8 +439,11 @@ or unknown terminal, a terminal that belongs to another live
 shepherd, as its child or by its label, and a terminal the GSD
 supervisor drives (`shepherd=auto`). `release` removes the label (`--json`: `null`) and does nothing
 for a child or a terminal that is not a member. Each fails with
-`<terminal> is not a shepherd` on anything else. A shepherd takes
-terminals of its own machine only (`lab/t9` for `lab/t7`). Pause and
+`<terminal> is not a shepherd` on anything else. A shepherd adopts
+terminals of its own machine and of the machines hc has added there
+(`herdr-swarm adopt t7 lab/t9`); the label on such a member is
+`t7@<the shepherd's host name>`. A shepherd that itself runs on another
+machine (`lab/t7`) is handed terminals of that machine only. Pause and
 resume go through `ctl`.
 
 ### `herdr-swarm mcp`
