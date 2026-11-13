@@ -825,8 +825,11 @@ the tests, report) and `researcher` (answer from code and docs, no edits),
 each running `herdr-swarm run claude-acp`; `shepherd`
 (`herdr-swarm run claude-acp --shepherd`: break the goal down, spawn or
 adopt agents, act on their events, report to the user), whose task is the
-goal; and `claude-tui` (`claude`: a plain Claude Code worker in its own
-terminal that reports to its parent with `hc send`), for a shepherd or
+goal; and `claude-tui` (`claude --name swarm-worker`: a plain Claude Code
+worker in its own terminal that reports to its parent with `hc send`; the
+name is there so Claude Code opens a session and not its agents view,
+which it does for a bare `claude` where that is the default), for a
+shepherd or
 any agent that wants a TUI child. `script/install` copies the ones you do
 not have yet.
 
