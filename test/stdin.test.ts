@@ -105,6 +105,11 @@ describe("LineEditor", () => {
     expect(ed.feed("hi")).toEqual({ echo: "hi", cooked: "", interrupt: false });
     expect(ed.feed("\r\n")).toEqual({ echo: "\n", cooked: "hi\n", interrupt: false });
     expect(ed.feed("\n")).toEqual({ echo: "\n", cooked: "\n", interrupt: false });
+    // The line under way, for a prompt mark drawn again after other output took the line.
+    ed.feed("rm -rf bu");
+    expect(ed.text).toBe("rm -rf bu");
+    ed.feed("\r");
+    expect(ed.text).toBe("");
   });
 
   it("edits the line with backspace and Ctrl-U", () => {

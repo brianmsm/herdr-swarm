@@ -370,6 +370,29 @@ describe("swarm library", () => {
     }
   });
 
+  it("kills through hc a bridge that takes the connection and never answers", async () => {
+    // A stopped bridge process: the kernel still completes the connection.
+    const sockets: net.Socket[] = [];
+    const server = net.createServer((socket) => sockets.push(socket));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as net.AddressInfo).port;
+    const started = await fake.run(
+      ["sleep", "60"],
+      ["--no-notify", "--label", "herdr.swarm=acp", "--label", `herdr.swarm.port=${port}`],
+      "t1",
+    );
+    const terminal = started.address as string;
+    mkdirSync(path.join(fake.home, ".herdr", "swarm"), { recursive: true });
+    writeFileSync(path.join(fake.home, ".herdr", "swarm", `${terminal}.token`), "scripted\n");
+    try {
+      await kill(terminal, false);
+      expect(fake.get(terminal)!.state).toBe("finished");
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      server.close();
+    }
+  }, 30_000);
+
   it("stops the other waiters when one of them fails", async () => {
     // A terminal that reports working for as long as it lives, driven through hc.
     const busy = [
@@ -520,6 +543,8 @@ describe("swarm library", () => {
           `^${address}: the agent exited before it was ready \\(${reason}\\)\nherdr-swarm `,
         ),
       );
+      // The failure names the terminal it left: an MCP server outside hc keeps it as its own.
+      await expect(pending).rejects.toMatchObject({ terminal: address });
       for (let i = 0; i < 50 && fake.get(address)!.state !== "finished"; i++) await sleep(100);
       expect(fake.get(address)!.state).toBe("finished");
     }

@@ -1635,7 +1635,7 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
 
 ## Decisions
 
-- TypeScript, Node >= 22, pnpm, ESM, one bundled `dist/herdr-swarm.js`.
+- TypeScript, Node >= 22.4, pnpm, ESM, one bundled `dist/herdr-swarm.js`.
 - Repo `shakefu/herdr-swarm`; binary installed to `~/.local/bin`; the mod
   installed to `~/.config/herdr-app/mods/acp`.
 - MIT license.

@@ -240,8 +240,9 @@ The full `ConfigOption[]` (below), sent whenever it changes: after a
 `config.set`, after a `set_mode` or the agent's `current_mode_update`
 moved the `mode` option, and after the agent's own `config_option_update`
 (which also passes through as an `update`). Not sent for the options
-`session/new` listed, nor for `--model` and `--effort` at the start: both
-are in the state before the session is published.
+`session/new` listed. `--model` and `--effort` are set before the session
+is published; a client that said `hello` before that sees a `config` for
+each, while `sessionId` is still null.
 
 ### `shepherd.event {event}`
 
@@ -627,8 +628,10 @@ Rules:
 
 `app` is the registry name.
 
-With several permissions held, answering one reports `blocked` again with
-the title of the oldest still held; `working` returns when none is.
+With several permissions held the message is the title of the oldest,
+then ` (+N more)`: it changes whenever the set does (a request added or
+answered), so a reader that compares messages hears of a second request
+with the same title. `working` returns when none is held.
 
 A shepherd replaces the two "turn ends" rows and adds three. "Quiet"
 means no member has status `working`, no event is buffered and none is on

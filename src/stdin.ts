@@ -149,6 +149,11 @@ export class LineEditor {
   /** The last character was `\r`: a `\n` right after it is the same Enter. */
   private afterCr = false;
 
+  /** The line under way: what a prompt mark drawn again must show after it. */
+  get text(): string {
+    return this.line.join("");
+  }
+
   feed(chunk: Buffer | string): Edited {
     this.pending += typeof chunk === "string" ? chunk : this.decoder.write(chunk);
     const res: Edited = { echo: "", cooked: "", interrupt: false };

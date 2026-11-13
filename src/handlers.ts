@@ -148,7 +148,16 @@ export class TerminalManager {
   }
 
   private signal(term: Terminal, sig: NodeJS.Signals): void {
-    if (term.exit) return;
+    if (term.exit) {
+      // The command ended; what it left in its process group (`server & echo started`) has
+      // not. The group's id stays taken while a member lives, and is no one's once none does.
+      try {
+        if (process.platform !== "win32" && term.child.pid) process.kill(-term.child.pid, sig);
+      } catch {
+        /* no member left */
+      }
+      return;
+    }
     try {
       if (process.platform !== "win32" && term.child.pid) process.kill(-term.child.pid, sig);
       else term.child.kill(sig);

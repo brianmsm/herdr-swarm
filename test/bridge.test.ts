@@ -387,8 +387,8 @@ describe("bridge", () => {
     await c.call("prompt", { text: "ping" });
     const titled = (title: string) => (s: { state: string; msg?: string }) =>
       s.state === "blocked" && s.msg === title;
-    // The status names the request that arrived last.
-    await c.notification("status", titled("Fake tool"));
+    // The status names the oldest request held and counts the rest.
+    await c.notification("status", titled("Second tool (+1 more)"));
     const pending = ((await c.call("state")) as State).pendingPermissions;
     expect(pending.map((p) => p.toolCall.title)).toEqual(["Second tool", "Fake tool"]);
 
@@ -399,6 +399,10 @@ describe("bridge", () => {
       kind: "permission",
       msg: "Second tool",
     });
+    // The message changed with the set: a shepherd comparing messages hears of each change.
+    expect(
+      c.notifications("status").filter((s) => (s as { state: string }).state === "blocked"),
+    ).toHaveLength(3);
     await c.call("answer_permission", { requestId: pending[0]!.requestId, optionId: "allow" });
     expect((await c.notification("turn.end")).params).toEqual({ turn: 1, stopReason: "end_turn" });
     c.end();
