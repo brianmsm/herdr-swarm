@@ -122,7 +122,7 @@ export function normalizeConfig(options: SessionConfigOption[] | null | undefine
  * id, then as a category.
  */
 export function findConfigOption(config: ConfigOption[], key: string): ConfigOption | undefined {
-  const category = CONFIG_ALIASES[key];
+  const category = Object.hasOwn(CONFIG_ALIASES, key) ? CONFIG_ALIASES[key] : undefined;
   return (
     (category ? config.find((o) => o.category === category) : undefined) ??
     config.find((o) => o.id === key) ??

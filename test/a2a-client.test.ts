@@ -274,6 +274,9 @@ describe("remotes", () => {
       /unknown remote "zzz" \(known: a, b, c\)/,
     );
     expect(() => resolveRemote("zzz", { remotes: {} })).toThrow(/no remotes in/);
+    // An object's own properties name no remote.
+    expect(() => resolveRemote("toString", { remotes })).toThrow(/unknown remote "toString"/);
+    expect(() => resolveRemote("constructor", { remotes: {} })).toThrow(/no remotes in/);
 
     expect(authParameters(resolveRemote("a", { remotes }))).toEqual({
       Authorization: "Bearer tok-a",

@@ -103,7 +103,7 @@ export function loadRemotes(file = remotesFile()): Record<string, RemoteConfig> 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error(`${file}: expected an object of remotes`);
   }
-  const out: Record<string, RemoteConfig> = {};
+  const out = Object.create(null) as Record<string, RemoteConfig>;
   for (const [name, value] of Object.entries(parsed as Record<string, unknown>)) {
     const entry = value as Partial<RemoteConfig> | null;
     if (!entry || typeof entry !== "object" || typeof entry.url !== "string" || !entry.url) {
@@ -134,7 +134,8 @@ export interface ResolveOptions {
 /** A remote name from the file, or a URL (with `token` from the caller). */
 export function resolveRemote(target: string, opts: ResolveOptions = {}): Remote {
   const remotes = opts.remotes ?? loadRemotes();
-  const config = remotes[target];
+  // An own entry only: `toString` names no remote.
+  const config = Object.hasOwn(remotes, target) ? remotes[target] : undefined;
   if (config) {
     let token = opts.token ?? config.token ?? null;
     if (token === null && config.tokenFile) {
