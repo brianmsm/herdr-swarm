@@ -321,6 +321,15 @@ describe("heuristic", () => {
     expect(decide(view(), step(), { screenText: missing, golden: true }).rule).toBe(
       "prose-question",
     );
+    // The count is right but one question has two marks and another none.
+    const lopsided = missing.replace(
+      "b: print Hello, world!",
+      "b (recommended): print Hello, world!",
+    );
+    expect(lopsided.match(/\(recommended\)/gu)).toHaveLength(4);
+    expect(recommendedRound(lopsided)).toBeNull();
+    // A template key with no question of that name in the message.
+    expect(recommendedRound(round3.replace("  E4: a\n", "  E9: a\n"))).toBeNull();
     // The message's start scrolled off: not answered, whatever it counts.
     expect(recommendedRound(round3.replace(/^⏺.*\n/mu, ""))).toBeNull();
     // A never-auto area anywhere in the round stops it.

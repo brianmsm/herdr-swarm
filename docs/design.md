@@ -1304,8 +1304,9 @@ as `triage`, and so to the user.
 Golden mode does answer a round when every question in it has a
 recommended option (`recommendedRound`): the agent's whole message is on
 screen, from its `⏺` line down to the template, it holds as many
-"(recommended)" marks as the template has lines, one per question, and
-the deny check passes over all of it. The reply is "Go with the
+"(recommended)" marks as the template has lines, each question (found by
+its template key, `3.` or `E2,`) holds one of its own, and the deny
+check passes over all of it. The reply is "Go with the
 recommended option for each question." (rule `golden-round`). Live, it
 answered the define phase's edge-case round; the round before was held
 back by the deny words ("no release" holds "release", and the check
