@@ -235,17 +235,24 @@ export function rootOfCwd(deps: GsdDeps = defaultDeps()): (cwd: string) => Promi
   return async (cwd) => (await resolve(cwd, deps)).root;
 }
 
-/** A cwd -> checkout resolver that remembers answers (a cwd's toplevel does not change). */
+/**
+ * A cwd -> checkout resolver that remembers answers (a cwd's toplevel does not change). "No
+ * checkout" and a failed lookup are not remembered: the folder may be one after `git init`.
+ */
 export function cachedRootOf(
   deps: GsdDeps = defaultDeps(),
+  rootOf: (cwd: string) => Promise<string | null> = rootOfCwd(deps),
 ): (cwd: string) => Promise<string | null> {
   const cache = new Map<string, Promise<string | null>>();
-  const rootOf = rootOfCwd(deps);
   return (cwd) => {
     let hit = cache.get(cwd);
     if (!hit) {
-      hit = rootOf(cwd);
-      cache.set(cwd, hit);
+      const asked = (hit = rootOf(cwd));
+      cache.set(cwd, asked);
+      const forget = (): void => {
+        if (cache.get(cwd) === asked) cache.delete(cwd);
+      };
+      asked.then((root) => root ?? forget(), forget);
     }
     return hit;
   };

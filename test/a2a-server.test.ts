@@ -221,6 +221,15 @@ describe("herdr-swarm a2a serve", () => {
     expect(key.status).toBe(200);
     expect(await key.json()).toMatchObject({ id: 1, error: { code: -32001 } });
 
+    // A body over the limit is answered, not just cut off.
+    const big = await fetch(server.url, {
+      method: "POST",
+      headers: { "content-type": "application/json", "X-API-Key": server.token },
+      body: JSON.stringify({ pad: "x".repeat(4 * 1024 * 1024) }),
+    });
+    expect(big.status).toBe(413);
+    expect(await big.json()).toMatchObject({ error: { code: 413 } });
+
     expect((await fetch(`${server.url}/status`)).status).toBe(401);
     const status = await fetch(`${server.url}/status`, { headers: { "X-API-Key": server.token } });
     expect(status.status).toBe(200);

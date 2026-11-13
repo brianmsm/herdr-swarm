@@ -7,6 +7,7 @@ import { decide, HOLD, INBOX, questionExcerpt } from "../src/gsd/policy.ts";
 import {
   BRANCH_LABEL,
   branchMoved,
+  cachedRootOf,
   checkoutBranch,
   isHermes,
   spaceKey,
@@ -254,5 +255,29 @@ describe("checkout and view adapters", () => {
       statusMs: null,
       dangerous: false,
     });
+  });
+});
+
+describe("cachedRootOf", () => {
+  it("remembers a checkout, and asks again where there was none or the lookup failed", async () => {
+    const answers: Record<string, (string | null | Error)[]> = {
+      "/repo": ["/repo"],
+      "/plain": [null, "/plain"],
+      "/broken": [new Error("git is not there"), "/broken"],
+    };
+    const asked: string[] = [];
+    const rootOf = cachedRootOf(deps(), (cwd) => {
+      asked.push(cwd);
+      const next = answers[cwd]!.shift();
+      if (next === undefined) throw new Error(`asked again for ${cwd}`);
+      return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
+    });
+    expect(await rootOf("/repo")).toBe("/repo");
+    expect(await rootOf("/repo")).toBe("/repo");
+    expect(await rootOf("/plain")).toBeNull();
+    expect(await rootOf("/plain")).toBe("/plain"); // after `git init`
+    await expect(rootOf("/broken")).rejects.toThrow("git is not there");
+    expect(await rootOf("/broken")).toBe("/broken");
+    expect(asked).toEqual(["/repo", "/plain", "/plain", "/broken", "/broken"]);
   });
 });
