@@ -732,6 +732,17 @@ buffers a `joined` event, so the agent learns about its new member. Once
 the shepherd is on its way out it adopts nothing, and an adoption that
 was under way is undone.
 
+Two members on one checkout change one working tree. `adopt` says so and
+does not refuse (#41, shepherd's S3, which refused without
+`--shared-checkout`): its answer carries `sharedCheckout`, the
+shepherd's other members on this machine whose cwd has the same git
+toplevel. A worker beside a reviewer, or beside the user's own terminal,
+is a shape people want; a refusal would need an escape flag and would
+also bite a shepherd that never acts on its own. The agent is told to
+pass the warning on. It is worked out for every shepherd, GSD or not,
+within the enrich timeout, and a failure leaves it out. Members on
+other machines are not compared: a path there names another disk.
+
 `release` removes the label (`shepherd.release`, `herdr-swarm release
 <shepherd> <terminal>`, the MCP tool `release`, the mod's Release button)
 and produces `left`. It does nothing for a child: a child leaves by

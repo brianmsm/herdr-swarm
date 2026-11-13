@@ -30,7 +30,7 @@ import {
   lastAgentText,
   pendingPermissions,
 } from "./swarm.ts";
-import { errorMessage } from "./util.ts";
+import { errorMessage, gitToplevel } from "./util.ts";
 
 /** On a shepherd's own terminal: `shepherd`. */
 export const ROLE_LABEL = "herdr.swarm.role";
@@ -73,6 +73,16 @@ export interface Member {
   task?: "not sent";
   /** `--gsd`: a cap (stall, rate-repo, rate-global) holds it until the person acts. */
   held?: { rule: string; reason: string };
+}
+
+/** What `adopt` answers: the member, and who else of this shepherd works on its checkout. */
+export interface Adopted extends Member {
+  /**
+   * The shepherd's other members of this machine whose cwd is in the same
+   * checkout (git toplevel) as this one's: they change one working tree.
+   * Absent when there are none or it could not be worked out.
+   */
+  sharedCheckout?: string[];
 }
 
 export type SwarmEventType = "joined" | "left" | "ready" | "done" | "blocked" | "error" | "exit";
@@ -144,6 +154,8 @@ export interface WatcherOptions {
   onMembers?: (members: Member[]) => void;
   /** `--gsd`: a TUI member's `done` carries the GSD rules' suggestion. */
   gsd?: GsdAdvisor;
+  /** The checkout a cwd is in, for `adopt`'s `sharedCheckout` (default: git's toplevel). */
+  checkoutOf?: (cwd: string) => Promise<string | null>;
   /** Tests shorten these. */
   backoffMs?: number[];
   joinSettleMs?: number;
@@ -354,7 +366,43 @@ export class Watcher {
    * shepherd on a machine that cannot be asked; a stale label is overwritten. A terminal that is a member already
    * comes back as it is.
    */
-  async adopt(address: string): Promise<Member> {
+  async adopt(address: string): Promise<Adopted> {
+    const member = await this.adoptMember(address);
+    const shared = await this.sharedCheckout(address);
+    return shared.length > 0 ? { ...member, sharedCheckout: shared } : member;
+  }
+
+  /**
+   * The shepherd's other members of this machine in the checkout `address`
+   * works in. A warning, never a refusal (S3): two members on one checkout
+   * is a shape the user may want, and one they should hear about. Failing to
+   * work it out fails nothing.
+   */
+  private async sharedCheckout(address: string): Promise<string[]> {
+    const local = (terminal: string): boolean => splitAddress(terminal).machine === null;
+    if (!local(address)) return [];
+    const checkoutOf = this.opts.checkoutOf ?? gitToplevel;
+    const rootOf = async (terminal: string): Promise<string | null> => {
+      const cwd = (await hcGet(terminal)).cwd;
+      return cwd ? checkoutOf(cwd) : null;
+    };
+    const work = (async () => {
+      const root = await rootOf(address);
+      if (root === null) return [];
+      const others = this.members()
+        .map((m) => m.terminal)
+        .filter((terminal) => terminal !== address && local(terminal));
+      const roots = await Promise.all(others.map((terminal) => rootOf(terminal).catch(() => null)));
+      return others.filter((_, i) => roots[i] === root);
+    })();
+    try {
+      return await within(work, this.enrichTimeout());
+    } catch {
+      return [];
+    }
+  }
+
+  private async adoptMember(address: string): Promise<Member> {
     this.refuseWhenLeaving();
     if (address === this.me) throw new AdoptRefused(`${address} is the shepherd itself`);
     const existing = this.tracked.get(address);

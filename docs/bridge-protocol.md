@@ -173,7 +173,11 @@ started a turn before the report was due, there is no `stopped` report.
 #### `shepherd.adopt {terminal}`
 
 Sets `herdr.swarm.shepherd=<this shepherd>` on the terminal and makes it
-a member. Result: its `Member`. Buffers a `joined` event. Error `-32602`
+a member. Result: its `Member`, plus `sharedCheckout: string[]` when
+other members of this shepherd on this machine have their cwd in the
+same checkout (git toplevel) as it: a warning that they change one
+working tree, never a refusal, and absent when there are none or it
+could not be worked out. Buffers a `joined` event. Error `-32602`
 with the reason when the terminal is the shepherd itself, carries the
 label of a shepherd on a machine this one cannot ask, is
 finished or unknown, or has another live shepherd: it carries that

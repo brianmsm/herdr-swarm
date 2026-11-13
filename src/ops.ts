@@ -293,7 +293,14 @@ export async function runOp(op: Op, args: string[]): Promise<number> {
       if (op === "adopt") {
         const member = await adopt(shepherd, terminal);
         if (values.json) print(member);
-        else process.stdout.write(`${member.terminal} ${member.agent} ${member.via}\n`);
+        else {
+          process.stdout.write(`${member.terminal} ${member.agent} ${member.via}\n`);
+          if (member.sharedCheckout) {
+            process.stdout.write(
+              `same checkout as ${member.sharedCheckout.join(", ")}: they change one working tree\n`,
+            );
+          }
+        }
       } else {
         await release(shepherd, terminal);
         if (values.json) print(null);

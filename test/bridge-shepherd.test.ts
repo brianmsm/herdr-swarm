@@ -827,6 +827,8 @@ describe("shepherd controls", () => {
       status: "working",
       msg: null,
       turn: expect.any(Number),
+      // The probes all run in this repo's checkout: the child is named, a warning (S3).
+      sharedCheckout: [kid],
     });
     expect(fake.get(stray)!.labels[SHEPHERD_LABEL]).toBe(s.me);
     // The agent learns about its new member: a `joined` event, delivered as a turn.
@@ -876,8 +878,11 @@ describe("shepherd controls", () => {
       status: "working",
       msg: null,
       turn: expect.any(Number),
+      sharedCheckout: [kid],
     });
-    expect(await cli("adopt", s.me, loner)).toBe(`${loner} probe adopted\n`);
+    expect(await cli("adopt", s.me, loner)).toBe(
+      `${loner} probe adopted\nsame checkout as ${kid}: they change one working tree\n`,
+    );
     await delivered(s, 2);
 
     expect(await cli("ctl", s.me, "shepherd.pause")).toBe("null\n");
