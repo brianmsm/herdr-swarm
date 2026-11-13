@@ -36,6 +36,19 @@ describe("registry", () => {
     expect(BUILTIN.agy).toBeDefined();
   });
 
+  it("knows only the names it holds: an object's own properties name no agent", () => {
+    for (const name of ["constructor", "valueOf", "toString", "__proto__"]) {
+      expect(() => resolveAgent(name, BUILTIN), name).toThrow(/unknown agent/);
+      expect(() => resolveAgent(name, mergeRegistry(BUILTIN, {})), name).toThrow(/unknown agent/);
+    }
+    // A user may still name an agent so, and it is then an entry like any other.
+    const user = JSON.parse('{"__proto__": {"command": "p"}, "constructor": {"command": "c"}}');
+    const merged = mergeRegistry(BUILTIN, user as Record<string, { command: string }>);
+    expect(resolveAgent("__proto__", merged)).toEqual({ name: "__proto__", command: "p" });
+    expect(resolveAgent("constructor", merged).command).toBe("c");
+    expect(resolveAgent("claude-acp", merged).command).toBe("claude-agent-acp");
+  });
+
   it("built-ins carry the discovered bypass modes", () => {
     expect(BUILTIN["claude-acp"]?.bypassMode).toBe("bypassPermissions");
     expect(BUILTIN["codex-acp"]?.bypassMode).toBe("agent-full-access");
