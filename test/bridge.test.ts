@@ -529,6 +529,8 @@ describe("bridge", () => {
       PATH: "/usr/bin",
       HOME: "/home/me",
       HERDR_SWARM_CONFIG: "/cfg/agents.json",
+      HERDR_SWARM_REMOTES: "/cfg/remotes.json",
+      HERDR_SWARM_ORIGIN: "studio",
       XDG_CONFIG_HOME: "/xdg",
       OTHER: "ignored",
     });
@@ -543,6 +545,8 @@ describe("bridge", () => {
       { name: "PATH", value: "/usr/bin" },
       { name: "HOME", value: "/home/me" },
       { name: "HERDR_SWARM_CONFIG", value: "/cfg/agents.json" },
+      { name: "HERDR_SWARM_REMOTES", value: "/cfg/remotes.json" },
+      { name: "HERDR_SWARM_ORIGIN", value: "studio" },
       { name: "XDG_CONFIG_HOME", value: "/xdg" },
       { name: "HERDR_SWARM_PARENT_PORT", value: "4321" },
     ]);

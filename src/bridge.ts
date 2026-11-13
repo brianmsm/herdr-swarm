@@ -81,7 +81,12 @@ export interface RunOptions {
   triage?: string;
 }
 
-/** The environment the swarm MCP server needs; Codex passes the child nothing else. */
+/**
+ * The environment the swarm MCP server needs; Codex passes the child nothing else. Every
+ * variable the server's code reads belongs here: the remotes file its `remotes` and
+ * `delegate` tools read, and the origin name by which it knows a shepherd's label on another
+ * machine's terminal, as the bridge that wrote the label does.
+ */
 const MCP_ENV_KEYS = [
   "HC_TERMINAL_ID",
   "HC_TERMINAL_SOCKET",
@@ -89,6 +94,8 @@ const MCP_ENV_KEYS = [
   "PATH",
   "HOME",
   "HERDR_SWARM_CONFIG",
+  "HERDR_SWARM_REMOTES",
+  "HERDR_SWARM_ORIGIN",
   "XDG_CONFIG_HOME",
 ];
 
