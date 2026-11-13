@@ -623,6 +623,9 @@ Rules:
 
 `app` is the registry name.
 
+With several permissions held, answering one reports `blocked` again with
+the title of the oldest still held; `working` returns when none is.
+
 A shepherd replaces the two "turn ends" rows and adds three. "Quiet"
 means no member has status `working`, no event is buffered and none is on
 its way (its details are being fetched, or a new child's `joined` is held
