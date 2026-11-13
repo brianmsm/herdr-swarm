@@ -195,6 +195,47 @@ describe("heuristic", () => {
     expect(endsWithQuestion(screen)).toBe(true);
   });
 
+  it("GSD Path's interview round is a question, and golden mode does not reply to it", () => {
+    // Live, Claude Code 2.1.323, /gsd-path's define phase. Before: read as no question, so both
+    // --gsd and --golden suggested advancing /gsd-path (golden: /clear first) over the round.
+    const screen = [
+      "  Questions, round 1",
+      "",
+      '  1. What should this milestone deliver? For example: "a working greet CLI matching the README."',
+      "  2. README vs. code ruling (one ruling covers both flagged claims):",
+      "     - fix-code (recommended): build the CLI so the README becomes true.",
+      "     - fix-doc: change the README to say the CLI is planned, not built.",
+      "     - accept-drift: leave the mismatch as it is.",
+      "  3. Language:",
+      "     - Python 3 (recommended): one file, no dependencies, runs anywhere.",
+      "     - Go",
+      "     - Node",
+      "     - Shell",
+      "     - Something else (name it)",
+      "",
+      "  Reply in this form:",
+      "",
+      "  1: <goal>",
+      "  2: fix-code",
+      "  3: python",
+      "",
+      "✻ Worked for 2m 15s · done 1:30 AM",
+      "",
+      `${SEP} pathlive ─`,
+      "❯ ",
+      SEP,
+      FOOTER,
+    ].join("\n");
+    expect(endsWithQuestion(screen)).toBe(true);
+    expect(decide(view(), step(), { screenText: screen }).rule).toBe("prose-question");
+    expect(decide(view(), step(), { screenText: screen, golden: true }).rule).toBe(
+      "prose-question",
+    );
+    // A lower-case "(recommended)" on a single question is still the golden reply.
+    const single = `Plan 03 is done.\nShall I run plan 04 next?\n  1. Run it (recommended)\n  2. Stop\n${SEP}\n❯ \n${SEP}\n${FOOTER}`;
+    expect(decide(view(), step(), { screenText: single, golden: true }).rule).toBe("golden-prose");
+  });
+
   it("a question far above is ignored", () => {
     const screen =
       "Should I?\n" + Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n") + "\nDone.\n";
