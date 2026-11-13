@@ -1257,12 +1257,50 @@ Why these choices:
   its turns, a person's included, golden mode may `/clear` and type the
   next command. That is the opt-in; the README and the `adopt` tool of a
   golden shepherd say so plainly, since `adopt` did not mean it before.
-- Not ported: shepherd's triage veto (an LLM classifier of the question,
-  `prod_or_destructive` and `credentials` to the inbox). The never-auto
-  words are the only content gate; a triage answer (a question with no
-  recommendation) goes to the agent. A sibling hold is not retried when
-  the sibling goes quiet: the agent gets the hold and the user decides.
-  shepherd's daemon re-evaluated on a timer; see "The S2 re-check".
+- shepherd's triage veto is opt-in: `--triage <spec>` (see "Triage").
+  Without it the never-auto words are the only content gate. A triage
+  answer (a question with no recommendation) goes to the agent either
+  way; no classifier answers it. A sibling hold is re-checked; see "The
+  S2 re-check".
+
+Triage (`--golden --triage <spec>`, `src/gsd/triage.ts`, #19 step 3's
+second box). shepherd's classifier, ported: its five classes, its
+prompt, its secret scrubbing, its verdict parsing. Golden mode asks it
+before it answers a menu (a discussion-area menu excepted, D13b) and
+before it sends a reply, with the case shepherd's daemon built: the
+question, the last 30 lines above the input box, the workflow and the
+next command, all scrubbed. `prod_or_destructive` or `credentials` turns
+the answer into `action: "inbox"`, rule `golden-veto`, "triage says
+<class>: <rationale>", and nothing is pressed. Every other class, a
+failed backend and an invalid answer let golden mode go on, as in
+shepherd: the classifier is a second gate behind the never-auto words,
+not the first, and a dead backend should not halt a golden run. The
+verdict, or why there is none, rides on `next.triage`.
+
+A dialog is classified once, as it opens, from its `status.msg` and the
+screen then; the answerer walks every question of the dialog after
+that. Questions past the first are covered by the never-auto words
+only: the veto is per dialog, not per question. A backend has 30 s
+(`TRIAGE_TIMEOUT_MS`; live answers took about two), inside golden
+mode's 180 s for the whole answer, and Stop, a pause or the watcher
+giving up ends the wait at once: the backend's program is killed or its
+socket closed, and nothing is typed. The scrub is a list of patterns,
+best effort; the README says what leaves the machine.
+
+The backends are named by a spec, backend-neutral (D5):
+- `fm:ondevice` and `fm:pcc`: Shepherd.app's Foundation Models service on
+  its Unix socket, `~/.local/state/shepherd/fm.sock` (shepherd DESIGN
+  §7i): one JSON line `{model, prompt}` in, one `{ok, verdict}` out.
+  On-device stays on the Mac; PCC goes to Apple's Private Cloud Compute
+  (D9). The app must be running.
+- `cmd:<argv>`: any program that reads the prompt on stdin and prints the
+  verdict (a local model, Hermes, a test double). The argv is split on
+  spaces, with no quoting; a wrapper script carries anything more.
+- `a>b`: try `a`, then `b` when `a` fails (D7, D9).
+A bad spec fails at start. Not ported: D10's second-model confirmation of
+`routine_continue`, which only gated shepherd's auto-reply to triaged
+questions; nothing here replies on a class. Hermes and the local HTTP
+backends are `cmd:` programs here rather than built in.
 
 The S2 re-check (#41, shakefu's option (a)). A member the sibling guard
 holds is asked again on its own: at the sibling's quiet time
@@ -1376,12 +1414,12 @@ were the agents' calls.
 | D1 | Opt-in one terminal at a time, through the label `shepherd=auto`; no space-wide or global default (owner). | Superseded by membership: a shepherd's children and the terminals it adopts (`herdr.swarm.shepherd`), each by an explicit act. `shepherd=auto` stays the Python daemon's claim, refused here ("One supervisor per terminal"), until step 4 retires it. |
 | D2 | GSD Core: clear context when `current_phase` changes; plans in one phase keep it (owner). | Ported: `wantsClear` (`src/gsd/next.ts`). Under `--golden`, D13 clears before every command instead. |
 | D3 | GSD Path: no clear by default; the §7a experiment decides (owner). | Ported: the `shepherd.path_clear` label arms A (never, the default), B (phase change), C (always). |
-| D4, D4a | Triage by Hermes Agent, pinned to z.ai's latest flash model (owner). | Not ported. A `triage` answer goes to the shepherd agent, which asks the user. A triage backend is step 3. |
-| D5 | Local-model triage grows during development, behind a backend-neutral interface (owner). | Open, step 3: the triage backend herdr-swarm calls stays backend-neutral. |
+| D4, D4a | Triage by Hermes Agent, pinned to z.ai's latest flash model (owner). | Superseded by D7/D9 there; here any program is a `cmd:` backend of `--triage`, Hermes included. |
+| D5 | Local-model triage grows during development, behind a backend-neutral interface (owner). | Ported: `--triage` takes a spec (`fm:`, `cmd:`, chains), `src/gsd/triage.ts`. |
 | D6 | The Path clear experiment runs on `qbsilencer` (owner). | Shepherd's own experiment; nothing here. |
-| D7, D9 | Triage chain: Apple on-device Foundation Models, then Private Cloud Compute, then Hermes (owner). | Step 3: Shepherd.app's `fm.sock` service becomes a triage backend. |
+| D7, D9 | Triage chain: Apple on-device Foundation Models, then Private Cloud Compute, then Hermes (owner). | Ported as specs: `fm:ondevice>fm:pcc>cmd:...` over Shepherd.app's `fm.sock`; golden mode's veto asks it ("Triage"). |
 | D8 | A native macOS menu-bar app, "Shepherd", beside the daemon (owner). | Step 3: Shepherd.app becomes a client of the bridge socket (`State.shepherd`, `shepherd.*`), checking `hello`'s `protocol`. The `mods/shepherd` console is the Herdr-side counterpart. |
-| D10 | A `routine_continue` verdict needs a second model to agree; disagreement takes the cautious class; greedy decoding. | Kept as the bar for any triage backend (step 4: routine_continue precision ≥ 0.95, no prod or destructive item called routine). |
+| D10 | A `routine_continue` verdict needs a second model to agree; disagreement takes the cautious class; greedy decoding. | Not needed yet: nothing here replies on a class, and the veto acts on the cautious classes only. Kept as the bar (step 4: routine_continue precision ≥ 0.95, no prod or destructive item called routine) for any reply on a class later. |
 | D11 | Repos: `christmas-island/shepherd` (dev) and `solidsystems/shepherd` (prod mirror) (owner). | The port lives here; the shepherd repos take only the claim fixes (D14 and after) until the daemon is retired. |
 | D12 | Track spaces, tabs and checkouts, not single terminals; rulings S1–S6 (owner asked; the rules were the agents'). | In part: S1, S2 and S4 below. |
 | D13 | The golden path: the recommended option, every discussion area, Submit; "Go with the recommended option." to a prose question offering one; `/clear` before every command; never-auto areas, triage vetoes, the sibling guard and the branch pin still apply (owner). | `--golden` on a `--gsd` shepherd ("Golden mode"), without the triage veto. `answer_menu` is the same answerer for any agent. |
@@ -1395,7 +1433,8 @@ were the agents' calls.
 | S5 | Watched spaces: a question in a non-opted agent of a space with an opted-in terminal is reported, never answered. | Not ported: a shepherd sees its members only. |
 | S6 | `shepherd spaces`: every space tab by tab, with checkout, branch and holds. | Not ported; the console shows the members, their holds (`held`) and status. |
 
-Still open from this log: a triage backend (D4–D10, step 3) and S5. None of
+Still open from this log: S5, and D10's confirmation for a reply on a
+class, should one ever be added. None of
 them blocks retiring the daemon for a user who drives GSD sessions
 through a shepherd; S3 and S5 matter to one who opted terminals in one
 by one and relied on the daemon to watch the rest of the space.

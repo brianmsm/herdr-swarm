@@ -18,6 +18,10 @@ export interface RunResult {
 export interface RunOptions {
   cwd?: string;
   timeoutMs: number;
+  /** Written to the program's stdin, which is then closed (a triage `cmd:` backend). */
+  input?: string;
+  /** Ends the program when aborted; the run then rejects. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -48,7 +52,7 @@ export const nodeRunner: Runner = (argv, opts) =>
       reject(new Error("empty argv"));
       return;
     }
-    execFile(
+    const child = execFile(
       file,
       args,
       {
@@ -56,6 +60,7 @@ export const nodeRunner: Runner = (argv, opts) =>
         maxBuffer: 64 * 1024 * 1024,
         encoding: "utf8",
         ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        ...(opts.signal ? { signal: opts.signal } : {}),
       },
       (err, stdout, stderr) => {
         if (err) {
@@ -79,6 +84,7 @@ export const nodeRunner: Runner = (argv, opts) =>
         resolve({ code: 0, stdout, stderr });
       },
     );
+    if (opts.input !== undefined) child.stdin?.end(opts.input);
   });
 
 function stat(path: string) {

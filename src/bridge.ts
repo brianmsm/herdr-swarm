@@ -20,6 +20,8 @@ import {
 
 import { writeAgentCache } from "./agents.ts";
 import { Golden, liveGoldenActs } from "./gsd/golden.ts";
+import { nodeRunner } from "./gsd/io.ts";
+import { makeBackend, type TriageBackend } from "./gsd/triage.ts";
 import { Caps, nextFor } from "./gsd/next.ts";
 import { TerminalManager, readTextFile, writeTextFile } from "./handlers.ts";
 import { hcLabel, hcPath } from "./hc.ts";
@@ -74,6 +76,8 @@ export interface RunOptions {
   gsd?: boolean;
   /** With `gsd`: the bridge acts on the suggestion itself, on the golden path (`src/gsd/golden.ts`). */
   golden?: boolean;
+  /** With `golden`: the triage backend that may veto an answer (`src/gsd/triage.ts`). */
+  triage?: string;
 }
 
 /** The environment the swarm MCP server needs; Codex passes the child nothing else. */
@@ -156,6 +160,8 @@ const STDERR_CAP = 64 * 1024;
 export class Bridge {
   private readonly entry: AgentEntry;
   private readonly app: string;
+  /** `--triage`: the backend golden mode asks before it answers. */
+  private readonly triage: TriageBackend | null = null;
   private readonly terminalId: string | null;
   private readonly tokenPath: string;
   private readonly token = randomBytes(24).toString("hex");
@@ -221,6 +227,9 @@ export class Bridge {
     this.shepherd = opts.shepherd === true;
     if (opts.gsd && !this.shepherd) throw new Error("--gsd needs --shepherd");
     if (opts.golden && !opts.gsd) throw new Error("--golden needs --gsd");
+    if (opts.triage !== undefined && !opts.golden) throw new Error("--triage needs --golden");
+    // A bad spec fails here, at start, not at the first menu.
+    if (opts.triage !== undefined) this.triage = makeBackend(opts.triage, nodeRunner);
     if (this.shepherd && !this.terminalId) {
       throw new Error(
         "--shepherd needs a herdr-core terminal (HC_TERMINAL_ID is not set): " +
@@ -677,6 +686,7 @@ export class Bridge {
       ...(Number(process.env.HERDR_SWARM_RECHECK_MS) > 0
         ? { recheckPollMs: Number(process.env.HERDR_SWARM_RECHECK_MS) }
         : {}),
+      ...(this.triage ? { triage: this.triage } : {}),
     });
     return {
       caps,
