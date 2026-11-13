@@ -541,6 +541,18 @@ describe("discussion areas (D13b)", () => {
 // Not in the Python suite: Python's `\b` and `\w` are Unicode-aware, so a never-auto word glued
 // to a non-ASCII letter is not a word, and one inside a non-ASCII word is not matched either.
 describe("deny pattern word boundaries", () => {
+  it("committing on main is never-auto, as merging into it is", () => {
+    for (const text of [
+      "Allow commits on main (Recommended)",
+      "Commit directly to master?",
+      "committing into main",
+    ]) {
+      expect(denyReason(text), text).not.toBeNull();
+    }
+    expect(denyReason("Commit the plan on the phase branch")).toBeNull();
+    expect(denyReason("the main commit message")).toBeNull();
+  });
+
   it("follows Python's Unicode word rules", () => {
     expect(denyReason("prodé")).toBeNull();
     expect(denyReason("éprod")).toBeNull();

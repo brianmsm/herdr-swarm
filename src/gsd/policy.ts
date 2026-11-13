@@ -25,13 +25,15 @@ export const GOLDEN_REPLY = "Go with the recommended option.";
 export const GOLDEN_REPLY_EACH = "Go with the recommended option for each question.";
 
 /**
- * Never-auto even if triage says routine (shepherd DESIGN §4.6, §5). Python's
+ * Never-auto even if triage says routine (shepherd DESIGN §4.6, §5). Committing on `main` or
+ * `master` joined merging into it (seen live: a GSD guard menu offered "Allow commits on main
+ * (Recommended)", and golden mode took it). Python's
  * `\b` and `\w` are Unicode-aware on `str`; the lookarounds reproduce that.
  */
 export const DENY_PATTERN = new RegExp(
   B_START +
     String.raw`(prod(uction)?|migrat${WORD}*|deploy${WORD}*|delet${WORD}*|drop${WORD}*|force|purge${WORD}*|payment${WORD}*|` +
-    String.raw`merge${WORD}* (to|into) main|ship${WORD}*|release${WORD}*|irreversib${WORD}*|cannot be undone|rollback|` +
+    String.raw`merge${WORD}* (to|into) main|commit${WORD}* (directly )?(on|to|into) (main|master)|ship${WORD}*|release${WORD}*|irreversib${WORD}*|cannot be undone|rollback|` +
     String.raw`secret${WORD}*|credential${WORD}*|password${WORD}*|token${WORD}*)` +
     B_END,
   "iu",
