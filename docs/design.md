@@ -1328,7 +1328,8 @@ while one is on screen, not even with a "(Recommended)" beside it: an
 approval is the owner's word.
 
 Only the agent's last message is read for a question (`lastMessageLines`:
-from the last `⏺` line on, the whole output when none is on screen).
+from the last `⏺` line on that is not a tool call such as `⏺ Bash(ls)`,
+the whole output when none is on screen).
 Live, golden mode replied "Go with the recommended option." to a prose
 question, the member answered, and the question, still on screen above
 that answer, drew the same reply a second time and then a false

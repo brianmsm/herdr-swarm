@@ -197,16 +197,23 @@ export function splitScreen(screenText: string): SplitScreen {
 /**
  * The output above the input box from the agent's last message on: Claude Code starts each
  * message with `⏺`, and a question the agent asked before the user's answer, still on screen
- * above it, is not the question now. The whole output when no `⏺` is on screen (another agent,
+ * above it, is not the question now. A tool call's `⏺` line does not start a message. The whole
+ * output when no `⏺` message is on screen (another agent,
  * or a message taller than the screen).
  */
 export function lastMessageLines(screenText: string): string[] {
   const lines = splitlines(splitScreen(screenText).output);
   for (let i = lines.length - 1; i >= 0; i--) {
-    if ((lines[i] ?? "").trimStart().startsWith("⏺")) return lines.slice(i);
+    const line = (lines[i] ?? "").trimStart();
+    // A tool call starts with `⏺` too (`⏺ Bash(ls)`): it is not the message. A question asked
+    // before a last tool call stays in what is read.
+    if (line.startsWith("⏺") && !TOOL_CALL.test(line)) return lines.slice(i);
   }
   return lines;
 }
+
+/** `⏺ Bash(ls)`, `⏺ Update Todos (3)`, `⏺ server - tool (MCP)(...)`: a name, then `(`. */
+const TOOL_CALL = /^⏺\s+[\w:.-]+(?: [\w:.-]+){0,4} ?\(/u;
 
 export function endsWithQuestion(screenText: string, window = 12): boolean {
   const lines = lastMessageLines(screenText).map((ln) => ln.trimEnd());
