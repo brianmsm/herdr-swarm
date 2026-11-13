@@ -79,6 +79,8 @@
   end to end: a git checkout with the GSD marker, a stand-in
   `gsd-tools.cjs` in the sandbox home, `inputBoxArgv` as the member.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`, `util`: unit suites.
+- `mcp-env.test.ts`: every `HERDR_SWARM_*` variable the source reads is
+  passed to the MCP server or listed as not the server's.
 - `mods.test.ts`: the code the mods copy from each other (`Connection`,
   `call`, `configOption`, `spinner.svg`) is the same in every copy. Also:
   `tools/mock-bridge.mjs` answers every method `src/bridge.ts` does.

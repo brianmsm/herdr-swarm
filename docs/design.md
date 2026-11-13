@@ -100,7 +100,8 @@ every session through `session/new.mcpServers` as
 Both adapters pass stdio servers through; Codex gives the child only an
 allow-list of variables, so `env` carries everything the server needs:
 `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, `HC_SCOPE`, `PATH` (with node's
-directory), `HOME`, `HERDR_SWARM_CONFIG` and `XDG_CONFIG_HOME` when set.
+directory), `HOME`, `HERDR_SWARM_CONFIG`, `HERDR_SWARM_REMOTES`,
+`HERDR_SWARM_ORIGIN` and `XDG_CONFIG_HOME` when set.
 The server identifies its own terminal from `HC_TERMINAL_ID`; children it
 starts with `hc run` get that terminal as `parent` automatically. Tools
 appear to Claude and Codex as `mcp__herdr-swarm__<tool>`.

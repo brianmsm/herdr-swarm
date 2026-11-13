@@ -731,8 +731,8 @@ the last turn's agent text, capped at 8000 characters.
 
 Codex passes an MCP child only an allow-list of variables, so the bridge
 sends the server `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, `HC_SCOPE`, `PATH`
-(with node's directory), `HOME`, `HERDR_SWARM_CONFIG` and `XDG_CONFIG_HOME`
-when set, plus `HERDR_SWARM_PARENT_PORT`, the port of the bridge that
+(with node's directory), `HOME`, `HERDR_SWARM_CONFIG`, `HERDR_SWARM_REMOTES`,
+`HERDR_SWARM_ORIGIN` and `XDG_CONFIG_HOME` when set, plus `HERDR_SWARM_PARENT_PORT`, the port of the bridge that
 started the session, and `HERDR_SWARM_TOOL_TIMEOUT` when the agent's
 registry entry has `mcpToolTimeout`: the seconds the agent gives one tool
 call. The server then clamps every `wait` to 10 s under that (at least
