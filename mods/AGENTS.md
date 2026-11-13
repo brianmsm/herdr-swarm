@@ -35,7 +35,7 @@ every start, so read them there.
 - A mod folder is self-contained: `script/install` copies each folder to
   `~/.config/herdr-app/mods/<name>/`, so a mod cannot import from another
   folder or from `src/`. Shared code (`Connection`, `call`,
-  `configOption`, `spinner.svg`) is copied; `test/mods.test.ts` fails when
+  `configOption`, `labelShepherd`, `spinner.svg`) is copied; `test/mods.test.ts` fails when
   the copies differ.
 - The repo is the source. Edit here, then `script/install`; Herdr does not
   hot-reload symlinked folders, and edits in the installed copy are lost.

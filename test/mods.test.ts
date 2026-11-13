@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 
 const MODS = path.resolve(import.meta.dirname, "..", "mods");
 
-/** A top-level declaration of a mod's file, from its `export` line to its closing brace. */
+/** A top-level declaration of a mod's file, from its first line to its closing brace. */
 function block(mod: string, file: string, start: string): string {
   const text = readFileSync(path.join(MODS, mod, file), "utf8");
   const from = text.indexOf(`\n${start}`);
@@ -36,6 +36,12 @@ describe("the code the mods share", () => {
   it("has one configOption", () => {
     expect(block("shepherd", "bridge.js", "export function configOption")).toBe(
       block("acp", "bridge.js", "export function configOption"),
+    );
+  });
+
+  it("reads the shepherd label one way", () => {
+    expect(block("shepherd", "main.js", "function labelShepherd")).toBe(
+      block("swarm", "main.js", "function labelShepherd"),
     );
   });
 

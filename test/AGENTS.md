@@ -82,7 +82,7 @@
 - `mcp-env.test.ts`: every `HERDR_SWARM_*` variable the source reads is
   passed to the MCP server or listed as not the server's.
 - `mods.test.ts`: the code the mods copy from each other (`Connection`,
-  `call`, `configOption`, `spinner.svg`) is the same in every copy. Also:
+  `call`, `configOption`, `labelShepherd`, `spinner.svg`) is the same in every copy. Also:
   `tools/mock-bridge.mjs` answers every method `src/bridge.ts` does.
 
 ## Conventions
