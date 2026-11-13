@@ -402,6 +402,9 @@ describe("heuristic", () => {
     expect(decide(view(), step(), { screenText: then, golden: true }).action).toBe(ADVANCE);
     // No ⏺ on screen (another agent, a tall message): the whole window, as before.
     expect(endsWithQuestion("Shall I go on?\n✻ done\n")).toBe(true);
+    // A tool call after the question is not a new message: the question still counts.
+    const tooled = `⏺ Shall I go on?\n\n⏺ Bash(git status)\n  ⎿  clean\n✻ done\n${box}`;
+    expect(endsWithQuestion(tooled)).toBe(true);
   });
 
   it("a question far above is ignored", () => {
