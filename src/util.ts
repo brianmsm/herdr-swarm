@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -88,22 +87,4 @@ export function writePrivateFile(file: string, text: string): void {
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * The checkout `cwd` is in (git's toplevel), or null when it is in none or
- * git does not answer in time.
- */
-export function gitToplevel(cwd: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    execFile(
-      "git",
-      ["-C", cwd, "rev-parse", "--show-toplevel"],
-      { timeout: 5_000 },
-      (err, stdout) => {
-        const top = err ? "" : String(stdout).trim();
-        resolve(top || null);
-      },
-    );
-  });
 }

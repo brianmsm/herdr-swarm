@@ -252,7 +252,9 @@ export function normalizeCore(root: string, entry: Json, head: string | null = n
     ...base,
     gate: GATE_HUMAN,
     command: strOrNull(recommended.command),
-    reason: CORE_HUMAN_REASONS[situation] ?? situation,
+    reason: Object.hasOwn(CORE_HUMAN_REASONS, situation)
+      ? CORE_HUMAN_REASONS[situation]!
+      : situation,
   });
 }
 

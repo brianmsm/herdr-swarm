@@ -21,6 +21,7 @@ import {
   type HcTerminal,
 } from "./hc.ts";
 import { CAP_RULES, type Caps, type GsdNext } from "./gsd/next.ts";
+import { gitRoot } from "./gsd/resolver.ts";
 import {
   isShepherd,
   labelledShepherd,
@@ -38,7 +39,7 @@ import {
   lastAgentText,
   pendingPermissions,
 } from "./swarm.ts";
-import { errorMessage, gitToplevel, tailChars, withTimeout } from "./util.ts";
+import { errorMessage, tailChars, withTimeout } from "./util.ts";
 
 /** The labels: `membership.ts` holds them, for `swarm.ts` too. */
 export { ROLE_LABEL, SHEPHERD_LABEL, SHEPHERD_ROLE };
@@ -379,7 +380,7 @@ export class Watcher {
   private async sharedCheckout(address: string): Promise<string[]> {
     const local = (terminal: string): boolean => splitAddress(terminal).machine === null;
     if (!local(address)) return [];
-    const checkoutOf = this.opts.checkoutOf ?? gitToplevel;
+    const checkoutOf = this.opts.checkoutOf ?? gitRoot;
     const rootOf = async (terminal: string): Promise<string | null> => {
       const cwd = (await hcGet(terminal)).cwd;
       return cwd ? checkoutOf(cwd) : null;
