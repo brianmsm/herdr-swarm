@@ -29,7 +29,10 @@ export interface CaseRecord {
   label: string | null;
 }
 
-/** Every case record in `dir`, oldest first; a file that does not parse is skipped. */
+/**
+ * Every case record in `dir`, oldest first. A file that does not parse, or whose case has no
+ * screen text, is skipped. The id is the file's name, which is what `labelCase` opens.
+ */
 export function loadCases(dir: string = CASES_DIR): CaseRecord[] {
   let names: string[];
   try {
@@ -41,8 +44,9 @@ export function loadCases(dir: string = CASES_DIR): CaseRecord[] {
   for (const name of names.sort()) {
     try {
       const rec = JSON.parse(readFileSync(join(dir, name), "utf8")) as Partial<CaseRecord>;
-      if (rec.case && typeof rec.case === "object") {
-        out.push({ id: rec.id ?? name.slice(0, -5), case: rec.case, label: rec.label ?? null });
+      if (rec.case && typeof rec.case === "object" && typeof rec.case.screen_tail === "string") {
+        const label = typeof rec.label === "string" ? rec.label : null;
+        out.push({ id: name.slice(0, -5), case: rec.case, label });
       }
     } catch {
       /* not a case */
