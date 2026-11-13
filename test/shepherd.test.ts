@@ -182,6 +182,8 @@ async function watch(opts: WatcherOptions = {}, me?: string): Promise<Watched> {
   const memberLists: Member[][] = [];
   const watcher = new Watcher(address, {
     joinSettleMs: 5000,
+    // The probes run in this repo: without this every pair of them shares a checkout.
+    checkoutOf: () => Promise.resolve(null),
     ...opts,
     onEvent: (e) => events.push(e),
     onMembers: (m) => memberLists.push(m),
@@ -538,6 +540,36 @@ describe("shepherd watcher", () => {
     tell(loner, "done alone");
     await until(() => fake.get(loner)?.status?.msg === "alone", "the loner again");
     expect(await settled(w)).toEqual([`joined ${loner}`, `done ${loner}`, `left ${loner}`]);
+  });
+
+  it("adopt names the other members on the same checkout, and refuses nothing (S3)", async () => {
+    const repo = path.join(sb.dir, "repo");
+    const elsewhere = path.join(sb.dir, "elsewhere");
+    for (const dir of [path.join(repo, "sub"), elsewhere]) mkdirSync(dir, { recursive: true });
+    // A cwd under `repo` is in that checkout; anything else is in none.
+    const checkoutOf = async (cwd: string): Promise<string | null> =>
+      cwd === repo || cwd.startsWith(`${repo}${path.sep}`) ? repo : null;
+    const w = await watch({ checkoutOf });
+    const child = await probe(w.me, ["--cwd", repo]);
+    await w.next("joined", child);
+
+    const apart = await probe(undefined, ["--cwd", elsewhere]);
+    const first = await w.watcher.adopt(apart);
+    expect(first).not.toHaveProperty("sharedCheckout");
+
+    const beside = await probe(undefined, ["--cwd", path.join(repo, "sub")]);
+    const second = await w.watcher.adopt(beside);
+    expect(second).toMatchObject({ terminal: beside, via: "adopted", sharedCheckout: [child] });
+    // Asked again, the same answer.
+    expect((await w.watcher.adopt(beside)).sharedCheckout).toEqual([child]);
+
+    // Working it out fails: the adoption stands, without the warning.
+    const w2 = await watch({
+      checkoutOf: () => Promise.reject(new Error("git is not there")),
+    });
+    const lone = await probe(undefined, ["--cwd", repo]);
+    expect(await w2.watcher.adopt(lone)).not.toHaveProperty("sharedCheckout");
+    expect(w2.watcher.members().map((m) => m.terminal)).toEqual([lone]);
   });
 
   it("adopts and releases by its own rules", async () => {

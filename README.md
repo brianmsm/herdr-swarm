@@ -454,7 +454,9 @@ herdr-swarm release t7 t9
 "error"}]}`, a member whose interrupt failed being listed and not an
 error. `adopt` labels the running terminal `t9` as a member of `t7` and
 prints its member record (`--json`: `{terminal, name, agent, kind, via,
-status, msg, turn}`); it is refused for the shepherd itself, a finished
+status, msg, turn}`, with `sharedCheckout` when other members of `t7`
+work in the same git checkout, which it also says in a second line: a
+warning, not a refusal); it is refused for the shepherd itself, a finished
 or unknown terminal, a terminal that belongs to another live
 shepherd, as its child or by its label, and a terminal the GSD
 supervisor drives (`shepherd=auto`). `release` removes the label (`--json`: `null`) and does nothing
@@ -594,7 +596,7 @@ mode, which the bridge switches on with `HERDR_SWARM_SHEPHERD=1`:
 
   | Tool      | Input      | Result                                                                                  |
   | --------- | ---------- | --------------------------------------------------------------------------------------- |
-  | `adopt`   | `terminal` | the member, `{terminal, name, agent, kind, via, status, msg, turn}`; refusals as errors |
+  | `adopt`   | `terminal` | the member, `{terminal, name, agent, kind, via, status, msg, turn}`, with `sharedCheckout` (terminals) when other members work in the same checkout; refusals as errors |
   | `release` | `terminal` | `null`                                                                                  |
 
   They ask the agent's own bridge, like `herdr-swarm adopt|release`.

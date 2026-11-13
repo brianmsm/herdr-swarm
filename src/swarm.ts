@@ -36,7 +36,7 @@ import {
   remoteTemplates,
   waitChunkSeconds,
 } from "./remote.ts";
-import type { Member } from "./shepherd.ts";
+import type { Adopted } from "./shepherd.ts";
 import { buildSpawnArgs, buildTemplateArgs, type HcRunOptions } from "./spawn.ts";
 import {
   findConfigOption,
@@ -1280,13 +1280,19 @@ export async function stopShepherd(shepherd: string): Promise<StopResult> {
 }
 
 /** Make the running `terminal` a member of `shepherd`; the answer is its member record. */
-export async function adopt(shepherd: string, terminal: string): Promise<Member> {
-  const member = await shepherdRequest<Member>(
+export async function adopt(shepherd: string, terminal: string): Promise<Adopted> {
+  const member = await shepherdRequest<Adopted>(
     shepherd,
     "adopt",
     memberAddress(shepherd, terminal),
   );
-  return { ...member, terminal: fromShepherd(shepherd, member.terminal) };
+  return {
+    ...member,
+    terminal: fromShepherd(shepherd, member.terminal),
+    ...(member.sharedCheckout
+      ? { sharedCheckout: member.sharedCheckout.map((t) => fromShepherd(shepherd, t)) }
+      : {}),
+  };
 }
 
 /** Let an adopted member of `shepherd` go; nothing happens for a child or a non-member. */

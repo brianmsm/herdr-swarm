@@ -596,7 +596,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       {
         title: "Adopt a running agent",
         description:
-          "Make a running terminal your member, so what happens to it reaches you as events like a child's. Returns its member record {terminal, name, agent, kind, via, status, msg, turn}. Refused for your own terminal, a finished terminal, a terminal on another machine and one that already has another live shepherd. It is not killed when you end: it is interrupted and released." +
+          "Make a running terminal your member, so what happens to it reaches you as events like a child's. Returns its member record {terminal, name, agent, kind, via, status, msg, turn}, with sharedCheckout when other members of yours work in the same checkout (git repository folder): they change one working tree, so tell the user and do not give them overlapping work. Refused for your own terminal, a finished terminal, a terminal on another machine and one that already has another live shepherd. It is not killed when you end: it is interrupted and released." +
           (goldenMode()
             ? " This shepherd runs golden mode: once adopted, a Claude Code or Codex member in a GSD project is driven without you, and after any of its turns, the user's own included, its conversation may be cleared (/clear) and the next GSD command typed into it. Adopt a terminal the user is also using only when they asked for that."
             : ""),
