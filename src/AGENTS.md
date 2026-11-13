@@ -17,7 +17,8 @@
   `event` turn, `State.shepherd`, the waiting status rule, the
   `shepherd.*` requests (pause, resume, stop, adopt, release), with
   `--gsd` the watcher's advisor (`Caps` and `nextFor` from
-  `gsd/next.ts`), and, when
+  `gsd/next.ts`; with `--golden`, `Golden` from `gsd/golden.ts`, and
+  handled events held as notes, `due()`), and, when
   it exits, the interrupt and release of adopted members and the removal
   of its own role label (`leave`, started by `beginClose`).
 - `rpc-server.ts`: the bridge's TCP line-JSON-RPC server: token auth,
@@ -92,7 +93,10 @@
   siblings, the branch pin), `history.ts` (stall and rate inputs),
   `menu.ts` (the AskUserQuestion parser and closed-loop answerer over an
   injected `MenuIo`), `types.ts` (`viewOf` an `HcTerminal`); programs
-  and files only through the injected `io.ts` runner and fs.
+  and files only through the injected `io.ts` runner and fs. `golden.ts`
+  (`--golden`): acts on the suggestion through injected `GoldenActs`,
+  `liveGoldenActs` being `swarm.ts`'s `sendCommand`, `answerMenu` and
+  `prompt`.
 - `agents.ts`: the `agents` listing, and the record of what each agent
   offers (`writeAgentCache`, `readAgentCache`, `cachedValues`):
   `~/.herdr/swarm/agents/<agent>.json`. `paths.ts`: config, remotes, token
@@ -108,11 +112,14 @@
   advisor from `gsd/next.ts`. `osc.ts`, `paths.ts`, `ring.ts`,
   `stdin.ts`, `rpc-server.ts`, `handlers.ts`, `util.ts` and `version.ts`
   import nothing local. `bridge.ts` reaches `swarm.ts` only through
-  `shepherd.ts`, for its members; `swarm.ts` takes types only from `bridge.ts`
+  `shepherd.ts`, for its members, and, under `--golden`, through
+  `gsd/golden.ts`; `swarm.ts` takes types only from `bridge.ts`
   and `shepherd.ts`, and from `state.ts` types and the pure `toolCallLine`;
   `state.ts` takes types from `shepherd.ts`. `agents.ts` uses
   `registry.ts`, `paths.ts` and `state.ts`; `bridge.ts` and `mcp.ts` use it.
-  `gsd/*` imports nothing local outside `gsd/` except `hc.ts` types.
+  `gsd/*` imports nothing local outside `gsd/` except `hc.ts` types, but
+  `gsd/golden.ts`, the one module there that types into terminals: it
+  uses `swarm.ts`, `hc.ts` and `util.ts`, and nothing in `gsd/` imports it.
 - Three routes to a target, chosen in `swarm.ts`: a terminal labelled
   `herdr.swarm=acp` is a bridge and is driven over its socket; a bridge on
   another machine through `remote.ts`, falling back to hc when herdr-swarm

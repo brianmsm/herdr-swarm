@@ -35,19 +35,22 @@ import { Buffer } from "buffer";
  * @property {{ rule: string, reason: string }} [held] `--gsd`: a cap (stall, rate-repo, rate-global) holds it until the person acts
  */
 /**
- * The GSD rules' suggestion on a `done` event of a `--gsd` shepherd.
+ * The GSD rules' suggestion on a `done` event of a `--gsd` shepherd (with `--golden`, on a `blocked` too).
  * @typedef {object} GsdNext
  * @property {"path" | "core"} workflow
  * @property {string} root the project root
  * @property {string | null} phase
  * @property {string} situation
- * @property {"advance" | "hold" | "inbox" | "triage"} action
+ * @property {"advance" | "hold" | "inbox" | "triage" | "answer" | "reply"} action answer, reply: `--golden` only
  * @property {string} rule
  * @property {string} reason
  * @property {string} [command] what to send
  * @property {string} [clear] advance: send this first, a fresh session
  * @property {string} [input] advance: the input box's text, a suggested prompt or a draft
  * @property {string} [fingerprint]
+ * @property {string} [reply] reply: the text to send
+ * @property {string} [handled] `--golden`: what the bridge did about it
+ * @property {string} [goldenError] `--golden`: it tried and failed
  */
 /**
  * What happened to a member.
@@ -74,6 +77,7 @@ import { Buffer } from "buffer";
  * @property {string} [enrichError]
  * @property {GsdNext} [next] done, `--gsd`, a TUI member in a GSD project: what the GSD rules would do next
  * @property {string} [nextError] done, `--gsd`: working out `next` failed
+ * @property {string} [handled] `--golden`: what the bridge did without its agent; a note that starts no turn
  */
 /** One value of a `select` config option; `group` is the name of the group the agent listed it under. */
 /** @typedef {{ value: string, name: string, description?: string, group?: string }} ConfigValue */

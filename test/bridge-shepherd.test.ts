@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   formatEventPrompt,
+  HANDLED_HELP,
   NEXT_HELP,
   ROLE_LABEL,
   SHEPHERD_LABEL,
@@ -20,7 +21,8 @@ import {
 import type { ShepherdEvent, State } from "../src/state.ts";
 import { prompt, wait } from "../src/swarm.ts";
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
-import { CLI, makeSandbox, sleep, TestClient, type Sandbox } from "./helpers.ts";
+import { fixture } from "./gsd-helpers.ts";
+import { CLI, inputBoxArgv, makeSandbox, sleep, TestClient, type Sandbox } from "./helpers.ts";
 
 /** As in shepherd.test.ts: each stdin line is `<state>[/<kind>] [msg]`, `say <text>` or `exit <code>`. */
 const PROBE = `
@@ -1131,4 +1133,72 @@ describe("event prompt", () => {
       formatEventPrompt([{ ...tui, type: "done", at, terminal: "t22", name: null, turn: 1 }]),
     ).not.toContain(NEXT_HELP);
   });
+});
+
+describe("golden mode", () => {
+  it("takes --golden only with --gsd", () => {
+    for (const args of [
+      ["run", "fake", "--shepherd", "--golden", "--cwd", sb.work],
+      ["spawn", "fake", "--shepherd", "--golden"],
+    ]) {
+      const res = spawnSync(process.execPath, [CLI, ...args], { env: sb.env, encoding: "utf8" });
+      expect(res.status, args[0]).toBe(1);
+      expect(res.stderr).toBe("error: --golden needs --gsd\n");
+    }
+  });
+
+  it("advances a member without its agent; the notes wait for an event that needs it", async () => {
+    // A GSD Core checkout, and a router that always answers the same: two advances that
+    // leave the state as it was, then the stall guard hands the member to the agent.
+    const repo = path.join(sb.dir, "golden-repo");
+    mkdirSync(path.join(repo, ".planning"), { recursive: true });
+    writeFileSync(path.join(repo, ".planning", "STATE.md"), "# State\n");
+    const git = (...args: string[]) =>
+      spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", repo, ...args]);
+    git("init", "-q", "-b", "main");
+    git("add", "-A");
+    git("commit", "-q", "-m", "init");
+    const entry = JSON.stringify(fixture("core-entry-executing.json"));
+    for (const home of new Set([fake.home, sb.env.HOME!])) {
+      const bin = path.join(home, ".claude", "gsd-core", "bin");
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(
+        path.join(bin, "gsd-tools.cjs"),
+        `process.stdout.write(${JSON.stringify(entry)});\n`,
+      );
+    }
+
+    const s = await shepherd({ FAKE_ECHO: "1" }, "--shepherd --gsd --golden");
+    const member = (await fake.run(inputBoxArgv(), ["--no-notify", "--cwd", repo], s.me))
+      .address as string;
+    await delivered(s, 1); // joined
+    const turnsBefore = s.starts().length;
+    // A turn of its own (the person typed one), then golden mode carries on.
+    await fake.cli(["send", member, "--", "go"]);
+
+    const state = await delivered(s, 4);
+    const events = state.shepherd!.events.filter((e) => e.terminal === member);
+    expect(events.map((e) => [e.type, e.handled ?? null, e.next?.rule])).toEqual([
+      ["joined", null, undefined],
+      ["done", "advanced: /clear, then /gsd-progress --next", "advance"],
+      ["done", "advanced: /clear, then /gsd-progress --next", "advance"],
+      ["done", null, "stall"],
+    ]);
+    // The member got the commands as typed, a fresh session before each.
+    const screen = fake.get(member)!.output;
+    expect(screen.match(/submitted "[^"]*"/g)).toEqual([
+      'submitted "go"',
+      'submitted "/clear"',
+      'submitted "/gsd-progress --next"',
+      'submitted "/clear"',
+      'submitted "/gsd-progress --next"',
+    ]);
+    // One event turn for the three: the two notes rode with the stall.
+    const turns = s.starts(0).slice(turnsBefore);
+    expect(turns).toHaveLength(1);
+    expect(turns[0]!.text).toContain('handled="advanced: /clear, then /gsd-progress --next"');
+    expect(turns[0]!.text).toContain('rule="stall"');
+    expect(turns[0]!.text).toContain(HANDLED_HELP);
+    expect(events.every((e) => e.batch === turns[0]!.turn || e.type === "joined")).toBe(true);
+  }, 60_000);
 });

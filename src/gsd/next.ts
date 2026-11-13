@@ -4,13 +4,23 @@
  * runs the resolver, the router and the policy, with the stall guard and the
  * rate limits fed from `Caps`, the confirmed advances this shepherd saw.
  * Nothing here types into a terminal: the shepherd agent reads the
- * suggestion and decides.
+ * suggestion and decides, or, with `--golden`, `golden.ts` acts on it.
  */
 
 import type { HcTerminal } from "../hc.ts";
 import { forRoot, HOUR_MS, type RepoMemory, type SendRecord } from "./history.ts";
 import { defaultDeps, type GsdDeps } from "./io.ts";
-import { ADVANCE, decide, HOLD, INBOX, splitScreen, TRIAGE, type Action } from "./policy.ts";
+import {
+  ADVANCE,
+  ANSWER,
+  decide,
+  HOLD,
+  INBOX,
+  REPLY,
+  splitScreen,
+  TRIAGE,
+  type Action,
+} from "./policy.ts";
 import { resolve } from "./resolver.ts";
 import { route } from "./router.ts";
 import {
@@ -23,7 +33,8 @@ import {
   type Workflow,
 } from "./types.ts";
 
-export type NextAction = "advance" | "hold" | "inbox" | "triage";
+/** `answer` and `reply` come only with `--golden` (`NextOptions.golden`). */
+export type NextAction = "advance" | "hold" | "inbox" | "triage" | "answer" | "reply";
 
 /** `Event.next` in docs/bridge-protocol.md. */
 export interface GsdNext {
@@ -47,6 +58,15 @@ export interface GsdNext {
   input?: string;
   /** The router's state fingerprint, for the stall guard. */
   fingerprint?: string;
+  /** reply only (`--golden`, a prose question offering a recommended option): the text to send. */
+  reply?: string;
+  /**
+   * `--golden`: what golden mode did about it without the shepherd agent
+   * (advanced, answered the menu, replied). The event is a note then.
+   */
+  handled?: string;
+  /** `--golden`: it tried and failed; nothing more was typed, and the agent decides. */
+  goldenError?: string;
 }
 
 /** The rules whose answer holds a member until the person acts: the caps. */
@@ -60,6 +80,8 @@ const ACTIONS: Partial<Record<Action, NextAction>> = {
   [HOLD]: "hold",
   [INBOX]: "inbox",
   [TRIAGE]: "triage",
+  [ANSWER]: "answer",
+  [REPLY]: "reply",
 };
 
 /**
@@ -129,6 +151,17 @@ export function wantsClear(
   return false;
 }
 
+/**
+ * `--golden`: the guards golden mode adds to the policy (shepherd DESIGN
+ * §7k), worked out for the member's checkout once the rules know it.
+ */
+export interface GoldenGuards {
+  /** S2: why another agent session on `root` counts as active, or null. */
+  sibling(view: TerminalView, root: string): Promise<string | null>;
+  /** S4: why the checkout left the branch the member was pinned to, or null. */
+  branchMoved(view: TerminalView, root: string): Promise<string | null>;
+}
+
 export interface NextOptions {
   /** The member's screen as the `done` event read it; null when it could not be read. */
   screenText: string | null;
@@ -136,19 +169,27 @@ export interface NextOptions {
   cfg?: GsdConfig;
   deps?: GsdDeps;
   now?: number;
+  /**
+   * `--golden`: decide on the golden path (D13), with these guards. A
+   * blocked member on a question menu then gets a suggestion too: `answer`.
+   */
+  golden?: GoldenGuards;
 }
 
 /**
- * The GSD rules' suggestion for a terminal: null unless it is `done`, runs an
- * agent the rules know (`ADAPTERS`) and works in a GSD project. Not wired:
- * golden mode, the sibling guard (S2) and the branch pin (S4); the policy
- * gets none of their inputs. An advance with text in the input box carries
- * it as `input` instead of holding (see `GsdNext.input`).
+ * The GSD rules' suggestion for a terminal: null unless it is `done` (or,
+ * with `golden`, blocked on a question menu), runs an agent the rules know
+ * (`ADAPTERS`) and works in a GSD project. The sibling guard (S2) and the
+ * branch pin (S4) are applied with `golden` only. An advance with text in the
+ * input box carries it as `input` instead of holding (see `GsdNext.input`).
  */
 export async function nextFor(info: HcTerminal, opts: NextOptions): Promise<GsdNext | null> {
   const view = viewOf(info);
   const app = view.app;
-  if (view.state !== "done" || app === null || !Object.hasOwn(ADAPTERS, app)) return null;
+  const asked =
+    view.state === "done" ||
+    (opts.golden !== undefined && view.state === "blocked" && view.kind === "question");
+  if (!asked || app === null || !Object.hasOwn(ADAPTERS, app)) return null;
   const deps = opts.deps ?? defaultDeps();
   const { root, workflow } = await resolve(view.cwd, deps);
   if (root === null || workflow === "none") return null;
@@ -158,10 +199,18 @@ export async function nextFor(info: HcTerminal, opts: NextOptions): Promise<GsdN
   // suggested prompt from a draft, and only it may (`actuatorProbes`).
   // Nothing here types, so the probe is the `command` tool's: the decision
   // skips the input-not-empty hold and the box goes out as `input`.
+  const golden = opts.golden;
   const d = decide(view, step, {
     screenText: opts.screenText,
     history: mem.history,
     actuatorProbes: true,
+    ...(golden
+      ? {
+          golden: true,
+          sibling: await golden.sibling(view, root),
+          branchMoved: await golden.branchMoved(view, root),
+        }
+      : {}),
   });
   const next: GsdNext = {
     workflow,
@@ -172,8 +221,13 @@ export async function nextFor(info: HcTerminal, opts: NextOptions): Promise<GsdN
     rule: d.rule,
     reason: d.reason,
   };
-  if (d.command) next.command = d.command;
-  if (d.action === ADVANCE && wantsClear(step, view, mem.lastPhase, mem.sendsForRoot)) {
+  if (d.action === REPLY) {
+    if (d.command) next.reply = d.command;
+  } else if (d.command) next.command = d.command;
+  if (
+    d.action === ADVANCE &&
+    wantsClear(step, view, mem.lastPhase, mem.sendsForRoot, golden !== undefined)
+  ) {
     next.clear = ADAPTERS[app]!.fresh;
   }
   if (d.action === ADVANCE && opts.screenText !== null) {

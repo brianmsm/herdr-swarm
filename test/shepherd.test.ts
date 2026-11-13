@@ -1064,3 +1064,58 @@ describe("shepherd watcher with --gsd", () => {
     expect(plain.watcher.members()[0]!.held).toBeUndefined();
   });
 });
+
+describe("shepherd watcher with --golden", () => {
+  it("asks about a TUI member's blocked too, and an event the advisor handled says so", async () => {
+    let answer: GsdNext | null = suggestion({
+      action: "answer",
+      rule: "golden-menu",
+      reason: "golden path: which branch?",
+      handled: "answered the menu: which branch? → main (Recommended)",
+    });
+    delete answer.command;
+    const forgot: string[] = [];
+    const gsd = {
+      ...advisor(() => answer),
+      blocked: true,
+      forget: (t: string) => forgot.push(t),
+    };
+    const w = await watch({ gsd });
+    const child = await probe(w.me, ["--name", "asker"]);
+    tell(child, "blocked/question which branch?");
+    const blocked = await w.next("blocked", child);
+    expect(blocked).toMatchObject({ blocked: "question", msg: "which branch?" });
+    expect(blocked.next).toMatchObject({ action: "answer", rule: "golden-menu" });
+    expect(blocked.handled).toBe("answered the menu: which branch? → main (Recommended)");
+    // A blocked member's screen is not read for it.
+    expect(gsd.asked).toEqual([
+      { info: expect.objectContaining({ address: child }), screen: null },
+    ]);
+
+    // An advance it made itself it has counted: the next turn is not counted again.
+    answer = suggestion({ handled: "advanced: /clear, then /gsd-progress --next" });
+    tell(child, "working");
+    tell(child, "done");
+    const done = await w.next("done", child);
+    expect(done.handled).toBe("advanced: /clear, then /gsd-progress --next");
+    tell(child, "working");
+    await until(() => w.watcher.working() === 1, "working");
+    await sleep(100);
+    expect(gsd.caps.all()).toEqual([]);
+
+    // Gone: the advisor forgets it.
+    await fake.cli(["kill", child]);
+    await w.next("exit", child);
+    expect(forgot).toEqual([child]);
+  });
+
+  it("asks nothing about blocked without it", async () => {
+    const gsd = advisor(() => suggestion({ action: "answer" }));
+    const w = await watch({ gsd });
+    const child = await probe(w.me);
+    tell(child, "blocked/question which branch?");
+    const blocked = await w.next("blocked", child);
+    expect(blocked.next).toBeUndefined();
+    expect(gsd.asked).toEqual([]);
+  });
+});

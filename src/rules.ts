@@ -20,8 +20,16 @@ export function gsdLines(): string[] {
   ];
 }
 
+/** What a `--golden` shepherd reads on top of `gsdLines`. */
+export function goldenLines(): string[] {
+  return [
+    "Golden mode is on: the bridge acts on the GSD rules' suggestion itself, without a turn of yours. It advances a done member (clear, then the command), answers a blocked member's question menu on the golden path (the recommended option, every discussion area, Submit), and replies \"Go with the recommended option.\" to a prose question that offers one. An event it acted on carries handled (what it did) and reaches you only as a note with the next event that needs you: do not act on it again.",
+    "An event that reaches you with a <next> and no handled is one golden mode did not act on: a hold, a gate, a cap, a never-auto question or option, a menu it stopped on (rule golden-menu-stopped, with what it answered so far), or a failure (golden-error). Tell the user which terminal needs them and why; advance or answer it yourself only when the user asks.",
+  ];
+}
+
 /** What a shepherd reads on top of the rest: how its members' events reach it and what to do with them. */
-export function shepherdLines(gsd = false): string[] {
+export function shepherdLines(gsd = false, golden = false): string[] {
   return [
     "",
     "You are a shepherd: you run a group of agents, your members, towards the goal the user gave you. Your members are the children you spawn and the running terminals you take in with adopt; list marks them (shepherd, via).",
@@ -33,15 +41,16 @@ export function shepherdLines(gsd = false): string[] {
     "A member may also report to you with hc send, which arrives as an <hc from=...> message, so the same result can reach you twice. Act on it once.",
     "To run a plain TUI agent, spawn a template whose command is the agent itself (claude-tui when it is listed below); a registry agent runs under a bridge. adopt makes an agent that is already running your member; release lets an adopted member go.",
     ...(gsd ? gsdLines() : []),
+    ...(gsd && golden ? goldenLines() : []),
     "When the goal is met, or you cannot get further, say so to the user in your reply and end your turn.",
   ];
 }
 
 /** The block at the head of a shepherd's first prompt. */
-export function shepherdRules(gsd = false): string {
+export function shepherdRules(gsd = false, golden = false): string {
   return [
     "<shepherd-rules>",
-    ...shepherdLines(gsd).filter((line) => line !== ""),
+    ...shepherdLines(gsd, golden).filter((line) => line !== ""),
     "The guide tool of the herdr-swarm server repeats these rules and lists what you can spawn: the agents with their models, the templates, the machines and the remotes.",
     "</shepherd-rules>",
   ].join("\n");

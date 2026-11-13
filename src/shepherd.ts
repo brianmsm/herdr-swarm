@@ -108,6 +108,12 @@ export interface SwarmEvent {
   next?: GsdNext;
   /** done, `--gsd`: working out `next` failed. */
   nextError?: string;
+  /**
+   * The shepherd's bridge already acted on this event without its agent
+   * (`--golden`): what it did. Such an event is a note: the bridge starts no
+   * turn for it and hands it over with the next event that needs the agent.
+   */
+  handled?: string;
 }
 
 /**
@@ -119,6 +125,12 @@ export interface SwarmEvent {
 export interface GsdAdvisor {
   next: (info: HcTerminal, screenText: string | null) => Promise<GsdNext | null>;
   caps: Caps;
+  /** Ask about a TUI member's `blocked` too (`--golden`: a question menu); its screen is not read. */
+  blocked?: boolean;
+  /** How long one answer may take (default `GSD_TIMEOUT_MS`); `--golden` acts within it. */
+  timeoutMs?: number;
+  /** The member left or exited: forget what was kept about it. */
+  forget?: (terminal: string) => void;
 }
 
 export interface WatcherOptions {
@@ -167,7 +179,12 @@ export function hereAddress(reason: string, address: string): string {
 
 /** An event of a member that waits its turn: a `done` still to get its suggestion, or one ready to go. */
 type Deferred =
-  | { suggest: true; screen: string | null; extra: Partial<SwarmEvent> }
+  | {
+      suggest: true;
+      type: "done" | "blocked";
+      screen: string | null;
+      extra: Partial<SwarmEvent>;
+    }
   | { suggest: false; deliver: () => void };
 
 interface Tracked {
@@ -764,6 +781,7 @@ export class Watcher {
     if (!t.child && !t.adopted) {
       this.flushJoin(t);
       this.tracked.delete(t.member.terminal);
+      this.opts.gsd?.forget?.(t.member.terminal);
       this.emit(t, "left");
       return;
     }
@@ -838,6 +856,7 @@ export class Watcher {
     this.flushJoin(t);
     this.tracked.delete(t.member.terminal);
     this.membersChanged();
+    this.opts.gsd?.forget?.(t.member.terminal);
     this.emit(t, "exit", { reason, exitCode });
   }
 
@@ -900,7 +919,7 @@ export class Watcher {
         this.fetching++;
         const idle = t.deferred === null;
         t.deferred ??= [];
-        t.deferred.push({ suggest: true, screen, extra });
+        t.deferred.push({ suggest: true, type: "done", screen, extra });
         if (idle) void this.drain(t);
         return;
       }
@@ -931,8 +950,8 @@ export class Watcher {
         t.deferred?.shift();
         if (item.suggest) {
           this.fetching--;
-          if (outcome) this.applyNext(t, outcome, item.extra);
-          this.deliver(t, "done", item.extra);
+          if (outcome) this.applyNext(t, outcome, item.extra, item.type);
+          this.deliver(t, item.type, item.extra);
         } else item.deliver();
         if (t.deferred?.length === 0) t.deferred = null;
         this.membersChanged();
@@ -952,7 +971,8 @@ export class Watcher {
         const info = { ...(await hcGet(t.member.terminal)), address: t.member.terminal };
         return gsd.next(info, screen);
       })();
-      return { next: await within(work, this.opts.gsdTimeoutMs ?? GSD_TIMEOUT_MS) };
+      const ms = this.opts.gsdTimeoutMs ?? gsd.timeoutMs ?? GSD_TIMEOUT_MS;
+      return { next: await within(work, ms) };
     } catch (err) {
       return { error: errorMessage(err) };
     }
@@ -978,6 +998,7 @@ export class Watcher {
     t: Tracked,
     outcome: { next: GsdNext | null } | { error: string },
     extra: Partial<SwarmEvent>,
+    type: "done" | "blocked",
   ): void {
     if ("error" in outcome) {
       extra.nextError = outcome.error;
@@ -986,9 +1007,11 @@ export class Watcher {
     }
     const next = outcome.next;
     // It moved on while the rules were asked: that turn is not this suggestion's advance.
-    t.lastNext = t.member.status === "done" ? next : null;
+    // An advance the advisor made itself (`handled`) it has counted already.
+    t.lastNext = type === "done" && t.member.status === "done" && !next?.handled ? next : null;
     if (!next) return;
     extra.next = next;
+    if (next.handled) extra.handled = next.handled;
     if (CAP_RULES.has(next.rule)) t.member.held = { rule: next.rule, reason: next.reason };
     else delete t.member.held;
     this.membersChanged();
@@ -1037,6 +1060,15 @@ export class Watcher {
       } finally {
         this.fetching--;
       }
+    }
+    if (this.suggests(t) && this.opts.gsd?.blocked && t.member.kind === "tui") {
+      // As a `done`'s suggestion: off the queue, the member's later events behind it.
+      this.fetching++;
+      const idle = t.deferred === null;
+      t.deferred ??= [];
+      t.deferred.push({ suggest: true, type: "blocked", screen: null, extra });
+      if (idle) void this.drain(t);
+      return;
     }
     this.emit(t, "blocked", extra);
   }
@@ -1089,7 +1121,10 @@ function replyBody(reply: string): string {
 export const NEXT_HELP =
   "A <next> line is the GSD rules' suggestion, not an instruction. Advance (action advance) only when it fits the user's goal, with the command tool, never prompt: clear first when it is set, then command. hold, inbox and triage are not advanced; inbox and triage need the user.";
 
-/** The `<next>` line of a `done` event: the GSD rules' suggestion. */
+export const HANDLED_HELP =
+  "An event with handled was already acted on by the shepherd's bridge, without you (handled says what it did): it is a note, do not act on it again.";
+
+/** The `<next>` line of an event: the GSD rules' suggestion. */
 function nextLine(next: GsdNext): string {
   const attrs: [string, string | null | undefined][] = [
     ["action", next.action],
@@ -1098,6 +1133,8 @@ function nextLine(next: GsdNext): string {
     ["command", next.command],
     ["clear", next.clear],
     ["input", next.input],
+    ["reply", next.reply],
+    ["golden-error", next.goldenError],
     ["workflow", next.workflow],
     ["phase", next.phase],
   ];
@@ -1128,10 +1165,11 @@ export function formatEventPrompt(events: SwarmEvent[]): string {
     if (e.truncated) attrs.push(["truncated", "true"]);
     if (e.enrichError) attrs.push(["enrich-error", e.enrichError]);
     if (e.nextError) attrs.push(["next-error", e.nextError]);
+    if (e.handled) attrs.push(["handled", e.handled]);
     const open = `<event ${attrs.map(([k, v]) => `${k}="${attr(v)}"`).join(" ")}`;
 
     const body: string[] = [];
-    if (e.type === "done" && e.next) body.push(nextLine(e.next));
+    if (e.next) body.push(nextLine(e.next));
     if (e.type === "done" && e.reply) body.push(replyBody(e.reply));
     if (e.type === "blocked") {
       for (const request of e.permissions ?? []) {
@@ -1150,6 +1188,7 @@ export function formatEventPrompt(events: SwarmEvent[]): string {
     else lines.push(`${open}>`, ...body, "</event>");
   }
   lines.push("</swarm-events>");
-  if (events.some((e) => e.type === "done" && e.next)) lines.push(NEXT_HELP);
+  if (events.some((e) => e.next && !e.handled)) lines.push(NEXT_HELP);
+  if (events.some((e) => e.handled)) lines.push(HANDLED_HELP);
   return lines.join("\n");
 }

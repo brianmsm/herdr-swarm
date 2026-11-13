@@ -1050,7 +1050,7 @@ export default class Shepherd extends View {
   event(t, e) {
     const open = this.open.has(e.id);
     const color = e.type === "done" ? t.done : e.type === "blocked" || e.task ? t.blocked : e.type === "error" ? t.ansi1 : t.muted;
-    const where = e.dropped ? "dropped" : e.batch === null ? "held" : `#${e.batch}`;
+    const where = e.dropped ? "dropped" : e.batch === null ? (e.handled ? "note" : "held") : `#${e.batch}`;
     const lines = String(e.reply ?? "")
       .replace(/\n+$/, "")
       .split("\n");
@@ -1088,6 +1088,7 @@ export default class Shepherd extends View {
             .text_size(11.5)
             .child(div().text_color(t.dim).child([e.terminal, e.agent, e.kind, e.via, e.turn ? `turn ${e.turn}` : "", e.truncated ? "reply cut to its last 4000 characters" : ""].filter(Boolean).join(" · ")))
             .when(Boolean(e.msg), (el) => el.child(div().text_color(t.muted).child(e.msg)))
+            .when(Boolean(e.handled), (el) => el.child(div().text_color(t.done).child(`golden: ${e.handled}`)))
             .when(Boolean(e.enrichError), (el) => el.child(div().text_color(t.ansi1).child(`details failed: ${e.enrichError}`)))
             .children((e.permissions ?? []).map((r) => div().text_color(t.blocked).child(`${r.title} (${(r.options ?? []).map((o) => o.name).join(", ")})`)))
             .when(hasReply, (el) =>
