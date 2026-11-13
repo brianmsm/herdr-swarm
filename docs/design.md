@@ -1270,9 +1270,10 @@ it got one turn holding the nine notes and the gate. The run also found
 `--name`.
 
 Not seen live yet: a prose reply, a sibling hold, a moved branch.
-Smart discuss (`/gsd-autonomous`) stops the answerer: its "Accept all"
-menu, as Claude Code 2.1.323 drew it, has no "Discuss deeper" and no
-recommendation, so it goes to the agent (#39 has the details).
+Smart discuss (`/gsd-autonomous`) drew its "Accept all" menu with no
+"Discuss deeper" and no table, its proposals in the question; since #39
+the answerer takes "Accept all" there when the question and the option
+pass the deny check, so a golden run gets through it.
 
 ### Nested shepherds
 
