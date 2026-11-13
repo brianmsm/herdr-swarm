@@ -27,19 +27,21 @@ export const GOLDEN_REPLY_EACH = "Go with the recommended option for each questi
 /**
  * Never-auto even if triage says routine (shepherd DESIGN §4.6, §5). Committing on `main` or
  * `master` joined merging into it (seen live: a GSD guard menu offered "Allow commits on main
- * (Recommended)", and golden mode took it). Python's
+ * (Recommended)", and golden mode took it), and pushing to it: the three ways onto the default
+ * branch. Python's
  * `\b` and `\w` are Unicode-aware on `str`; the lookarounds reproduce that.
  */
 export const DENY_PATTERN = new RegExp(
   B_START +
     String.raw`(prod(uction)?|migrat${WORD}*|deploy${WORD}*|delet${WORD}*|drop${WORD}*|force|purge${WORD}*|payment${WORD}*|` +
-    String.raw`merge${WORD}* (to|into) main|commit${WORD}* (directly )?(on|to|into) (main|master)|ship${WORD}*|release${WORD}*|irreversib${WORD}*|cannot be undone|rollback|` +
+    String.raw`(merg|commit|push)${WORD}* (directly )?(on|to|into) (main|master)|ship${WORD}*|release${WORD}*|irreversib${WORD}*|cannot be undone|rollback|` +
     String.raw`secret${WORD}*|credential${WORD}*|password${WORD}*|token${WORD}*)` +
     B_END,
   "iu",
 );
 
 const RECOMMENDED_OPTION = /\(recommended\)/iu;
+const RECOMMENDED_OPTIONS = new RegExp(RECOMMENDED_OPTION, "giu");
 
 // Screen chrome to drop before looking for a trailing question.
 // Claude Code's own session survey ("● How is Claude doing this session? (optional)" and its
@@ -98,7 +100,7 @@ export function recommendedRound(screenText: string): string | null {
   if (template.length === 0) return null;
   const body = lines.slice(start, form);
   const message = body.join("\n");
-  const marks = (text: string): number => text.match(/\(recommended\)/giu)?.length ?? 0;
+  const marks = (text: string): number => text.match(RECOMMENDED_OPTIONS)?.length ?? 0;
   if (marks(message) !== template.length) return null;
   // A count alone passes two marks on one question and none on another: each question, found
   // by its template key (`3. Tests`, `- E2, empty name`), must hold a mark of its own.
@@ -193,12 +195,9 @@ export function splitScreen(screenText: string): SplitScreen {
   return { output: screenText, input: null };
 }
 
-/**
- * Heuristic: does the last assistant output end in a question or a menu?
- *
- * Only the output above the input box is considered (the footer and status
- * line are not output). Conservative: a false positive only routes to triage.
- */
+/** `⏺ Bash(ls)`, `⏺ Update Todos (3)`, `⏺ server - tool (MCP)(...)`: a name, then `(`. */
+const TOOL_CALL = /^⏺\s+[\w:.-]+(?: [\w:.-]+){0,4} ?\(/u;
+
 /**
  * The output above the input box from the agent's last message on: Claude Code starts each
  * message with `⏺`, and a question the agent asked before the user's answer, still on screen
@@ -217,9 +216,12 @@ export function lastMessageLines(screenText: string): string[] {
   return lines;
 }
 
-/** `⏺ Bash(ls)`, `⏺ Update Todos (3)`, `⏺ server - tool (MCP)(...)`: a name, then `(`. */
-const TOOL_CALL = /^⏺\s+[\w:.-]+(?: [\w:.-]+){0,4} ?\(/u;
-
+/**
+ * Heuristic: does the last assistant output end in a question or a menu?
+ *
+ * Only the agent's last message above the input box is considered (the footer and status
+ * line are not output). Conservative: a false positive only routes to triage.
+ */
 export function endsWithQuestion(screenText: string, window = 12): boolean {
   const lines = lastMessageLines(screenText).map((ln) => ln.trimEnd());
   const meaningful = lines.filter((ln) => ln.trim() && !CHROME.test(ln));
@@ -402,8 +404,8 @@ export function decide(view: TerminalView, step: NextStep, opts: DecideOptions =
   // A question comes first: it needs triage whatever the input box holds (the actuator deals
   // with the box if a reply is ever sent).
   if (screenText !== null && endsWithQuestion(screenText)) {
-    if (golden && !OWNER_TURN.test(lastMessageLines(screenText).slice(-15).join("\n"))) {
-      const tail = lastMessageLines(screenText).slice(-15).join("\n");
+    const tail = lastMessageLines(screenText).slice(-15).join("\n");
+    if (golden && !OWNER_TURN.test(tail)) {
       const excerpt = questionExcerpt(screenText) || "";
       if (REPLY_FORM.test(tail)) {
         // A round of questions: answered only when every question has a recommended option and

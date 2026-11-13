@@ -917,7 +917,8 @@ cancel the agent's question, and never chooses "Type something." or
 It refuses before pressing anything when the question, or an option it
 would choose, matches the never-auto words of `src/gsd/policy.ts`
 (`DENY_PATTERN`: prod, deploy, migrations, delete, force, secrets,
-tokens, and the like), and when no option, or more than one, is marked
+tokens, a commit, merge or push onto `main` or `master`, and the like),
+and when no option, or more than one, is marked
 recommended: that is the user's call, and the tool says so. A
 multi-select question that picks which areas to discuss
 (`isDiscussionMenu`, shepherd's D13b) is exempt from the deny check,
