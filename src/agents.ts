@@ -55,12 +55,23 @@ export interface AgentStatus extends AgentEntry {
   path: string | null;
 }
 
+/** What a listing shows in place of a value of an entry's `env`: it may be a key. */
+export const ENV_MASK = "<set>";
+
+/**
+ * The registry with where each command was found. An entry's `env` keeps its
+ * names and loses its values: the listing is printed, by `agents --json` and
+ * at the end of `script/install-remote`, and an `env` may hold an API key.
+ */
 export function listAgents(): AgentStatus[] {
   return Object.values(loadRegistry())
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((entry) => {
-      const found = findCommand(entry.command);
-      return { ...entry, installed: found !== null, path: found };
+      const found = findCommand(entry.command, { ...process.env, ...(entry.env ?? {}) });
+      const env = entry.env
+        ? { env: Object.fromEntries(Object.keys(entry.env).map((key) => [key, ENV_MASK])) }
+        : {};
+      return { ...entry, ...env, installed: found !== null, path: found };
     });
 }
 

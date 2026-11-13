@@ -895,6 +895,20 @@ Entry fields: `command`, `args`, `env`, `package`, `install`, `bypassMode`,
 `wait` then returns `settled: false` before it, as with the built-in
 `codex-acp` entry's 60).
 
+Any CLI that speaks ACP on stdio can be an entry: give its command and
+the arguments that start its ACP mode (`opencode acp`, `kimi acp`,
+`qwen --acp`). The command is looked for on the `PATH` the agent gets
+(the entry's `env.PATH` if it sets one), then in Homebrew, `/usr/local/bin`,
+`~/.local/bin` and node's own directory; a CLI installed elsewhere needs
+an absolute `command`. Only the three built-in agents are run against
+this bridge; check a new entry's permissions and `--bypass` behaviour
+before a shepherd depends on it.
+
+A key in an entry's `env` is in a plain file: prefer the CLI's own login,
+or keep the file readable by you only (`chmod 600`). `herdr-swarm agents
+--json` prints the names in `env` with `<set>` for each value, never the
+value.
+
 Gemini CLI is not built in: Google's `gemini` serves paid API keys and
 enterprise licences only. With a key, add it as a user entry and give the
 key to the agent in the environment (or in the entry's `env`):
