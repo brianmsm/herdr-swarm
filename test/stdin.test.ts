@@ -112,7 +112,19 @@ describe("LineEditor", () => {
     const a = ed.feed("abé\x7f\x7f\x7f\x7fxy\x15z\r");
     expect(a.cooked).toBe("z\n");
     // Three erased, a fourth backspace on an empty line does nothing, two more by Ctrl-U.
-    expect(a.echo).toBe(`abé${"\b \b".repeat(3)}xy${"\b \b".repeat(2)}z\n`);
+    expect(a.echo).toBe(`abé${"\b \b".repeat(3)}xy\b\b  \b\bz\n`);
+  });
+
+  it("erases a wide character by its two columns, and a mark with its character", () => {
+    const ed = new LineEditor();
+    // 語 is two columns; e + U+0301 is one character on screen.
+    const a = ed.feed("a語\x7fe\u0301\x7f語語\x15\r");
+    // Ctrl-U took the whole line, "a" included: five columns.
+    expect(a.cooked).toBe("\n");
+    const wide = "\b\b  \b\b";
+    expect(a.echo).toBe(
+      `a語${wide}e\u0301\b \b語語${"\b".repeat(5)}${" ".repeat(5)}${"\b".repeat(5)}\n`,
+    );
   });
 
   it("shows a paste as its text, without the marks, and hands it on as one prompt", () => {

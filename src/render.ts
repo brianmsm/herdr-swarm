@@ -9,8 +9,10 @@
  * `# headings`, fenced code and `[text](url)` links. Everything else,
  * lists and tables included, passes through as written.
  *
- * No local imports.
+ * Imports `width.ts` only.
  */
+
+import { charWidth } from "./width.ts";
 
 const ESC = "\u001b";
 const RESET = `${ESC}[0m`;
@@ -253,7 +255,8 @@ export class MarkdownStream {
       const hang = this.gap + (mark ? this.word.length + 1 : 0);
       this.hang = hang < width / 2 ? hang : 0;
     }
-    if (this.col > 0 && this.col + this.gap + this.word.length > width && !this.fence) {
+    const wordWidth = this.word.reduce((n, c) => n + charWidth(c.ch), 0);
+    if (this.col > 0 && this.col + this.gap + wordWidth > width && !this.fence) {
       this.set("", "");
       this.out += `\n${" ".repeat(this.hang)}`;
       this.col = this.hang;
@@ -275,7 +278,7 @@ export class MarkdownStream {
   private put(cell: Cell): void {
     this.set(cell.sgr, cell.url);
     this.out += cell.ch;
-    this.col++;
+    this.col += charWidth(cell.ch);
   }
 
   /** Bring the terminal to this style and link. */

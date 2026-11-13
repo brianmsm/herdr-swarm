@@ -89,6 +89,12 @@ describe("MarkdownStream", () => {
     );
   });
 
+  it("counts a wide character as two columns", () => {
+    // Six words of two wide characters each: four columns a word, so four fit in 20.
+    const out = plain(render(["語語 語語 語語 語語 語語 語語\n"], 20));
+    expect(out).toBe("語語 語語 語語 語語\n語語 語語\n");
+  });
+
   it("continues a wrapped list item under its text", () => {
     expect(plain(render(["   - aaaa bbbb cccc dddd eeee\n"], 20))).toBe(
       "   - aaaa bbbb cccc\n     dddd eeee\n",

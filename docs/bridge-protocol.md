@@ -591,7 +591,8 @@ Rules:
   holds it in raw mode and echoes input itself (`LineEditor` in
   `src/stdin.ts`): typed text, a paste as its text without the paste
   marks the tty would print as `^[[200~`, and no other control sequence.
-  Backspace and Ctrl-U edit the line, Ctrl-C ends the bridge as SIGINT
+  Backspace and Ctrl-U edit the line (a wide character is erased by its
+  two columns, `src/width.ts`), Ctrl-C ends the bridge as SIGINT
   does, arrows and other keys that send a sequence do nothing. The mode
   is given back at exit. The styles and the link sequences are the
   bridge's own, added after the agent's text was stripped. Nothing reads
