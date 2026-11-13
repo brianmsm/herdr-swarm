@@ -1274,6 +1274,43 @@ Smart discuss (`/gsd-autonomous`) drew its "Accept all" menu with no
 "Discuss deeper" and no table, its proposals in the question; since #39
 the answerer takes "Accept all" there when the question and the option
 pass the deny check, so a golden run gets through it.
+### Shepherd's decision log
+
+#19 step 4 folds the decision log of the Python shepherd
+(`christmas-island/shepherd`, `DESIGN.md` §0 and §7j) in here, so the
+reasons survive the daemon. Each row is the decision as shepherd made it,
+then where it stands in herdr-swarm. Owner rulings are marked; the rest
+were the agents' calls.
+
+| ID | Shepherd's decision | In herdr-swarm |
+|---|---|---|
+| D1 | Opt-in one terminal at a time, through the label `shepherd=auto`; no space-wide or global default (owner). | Superseded by membership: a shepherd's children and the terminals it adopts (`herdr.swarm.shepherd`), each by an explicit act. `shepherd=auto` stays the Python daemon's claim, refused here ("One supervisor per terminal"), until step 4 retires it. |
+| D2 | GSD Core: clear context when `current_phase` changes; plans in one phase keep it (owner). | Ported: `wantsClear` (`src/gsd/next.ts`). Under `--golden`, D13 clears before every command instead. |
+| D3 | GSD Path: no clear by default; the §7a experiment decides (owner). | Ported: the `shepherd.path_clear` label arms A (never, the default), B (phase change), C (always). |
+| D4, D4a | Triage by Hermes Agent, pinned to z.ai's latest flash model (owner). | Not ported. A `triage` answer goes to the shepherd agent, which asks the user. A triage backend is step 3. |
+| D5 | Local-model triage grows during development, behind a backend-neutral interface (owner). | Open, step 3: the triage backend herdr-swarm calls stays backend-neutral. |
+| D6 | The Path clear experiment runs on `qbsilencer` (owner). | Shepherd's own experiment; nothing here. |
+| D7, D9 | Triage chain: Apple on-device Foundation Models, then Private Cloud Compute, then Hermes (owner). | Step 3: Shepherd.app's `fm.sock` service becomes a triage backend. |
+| D8 | A native macOS menu-bar app, "Shepherd", beside the daemon (owner). | Step 3: Shepherd.app becomes a client of the bridge socket (`State.shepherd`, `shepherd.*`), checking `hello`'s `protocol`. The `mods/shepherd` console is the Herdr-side counterpart. |
+| D10 | A `routine_continue` verdict needs a second model to agree; disagreement takes the cautious class; greedy decoding. | Kept as the bar for any triage backend (step 4: routine_continue precision ≥ 0.95, no prod or destructive item called routine). |
+| D11 | Repos: `christmas-island/shepherd` (dev) and `solidsystems/shepherd` (prod mirror) (owner). | The port lives here; the shepherd repos take only the claim fixes (D14 and after) until the daemon is retired. |
+| D12 | Track spaces, tabs and checkouts, not single terminals; rulings S1–S6 (owner asked; the rules were the agents'). | In part: S1, S2 and S4 below. |
+| D13 | The golden path: the recommended option, every discussion area, Submit; "Go with the recommended option." to a prose question offering one; `/clear` before every command; never-auto areas, triage vetoes, the sibling guard and the branch pin still apply (owner). | `--golden` on a `--gsd` shepherd ("Golden mode"), without the triage veto. `answer_menu` is the same answerer for any agent. |
+| D13a | When golden mode won't answer, say so: `wont_answer`, the question, the reason, what was already answered; partial answers are fine (owner). | Ported: a menu golden mode stopped on reaches the agent as `inbox`, rule `golden-menu-stopped`, with what it answered so far; the rules tell the agent to tell the user. |
+| D13b | A multi-select that picks which areas to discuss is exempt from the never-auto check (owner). | Ported: `isDiscussionMenu`. Extended by #27: GSD discuss's own flow menus get the option that moves on ("The menu answerer"). |
+| D14 | One supervisor per terminal with herdr-swarm; `optin` refuses what herdr-swarm holds, `t5@<origin>` labels included. | The other half lives here: "One supervisor per terminal". |
+| S1 | The checkout (git toplevel) is the unit of coordination; the herdr space the unit of display. | Ported: `Workspace` (`src/gsd/space.ts`) groups by checkout. |
+| S2 | Sibling guard: hold while another agent session on the checkout is working, blocked, or changed in the last 10 minutes; re-checked when the sibling changes and when its window ends. | Applied under `--golden`. Not re-checked: the hold reaches the agent, and the user decides. |
+| S3 | `optin` shows the checkout and its sessions, and refuses a second driver on one checkout, or an active sibling without `--shared-checkout`. | Not ported: `adopt` checks scope and the other supervisor only. A shepherd with two members on one checkout is held by S2 under `--golden`; without it the agent decides. |
+| S4 | Branch pin: `optin` records `shepherd.branch`; a later branch goes to the inbox until `optin` again. | Under `--golden`: the branch golden mode first saw, in memory, forgotten when the member leaves (release and adopt accepts a new one). No label, since the daemon reads `shepherd.branch` as its own pin. |
+| S5 | Watched spaces: a question in a non-opted agent of a space with an opted-in terminal is reported, never answered. | Not ported: a shepherd sees its members only. |
+| S6 | `shepherd spaces`: every space tab by tab, with checkout, branch and holds. | Not ported; the console shows the members, their holds (`held`) and status. |
+
+Still open from this log: a triage backend (D4–D10, step 3), the S2
+re-check, S3's one-driver-per-checkout check on `adopt`, and S5. None of
+them blocks retiring the daemon for a user who drives GSD sessions
+through a shepherd; S3 and S5 matter to one who opted terminals in one
+by one and relied on the daemon to watch the rest of the space.
 
 ### Nested shepherds
 
