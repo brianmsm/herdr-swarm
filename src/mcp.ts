@@ -140,7 +140,7 @@ function spawnSchema(shepherd: boolean) {
       .string()
       .optional()
       .describe(
-        "The model the agent runs on: one of the values the instructions list for that agent (or set_config shows for a running one). Leave it out for the agent's default. With agent only: a template's command picks its own model. A value the agent does not offer leaves it on its default; the result's warnings say so.",
+        "The model the agent runs on: one of the values guide lists for that agent (or set_config shows for a running one). Leave it out for the agent's default. With agent only: a template's command picks its own model. A value the agent does not offer leaves it on its default; the result's warnings say so.",
       ),
     effort: z
       .string()

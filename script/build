@@ -9,9 +9,11 @@ node_modules/.bin/esbuild src/cli.ts \
   --platform=node \
   --format=esm \
   --target=node22 \
-  --outfile=dist/herdr-swarm.js \
+  --outfile=dist/herdr-swarm.js.tmp \
   --banner:js='#!/usr/bin/env node' \
   --define:__HERDR_SWARM_VERSION__="\"$VERSION\"" \
   --log-level=warning
-chmod +x dist/herdr-swarm.js
+chmod +x dist/herdr-swarm.js.tmp
+# Renamed into place: a program started meanwhile reads the old bundle or the new one, whole.
+mv dist/herdr-swarm.js.tmp dist/herdr-swarm.js
 echo "built dist/herdr-swarm.js ($VERSION)"
