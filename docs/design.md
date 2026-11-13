@@ -1201,7 +1201,15 @@ Safeguards, all decided before a key is pressed:
   inbox. The pin is kept in memory and forgotten when the member leaves
   or exits (`GsdAdvisor.forget`), so release and adopt again accepts a
   new branch.
-- Pause: while the shepherd is paused golden mode only suggests.
+- Stop, pause, close: while the shepherd is paused (Stop pauses) or
+  closing, golden mode only suggests, and an act under way stops at its
+  next key: between `/clear` and the command (`goldenError` "stopped
+  before the command"), and before every key of a menu (`answerMenu`'s
+  `shouldStop`). Stop is the killswitch, and before golden mode only the
+  agent typed, which Stop cancels. The watcher's timeout trips the same
+  check: it hands the advisor an `AbortSignal` and aborts it when it
+  stops waiting, so a late act cannot race the agent that got the event
+  without an answer.
 - Scope: it types through `sendCommand` and `answerMenu` as the bridge's
   own terminal, so their checks hold: members only, never a terminal
   `shepherd=auto` marks.
@@ -1224,9 +1232,15 @@ Why these choices:
 - Golden mode is per shepherd, as `--gsd` is: membership is the opt-in
   (shepherd's daemon used a per-terminal `shepherd=auto` label, which
   herdr-swarm's `adopt` already stands for).
-- The prose reply goes only into an empty box, read from the `done`
-  screen; `sendCommand`'s probe takes only slash commands, and a reply
-  appended to a draft would send the draft.
+- The prose reply goes only into an empty box, read again right before
+  sending (the `done` screen is as old as the router and the guards);
+  `sendCommand`'s probe takes only slash commands, and a reply appended
+  to a draft would send the draft. It runs `requireKeysTarget` first, as
+  `command` and `answer_menu` do.
+- Adopting into a golden shepherd hands the terminal over: after any of
+  its turns, a person's included, golden mode may `/clear` and type the
+  next command. That is the opt-in; the README and the `adopt` tool of a
+  golden shepherd say so plainly, since `adopt` did not mean it before.
 - Not ported: shepherd's triage veto (an LLM classifier of the question,
   `prod_or_destructive` and `credentials` to the inbox). The never-auto
   words are the only content gate; a triage answer (a question with no

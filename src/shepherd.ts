@@ -123,7 +123,12 @@ export interface SwarmEvent {
  * pass a fake.
  */
 export interface GsdAdvisor {
-  next: (info: HcTerminal, screenText: string | null) => Promise<GsdNext | null>;
+  /** `signal` aborts when the watcher stops waiting (the timeout): an advisor that acts stops then. */
+  next: (
+    info: HcTerminal,
+    screenText: string | null,
+    signal: AbortSignal,
+  ) => Promise<GsdNext | null>;
   caps: Caps;
   /** Ask about a TUI member's `blocked` too (`--golden`: a question menu); its screen is not read. */
   blocked?: boolean;
@@ -966,14 +971,17 @@ export class Watcher {
   ): Promise<{ next: GsdNext | null } | { error: string }> {
     const gsd = this.opts.gsd;
     if (!gsd) return { next: null };
+    const abort = new AbortController();
     try {
       const work = (async () => {
         const info = { ...(await hcGet(t.member.terminal)), address: t.member.terminal };
-        return gsd.next(info, screen);
+        return gsd.next(info, screen, abort.signal);
       })();
       const ms = this.opts.gsdTimeoutMs ?? gsd.timeoutMs ?? GSD_TIMEOUT_MS;
       return { next: await within(work, ms) };
     } catch (err) {
+      // The event goes out without an answer: whatever the advisor still does must stop.
+      abort.abort();
       return { error: errorMessage(err) };
     }
   }

@@ -712,3 +712,19 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
     expect(flowOption(multi)).toBeNull();
   });
 });
+
+describe("shouldStop", () => {
+  it("stops before the next key and leaves the dialog as it is", async () => {
+    const tui = new FakeTui([FRUIT, AREAS]);
+    let keys = 0;
+    const res = await answer(tui.io(), denyReason, {
+      ...instant,
+      // Stop (the shepherd's killswitch) lands after the third key.
+      shouldStop: () => keys++ >= 3,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.detail).toMatch(/^stopped before pressing /);
+    expect(tui.keysSeen).toHaveLength(3);
+    expect(tui.closed).toBe(false);
+  });
+});

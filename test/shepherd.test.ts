@@ -1109,6 +1109,24 @@ describe("shepherd watcher with --golden", () => {
     expect(forgot).toEqual([child]);
   });
 
+  it("aborts the advisor's signal when it stops waiting, and the event goes out without it", async () => {
+    let signal: AbortSignal | null = null;
+    const gsd: GsdAdvisor = {
+      caps: new Caps(),
+      next: (_info, _screen, s) => {
+        signal = s;
+        return new Promise(() => undefined); // never answers
+      },
+    };
+    const w = await watch({ gsd, gsdTimeoutMs: 300 });
+    const child = await probe(w.me);
+    tell(child, "working");
+    tell(child, "done");
+    const done = await w.next("done", child);
+    expect(done.nextError).toBe("no answer within 0.3 s");
+    expect(signal!.aborted).toBe(true);
+  });
+
   it("asks nothing about blocked without it", async () => {
     const gsd = advisor(() => suggestion({ action: "answer" }));
     const w = await watch({ gsd });

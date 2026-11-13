@@ -66,6 +66,8 @@ const MENU = member({
 interface Fake extends GoldenActs {
   calls: string[];
   others: HcTerminal[];
+  /** What `screen` answers: the member's screen now. */
+  now: string;
 }
 
 function acts(over: Partial<GoldenActs> = {}): Fake {
@@ -73,6 +75,7 @@ function acts(over: Partial<GoldenActs> = {}): Fake {
   const fake: Fake = {
     calls,
     others: [],
+    now: CLEAN_SCREEN,
     command: async (t, text) => {
       calls.push(`command ${t} ${text}`);
       return { started: text !== "/clear" };
@@ -87,6 +90,7 @@ function acts(over: Partial<GoldenActs> = {}): Fake {
     reply: async (t, text) => {
       calls.push(`reply ${t} ${text}`);
     },
+    screen: async () => fake.now,
     state: async () => "idle",
     list: async () => fake.others.map((o) => ({ address: o.address, cwd: o.cwd ?? null })),
     get: async (t) => {
@@ -101,12 +105,12 @@ function acts(over: Partial<GoldenActs> = {}): Fake {
 
 function golden(
   a: Fake,
-  opts: { caps?: Caps; paused?: boolean; d?: GsdDeps; self?: string } = {},
+  opts: { caps?: Caps; halted?: () => boolean; d?: GsdDeps; self?: string } = {},
 ): Golden {
   return new Golden({
     caps: opts.caps ?? new Caps(),
     acts: a,
-    paused: () => opts.paused === true,
+    halted: opts.halted ?? (() => false),
     self: opts.self ?? "t1",
     cfg: CFG,
     deps: opts.d ?? project(),
@@ -146,12 +150,59 @@ describe("golden mode", () => {
     expect(n?.handled).toBeUndefined();
   });
 
-  it("only suggests while the shepherd is paused", async () => {
+  it("only suggests while the shepherd is halted (paused, stopped, closing) or the watcher gave up", async () => {
     const a = acts();
-    const n = await golden(a, { paused: true }).next(member(), CLEAN_SCREEN);
+    const n = await golden(a, { halted: () => true }).next(member(), CLEAN_SCREEN);
     expect(n).toMatchObject({ action: "advance", command: "/gsd-progress --next" });
     expect(n?.handled).toBeUndefined();
+    const gaveUp = new AbortController();
+    gaveUp.abort();
+    expect((await golden(a).next(member(), CLEAN_SCREEN, gaveUp.signal))?.handled).toBeUndefined();
     expect(a.calls).toEqual([]);
+  });
+
+  it("Stop between /clear and the command: the command is never sent", async () => {
+    let stopped = false;
+    const a = acts({
+      command: async (t, text) => {
+        a.calls.push(`command ${t} ${text}`);
+        stopped = true; // Stop lands while the member clears
+        return { started: false };
+      },
+    });
+    const caps = new Caps();
+    const n = await golden(a, { caps, halted: () => stopped }).next(member(), CLEAN_SCREEN);
+    expect(a.calls).toEqual(["command t9 /clear"]);
+    expect(n?.goldenError).toBe("stopped before the command; /clear was sent");
+    expect(n?.handled).toBeUndefined();
+    expect(caps.all()).toEqual([]);
+
+    // The watcher's timeout trips the same check.
+    const timeout = new AbortController();
+    const b = acts({
+      command: async (t, text) => {
+        b.calls.push(`command ${t} ${text}`);
+        timeout.abort();
+        return { started: false };
+      },
+    });
+    await golden(b).next(member(), CLEAN_SCREEN, timeout.signal);
+    expect(b.calls).toEqual(["command t9 /clear"]);
+  });
+
+  it("hands the answerer the stop check, live", async () => {
+    let stopped = false;
+    let seen: (() => boolean) | null = null;
+    const a = acts({
+      answerMenu: async (_t, shouldStop) => {
+        seen = shouldStop;
+        return { answered: false, reason: "stopped before pressing down", picks: [] };
+      },
+    });
+    await golden(a, { halted: () => stopped }).next(MENU, null);
+    expect(seen!()).toBe(false);
+    stopped = true;
+    expect(seen!()).toBe(true);
   });
 
   it("answers a blocked member's question menu", async () => {
@@ -244,8 +295,10 @@ describe("golden mode", () => {
       handled: "replied: Go with the recommended option.",
     });
 
+    // The box is read again before sending: the done screen is old by then.
     const b = acts();
-    const drafted = await golden(b).next(member(), PROSE_SCREEN.replace("❯ ", "❯ wait, no"));
+    b.now = PROSE_SCREEN.replace("❯ ", "❯ wait, no");
+    const drafted = await golden(b).next(member(), PROSE_SCREEN);
     expect(drafted?.goldenError).toBe("the input box holds text; nothing sent: wait, no");
     expect(b.calls).toEqual([]);
   });

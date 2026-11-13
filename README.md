@@ -286,8 +286,14 @@ caps, another agent active on the same checkout, a checkout that changed
 branch, and while the shepherd is paused. An event it handled reaches the
 agent only as a note (`handled="..."`) with the next event that needs it;
 everything else, such as a gate or a menu it stopped on, reaches the
-agent as with `--gsd`. `docs/design.md` ("Golden mode") has the
-details.
+agent as with `--gsd`. Stop halts it at once: no key goes in after a
+Stop, not even the command after a `/clear` already sent.
+`docs/design.md` ("Golden mode") has the details.
+
+Adopting a terminal into a `--golden` shepherd hands it over: after
+any turn of that terminal, yours included, golden mode may clear its
+conversation (`/clear`) and type the next GSD command. Adopt a terminal
+you are also typing in only if you want that.
 
 ### `herdr-swarm agents [--json]`
 

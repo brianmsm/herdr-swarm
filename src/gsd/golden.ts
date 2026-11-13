@@ -20,15 +20,21 @@
  * (S2: another agent session active on the checkout) and the branch pin (S4:
  * the checkout left the branch the member was on when golden mode first saw
  * it). Shepherd's triage veto (an LLM classifier) is not ported: the
- * never-auto words are the only content gate. Nothing is done while the
- * shepherd is paused.
+ * never-auto words are the only content gate.
+ *
+ * Stop is the killswitch: once the shepherd is paused, stopped or closing,
+ * or the watcher gave up waiting (its `AbortSignal`), no further key is
+ * pressed. That is checked before each act, between `/clear` and the
+ * command, and before every key of a menu.
  */
 
 import { hcGet, hcJson, type HcTerminal } from "../hc.ts";
 import {
   answerMenu,
   prompt,
+  requireKeysTarget,
   sendCommand,
+  whoami,
   type AnswerMenuResult,
   type CommandResult,
 } from "../swarm.ts";
@@ -50,9 +56,14 @@ const CLEAR_POLL_MS = 250;
  */
 export interface GoldenActs {
   command(terminal: string, text: string): Promise<Pick<CommandResult, "started">>;
-  answerMenu(terminal: string): Promise<Pick<AnswerMenuResult, "answered" | "picks" | "reason">>;
-  /** Send a line of prose as a message (hc send). */
+  answerMenu(
+    terminal: string,
+    shouldStop: () => boolean,
+  ): Promise<Pick<AnswerMenuResult, "answered" | "picks" | "reason">>;
+  /** Send a line of prose as a message (hc send), to a terminal `keys` may press keys in. */
   reply(terminal: string, text: string): Promise<void>;
+  /** The terminal's screen now (no history). */
+  screen(terminal: string): Promise<string>;
   /** The terminal's status state now. */
   state(terminal: string): Promise<string | null>;
   /** Every live terminal's address and cwd (`hc ls`). */
@@ -64,8 +75,8 @@ export interface GoldenActs {
 export interface GoldenOptions {
   caps: Caps;
   acts: GoldenActs;
-  /** The shepherd's delivery is paused: suggest, never act. */
-  paused?: () => boolean;
+  /** The shepherd is paused, stopped or closing: suggest, never act, and stop an act under way. */
+  halted?: () => boolean;
   /** Terminals that are never siblings: the shepherd's own. */
   self?: string | null;
   cfg?: GsdConfig;
@@ -94,8 +105,15 @@ export class Golden {
     this.pins.delete(terminal);
   }
 
-  /** The suggestion for `info`, acted on when golden mode may: see the header. */
-  async next(info: HcTerminal, screenText: string | null): Promise<GsdNext | null> {
+  /**
+   * The suggestion for `info`, acted on when golden mode may: see the header.
+   * `signal`, the watcher's, aborts when it stops waiting for the answer.
+   */
+  async next(
+    info: HcTerminal,
+    screenText: string | null,
+    signal?: AbortSignal,
+  ): Promise<GsdNext | null> {
     const next = await nextFor(info, {
       screenText,
       caps: this.opts.caps,
@@ -104,25 +122,30 @@ export class Golden {
       now: this.now(),
       golden: this.guards(),
     });
-    if (!next || this.opts.paused?.()) return next;
+    const stopped = (): boolean => this.opts.halted?.() === true || signal?.aborted === true;
+    if (!next || stopped()) return next;
     const terminal = info.address;
     try {
-      if (next.action === "advance") await this.advance(terminal, next);
-      else if (next.action === "answer") await this.answer(terminal, next);
-      else if (next.action === "reply") await this.reply(terminal, next, screenText);
+      if (next.action === "advance") await this.advance(terminal, next, stopped);
+      else if (next.action === "answer") await this.answer(terminal, next, stopped);
+      else if (next.action === "reply") await this.reply(terminal, next, stopped);
     } catch (err) {
       next.goldenError = err instanceof Error ? err.message : String(err);
     }
     return next;
   }
 
-  private async advance(terminal: string, next: GsdNext): Promise<void> {
+  private async advance(terminal: string, next: GsdNext, stopped: () => boolean): Promise<void> {
     if (!next.command) return;
     const sent: string[] = [];
     if (next.clear) {
       await this.opts.acts.command(terminal, next.clear);
       sent.push(next.clear);
       await this.settle(terminal);
+      if (stopped()) {
+        next.goldenError = `stopped before the command; ${next.clear} was sent`;
+        return;
+      }
     }
     const r = await this.opts.acts.command(terminal, next.command);
     this.opts.caps.record({
@@ -150,8 +173,8 @@ export class Golden {
     }
   }
 
-  private async answer(terminal: string, next: GsdNext): Promise<void> {
-    const r = await this.opts.acts.answerMenu(terminal);
+  private async answer(terminal: string, next: GsdNext, stopped: () => boolean): Promise<void> {
+    const r = await this.opts.acts.answerMenu(terminal, stopped);
     const picks = r.picks
       .filter((p) => p.chosen.length > 0)
       .map((p) => `${p.question} → ${p.chosen.join(", ")}`)
@@ -166,16 +189,23 @@ export class Golden {
     next.reason = `${r.reason ?? "the answerer stopped"}${picks ? ` (answered so far: ${picks})` : ""}`;
   }
 
-  private async reply(terminal: string, next: GsdNext, screenText: string | null): Promise<void> {
+  /**
+   * The reply goes only into an empty input box, read again now: the `done`
+   * screen is as old as the router and the guards. `hc send` would append to
+   * a draft, and only slash commands go through `sendCommand`'s probe.
+   */
+  private async reply(terminal: string, next: GsdNext, stopped: () => boolean): Promise<void> {
     if (!next.reply) return;
-    const typed = screenText === null ? null : splitScreen(screenText).input;
-    if (screenText === null || typed) {
+    const screen = await this.opts.acts.screen(terminal);
+    const typed = splitScreen(screen).input;
+    if (typed === null || typed) {
       next.goldenError =
-        screenText === null
-          ? "could not read the screen to check the input box; nothing sent"
+        typed === null
+          ? "no input box on its screen; nothing sent"
           : `the input box holds text; nothing sent: ${typed}`;
       return;
     }
+    if (stopped()) return;
     await this.opts.acts.reply(terminal, next.reply);
     next.handled = `replied: ${next.reply}`;
   }
@@ -235,10 +265,15 @@ export class Golden {
 export function liveGoldenActs(): GoldenActs {
   return {
     command: (terminal, text) => sendCommand(terminal, text),
-    answerMenu: (terminal) => answerMenu(terminal),
+    answerMenu: (terminal, shouldStop) => answerMenu(terminal, { shouldStop }),
+    // The target check `command` and `answer_menu` make: a member, never a terminal another
+    // supervisor drives.
     reply: async (terminal, text) => {
+      await requireKeysTarget(terminal, whoami(), "golden reply");
       await prompt(terminal, text);
     },
+    screen: async (terminal) =>
+      (await hcJson<{ text?: string }>(["read", terminal, "--json", "--lines", "0"])).text ?? "",
     state: async (terminal) => (await hcGet(terminal)).status?.state ?? null,
     list: async () =>
       (await hcJson<{ terminals?: { address: string; cwd?: string | null }[] }>(["ls", "--json"]))

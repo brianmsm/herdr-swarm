@@ -642,14 +642,15 @@ export class Bridge {
     const golden = new Golden({
       caps,
       acts: liveGoldenActs(),
-      paused: () => this.store.state.shepherd?.paused === true,
+      // Stop pauses; a closing bridge releases its adopted members: no key goes in after either.
+      halted: () => this.closing || this.store.state.shepherd?.paused === true,
       self: this.terminalId,
     });
     return {
       caps,
       blocked: true,
       timeoutMs: GOLDEN_TIMEOUT_MS,
-      next: (info, screenText) => golden.next(info, screenText),
+      next: (info, screenText, signal) => golden.next(info, screenText, signal),
       forget: (terminal) => golden.forget(terminal),
     };
   }
