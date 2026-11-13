@@ -77,6 +77,19 @@ describe("MarkdownStream", () => {
     expect(out).toContain(`${sgr(STYLE.code)}const`);
   });
 
+  it("reads an indented fence, a list item's code block, as a fence", () => {
+    const out = render([
+      "1. Run:\n   ```py\n   x = a ** b\n   y[i](z)\n   ```\n   then **stop**\n",
+    ]);
+    expect(plain(out)).toBe("1. Run:\n\n   x = a ** b\n   y[i](z)\n\n   then stop\n");
+    expect(out).toContain(`${sgr(STYLE.code)}   x = a ** b`);
+    // An indent with nothing after it yet is held, and is not text on the line.
+    const md = new MarkdownStream(() => 80);
+    expect(md.push("  ")).toBe("");
+    expect(md.atLineStart).toBe(true);
+    expect(plain(md.push("`a` b\n"))).toBe("  a b\n");
+  });
+
   it("wraps at word boundaries and never inside a word", () => {
     const out = plain(render(["aaaa bbbb cccc dddd eeee ffff\n"], 20));
     expect(out).toBe("aaaa bbbb cccc dddd\neeee ffff\n");
