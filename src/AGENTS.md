@@ -57,11 +57,14 @@
   here is one a remote route can use.
 - `mcp.ts`: the stdio MCP server an agent gets: swarm tools over
   `swarm.ts`, `remotes` and `delegate*` over `a2a-client.ts`, and the
-  instructions text (per installed agent, the models and efforts in its
-  record). In shepherd mode (`HERDR_SWARM_SHEPHERD=1`, set by a
+  short instructions and the `guide` tool's text (per installed agent,
+  the models and efforts in its record). In shepherd mode (`HERDR_SWARM_SHEPHERD=1`, set by a
   shepherd bridge): `adopt` and `release`, `spawn` defaulting to `parent`
-  permissions, and the shepherd's rules in the instructions; with
+  permissions, and the shepherd's rules in `guide`; with
   `HERDR_SWARM_GSD=1` as well (`--gsd`), what to do with `<next>`.
+- `rules.ts`: the shepherd's rules as text, no imports. `bridge.ts` puts
+  them at the head of a shepherd's first prompt; `mcp.ts` repeats them in
+  `guide`. Also the length limit of the MCP instructions.
 - `a2a-server.ts`: `a2a serve`, the A2A daemon over `node:http` and the SDK
   core handlers: a card per role, token auth, contexts mapped to child
   terminals and tasks to turns, the idle reaper, `GET /status`.

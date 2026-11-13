@@ -4,6 +4,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { INSTRUCTIONS_MAX } from "../src/rules.ts";
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
 import { CLI, DIALOG, makeSandbox, menuArgv, sleep, type Sandbox } from "./helpers.ts";
 
@@ -89,6 +90,7 @@ describe("herdr-swarm mcp", () => {
         "delegate",
         "delegate_cancel",
         "delegate_wait",
+        "guide",
         "keys",
         "kill",
         "list",
@@ -109,7 +111,16 @@ describe("herdr-swarm mcp", () => {
     });
     // Not a shepherd: no adopt or release, bypass stays the default, no shepherd rules.
     expect(JSON.stringify(spawn.inputSchema)).toContain("bypass (default)");
-    const instructions = client.getInstructions() ?? "";
+    // The instructions are short: a client may cut them, or show the agent none.
+    const short = client.getInstructions() ?? "";
+    expect(short.length).toBeLessThan(INSTRUCTIONS_MAX);
+    expect(short).toContain("terminal t1");
+    expect(short).toContain("Call guide before your first spawn");
+    expect(short).toContain("reach only your own swarm");
+    expect(short).not.toMatch(/shepherd|swarm-events|<next>/);
+    // The guide tool holds the whole text.
+    expect(tools.find((t) => t.name === "guide")!.description).toContain("before your first spawn");
+    const instructions = ((await call("guide")).structuredContent as { guide: string }).guide;
     expect(instructions).not.toMatch(/shepherd|swarm-events|<next>/);
     expect(instructions).toContain("terminal t1");
     // t1 has run the fake agent here: what it offered is listed with it.
@@ -364,7 +375,9 @@ describe("herdr-swarm mcp", () => {
     expect(text(refused)).toMatch(/is not in your swarm: answer_menu reaches only/);
     expect(text(await call("answer_menu", { terminal: "t1" }))).toMatch(/your own terminal/);
     expect(fake.get(stranger)!.keys).toEqual([]);
-    expect(client.getInstructions() ?? "").toContain("answer_menu");
+    expect(((await call("guide")).structuredContent as { guide: string }).guide).toContain(
+      "answer_menu",
+    );
     await fake.cli(["kill", t]);
     await fake.cli(["kill", stranger]);
   }, 20_000);

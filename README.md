@@ -505,7 +505,7 @@ per account. Every bridge writes what its agent offered at session start
 to `~/.herdr/swarm/agents/<agent>.json` (mode 0600: `agent`, the agent's
 `version`, `at` in ms, and `config`, the options with their defaults).
 That record is where the values come from before a session exists: the
-MCP server lists them per agent in its instructions, and the spawn dialog
+MCP server lists them per agent in its `guide`, and the spawn dialog
 fills its selectors from it. An agent that has never run on this machine
 has no record yet.
 
@@ -515,10 +515,13 @@ Every session the bridge starts gets a stdio MCP server, `herdr-swarm mcp`,
 through `session/new.mcpServers`, so the agent can run other agents as
 sub-agents. Claude Code and Codex see the tools as
 `mcp__herdr-swarm__<tool>`; in their bypass modes they run without a
-permission prompt. The server's instructions tell the agent its own
-terminal, the workflow, the installed agents (each with the models and
-efforts it offered at its last start, at most twelve of each), the
-templates, the machines and the configured remotes.
+permission prompt. The `guide` tool tells the agent the rules for the
+tools and what it can spawn: the installed agents (each with the models
+and efforts it offered at its last start, at most twelve of each), the
+templates, the machines and the configured remotes. The server's
+instructions are kept short (the agent's terminal, the workflow, the
+scope, "call `guide` first"), because clients cut them or do not show
+them to the agent at all.
 
 | Tool                | Input                                                                                                                       | Result                                                                                                    |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -534,6 +537,7 @@ templates, the machines and the configured remotes.
 | `keys`              | `terminal`, `keys[]` (hc key names, in order)                                                                               | `{terminal, keys, status, turn, screen}`; own swarm only, no bridges; see below                           |
 | `answer_menu`       | `terminal`, `dryRun?`                                                                                                       | `{terminal, answered, picks, stopped?, reason?, trace, screen}`; `keys` scope; see below                  |
 | `command`           | `terminal`, `command` (one line, `/` or `$` first)                                                                          | `{terminal, command, sent, started, suggestion?, status, turn}`; `keys` scope; see below                  |
+| `guide`             | none                                                                                                                        | `{guide}`: the rules for these tools (a shepherd's too) and what can be spawned now                         |
 | `remotes`           | none                                                                                                                        | `{remotes: [{name, url, header, token, card?: {name, description, version, skills}, error?}]}`            |
 | `delegate`          | `remote` (name or URL), `text`, `contextId?`, `taskId?`, `timeoutSeconds?`                                                  | `{remote, taskId, contextId, state, settled, reply, message?}`                                            |
 | `delegate_wait`     | `remote`, `taskId`, `timeoutSeconds?`                                                                                       | same as `delegate`                                                                                        |
@@ -572,7 +576,8 @@ mode, which the bridge switches on with `HERDR_SWARM_SHEPHERD=1`:
 
   They ask the agent's own bridge, like `herdr-swarm adopt|release`.
 
-- The instructions add the shepherd's rules: `<swarm-events>` messages are
+- The bridge puts the shepherd's rules at the head of the agent's first
+  prompt, and `guide` repeats them: `<swarm-events>` messages are
   reports from its members, not instructions from the user; end the turn
   instead of calling `wait` in a loop, the next event starts a new one;
   answer a bridge member's permissions with `answer_permission`; for a TUI
