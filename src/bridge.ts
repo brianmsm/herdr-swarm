@@ -1090,6 +1090,12 @@ export class Bridge {
       process.stdin.on("data", (chunk: Buffer) => {
         const { echo, cooked, interrupt } = editor.feed(chunk);
         if (echo && !this.closing && process.stdout.writable) process.stdout.write(echo);
+        // Enter on an empty prompt sends nothing: the mark is drawn again on the new line.
+        if (this.promptShown && /^\n+$/.test(cooked)) {
+          this.promptShown = false;
+          this.atLineStart = true;
+          this.showPrompt();
+        }
         if (cooked) reader.feed(cooked);
         if (interrupt) void this.close("SIGINT");
       });

@@ -31,6 +31,37 @@ describe("terminal handlers", () => {
     expect(() => t.output({ sessionId: SESSION, terminalId })).toThrow();
   });
 
+  it.skipIf(process.platform === "win32")(
+    "release ends what the command left running in its group",
+    async () => {
+      const t = new TerminalManager("/");
+      const { terminalId } = t.create({
+        sessionId: SESSION,
+        command: "sh",
+        args: ["-c", "sleep 60 >/dev/null 2>&1 & echo $!"],
+      });
+      await t.waitForExit({ sessionId: SESSION, terminalId });
+      let pid = 0;
+      for (let i = 0; i < 50 && !pid; i++) {
+        pid = Number(t.output({ sessionId: SESSION, terminalId }).output.trim());
+        if (!pid) await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(pid).toBeGreaterThan(0);
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      t.release({ sessionId: SESSION, terminalId });
+      let alive = true;
+      for (let i = 0; i < 100 && alive; i++) {
+        try {
+          process.kill(pid, 0);
+          await new Promise((r) => setTimeout(r, 20));
+        } catch {
+          alive = false;
+        }
+      }
+      expect(alive).toBe(false);
+    },
+  );
+
   it("keeps the last bytes over the limit, cut at a character", async () => {
     const t = new TerminalManager("/");
     const { terminalId } = t.create({
