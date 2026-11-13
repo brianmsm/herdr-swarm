@@ -743,6 +743,11 @@ pass the warning on. It is worked out for every shepherd, GSD or not,
 within the enrich timeout, and a failure leaves it out. Members on
 other machines are not compared: a path there names another disk.
 
+`spawn` carries no such warning: a child starts in the shepherd's folder
+by default, so nearly every spawn would. The shepherd's rules say it
+once instead: children share one working tree, so give writers parts
+that do not overlap, or a git worktree each as `cwd`.
+
 `release` removes the label (`shepherd.release`, `herdr-swarm release
 <shepherd> <terminal>`, the MCP tool `release`, the mod's Release button)
 and produces `left`. It does nothing for a child: a child leaves by
