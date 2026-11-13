@@ -922,10 +922,25 @@ or the deny check. Why:
   areas") would only ask the model to invent more questions, and
   "Accept all" records the recommended answers the golden path would
   have picked one by one.
-- The choice decides nothing about the work. The questions of the area
-  it leaves were each deny-checked when they were asked, so a "More
-  questions about Deploy pipeline, or move on?" is not itself a
-  never-auto question.
+- "Next area" and "I'm ready for context" decide nothing about the
+  work. The questions of the area they leave were each deny-checked
+  when they were asked, so a "More questions about Deploy pipeline, or
+  move on?" is not itself a never-auto question.
+- "Accept all" does decide: smart discuss proposes an answer to each
+  of the area's questions and asks nothing one by one, so no check has
+  seen them. Where the proposals stand differs. GSD's reference has a
+  table above the dialog (`# | Question | ✅ Recommended | …`). Live
+  (2026-11-12, Claude Code 2.1.323, `/gsd-autonomous --only 3`, four
+  areas) the agent drew no table, put the proposals into the question
+  and the option's description, and dropped "Discuss deeper" for a
+  third "Change QN", since a menu holds four options. So the pair is
+  "Accept all" beside "Discuss deeper" or any "Change QN", and the
+  deny check (`proposalsRefusal`) must pass the question, the option
+  with its description, and, when a table is on the screen, every
+  line under its head row. Table rows with no head row above them (it
+  scrolled off) or a proposal in a never-auto area leave the menu to
+  the owner with no key pressed. Text above the head row (an earlier
+  area) is not counted.
 - Only the labels are matched, and both of the pair must be on the menu:
   the model words the question itself ("Is anything still unclear?" in
   place of the workflow's "Which gray areas remain unclear?"), but kept

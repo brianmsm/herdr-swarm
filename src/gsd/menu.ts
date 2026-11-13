@@ -9,7 +9,9 @@
  * GSD's discuss workflow asks its own flow questions with fixed labels and
  * no recommendation ("More questions" / "Next area", "Explore more gray
  * areas" / "I'm ready for context", "Accept all" … "Discuss deeper"): the
- * golden path takes the option that moves on (`flowOption`).
+ * golden path takes the option that moves on (`flowOption`). "Accept all"
+ * is more than a move: it records the answers the agent proposed, so those
+ * are checked first (`proposalsRefusal`).
  *
  * The dialog is only ever read as screen text, and the answerer is
  * closed-loop: after every key it re-reads the screen and checks that the
@@ -74,6 +76,8 @@ export interface Dialog {
   options: Option[];
   tabs: string[];
   footer: string;
+  /** The screen's text above the dialog. */
+  above: string;
 }
 
 /** "Type something.", "Chat about this" and the like: never chosen. */
@@ -91,11 +95,17 @@ export function isRecommended(o: Option): boolean {
  * one that must sit beside it. The model words the question itself, so only
  * the labels are matched, both of them, whole.
  */
-const FLOW_MENUS: { go: RegExp; beside: RegExp }[] = [
+const FLOW_MENUS: { go: RegExp; beside: RegExp; accepts?: true }[] = [
   { go: /^next area$/iu, beside: /^more questions$/iu },
   { go: /^i['’]?m ready for context$/iu, beside: /^explore more gray areas$/iu },
-  { go: /^accept all$/iu, beside: /^discuss deeper$/iu },
+  // Live (Claude Code 2.1.323): four options at most, so "Discuss deeper" gives way to "Change QN".
+  { go: /^accept all$/iu, beside: /^(?:discuss deeper|change q\d+)$/iu, accepts: true },
 ];
+
+/** The head row of smart discuss's table of proposed answers: `# | Question | ✅ Recommended | …`. */
+const PROPOSALS_HEAD = /\bquestion\b.*\brecommended\b/iu;
+/** A line of a table, as markdown or drawn with box characters. */
+const TABLE_ROW = /^\s*[|│├└].*[|│┤┘]\s*$/u;
 
 /** An option's label without "(Recommended)" and closing punctuation. */
 function label(o: Option): string {
@@ -108,18 +118,61 @@ function label(o: Option): string {
 /**
  * On one of GSD's discuss flow menus, the option that moves on ("Next area",
  * "I'm ready for context", "Accept all"); null on any other dialog. It is
- * chosen with no recommendation and without the deny check: it decides
- * nothing about the work, and every question of the area it leaves was
- * checked when it was asked.
+ * chosen with no recommendation and without the deny check on the question
+ * or the option: the first two decide nothing about the work, and every
+ * question of the area they leave was checked when it was asked. "Accept
+ * all" does decide: see `proposalsRefusal`.
  */
 export function flowOption(d: Dialog): Option | null {
+  return flowMenu(d)?.option ?? null;
+}
+
+function flowMenu(d: Dialog): { option: Option; accepts: boolean } | null {
   if (isMulti(d)) return null;
   const real = realOptions(d);
   for (const f of FLOW_MENUS) {
     const go = real.filter((o) => f.go.test(label(o)));
-    if (go.length === 1 && real.some((o) => f.beside.test(label(o)))) return go[0] ?? null;
+    const option = go[0];
+    if (go.length === 1 && option && real.some((o) => f.beside.test(label(o)))) {
+      return { option, accepts: f.accepts === true };
+    }
   }
   return null;
+}
+
+/**
+ * Why "Accept all" must not be chosen on this screen, or null (also for
+ * any other dialog). The option records every answer the agent proposed for
+ * the area, and no menu asked them one by one, so no check has seen them.
+ * Where they stand differs: `references/autonomous-smart-discuss.md` has a
+ * table above the dialog; live, the agent put them into the question and
+ * the option's description and drew no table. So `deny` must pass the
+ * question, the option with its description, and a table when one is on
+ * the screen, which must then be there from its head row down. Otherwise
+ * the owner decides.
+ */
+export function proposalsRefusal(d: Dialog, deny: (text: string) => string | null): string | null {
+  const menu = flowMenu(d);
+  if (!menu?.accepts) return null;
+  const said = deny(`${d.question} ${menu.option.text} ${menu.option.description}`);
+  if (said) return `Accept all: a proposed answer touches a never-auto area (${said})`;
+  const lines = d.above.split("\n");
+  let head = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (PROPOSALS_HEAD.test(lines[i] ?? "")) {
+      head = i;
+      break;
+    }
+  }
+  if (head < 0) {
+    // Rows with no head row: the table's top has scrolled off, and what it said is unknown.
+    const last = lines.filter((line) => line.trim() !== "" && !/^\s*[─━]+\s*$/u.test(line)).pop();
+    return last !== undefined && TABLE_ROW.test(last)
+      ? "Accept all: the table of proposed answers is not on the screen in full; the owner decides"
+      : null;
+  }
+  const why = deny(lines.slice(head + 1).join("\n"));
+  return why ? `Accept all: a proposed answer touches a never-auto area (${why})` : null;
 }
 
 /** The options that can be chosen. */
@@ -278,6 +331,7 @@ export function parse(screen: string): Dialog | null {
     options,
     tabs,
     footer: foot < lines.length ? (lines[foot] ?? "").trim() : "",
+    above: lines.slice(0, start).join("\n"),
   };
 }
 
@@ -463,6 +517,8 @@ export async function answer(
           `question touches a never-auto area (${why}): ${head(d.question, 120)}`,
         );
       }
+      const proposals = proposalsRefusal(d, deny);
+      if (proposals) return result(false, proposals);
       current = { question: d.question, chosen: [] };
       answers.push(current);
     }
@@ -547,7 +603,8 @@ export function refusal(
   deny: (text: string) => string | null,
   exempt: (question: string) => boolean = () => false,
 ): string | null {
-  if (isReview(d) || flowOption(d)) return null;
+  if (isReview(d)) return null;
+  if (flowOption(d)) return proposalsRefusal(d, deny);
   const exemptNow = isMulti(d) && exempt(d.question);
   const why = exemptNow ? null : deny(d.question);
   if (why) return `question touches a never-auto area (${why}): ${head(d.question, 120)}`;
