@@ -11,6 +11,8 @@
  */
 import { StringDecoder } from "node:string_decoder";
 
+import { charWidth, textWidth } from "./width.ts";
+
 export const PASTE_START = "\x1b[200~";
 export const PASTE_END = "\x1b[201~";
 /** The sequences that turn bracketed paste on and off, written to the PTY. */
@@ -119,7 +121,10 @@ export interface Edited {
 
 const CTRL_C = "\x03";
 const CTRL_U = "\x15";
-const ERASE_CHAR = "\b \b";
+/** Take the last `columns` columns off the line on screen. */
+function erase(columns: number): string {
+  return "\b".repeat(columns) + " ".repeat(columns) + "\b".repeat(columns);
+}
 /** A control sequence from the keyboard (an arrow, a function key): `ESC [ params final` or `ESC O x`. */
 // eslint-disable-next-line no-control-regex -- control characters are what this reads
 const CSI = /^\x1b(\[[0-?]*[ -/]*[@-~]|O.)/u;
@@ -195,9 +200,12 @@ export class LineEditor {
       } else if (ch === CTRL_C) {
         res.interrupt = true;
       } else if (ch === "\x7f" || ch === "\b") {
-        if (this.line.pop() !== undefined) res.echo += ERASE_CHAR;
+        // A character goes with the marks that sit on it: they were drawn as one.
+        let last = this.line.pop();
+        while (last !== undefined && charWidth(last) === 0) last = this.line.pop();
+        if (last !== undefined) res.echo += erase(charWidth(last));
       } else if (ch === CTRL_U) {
-        res.echo += ERASE_CHAR.repeat(this.line.length);
+        res.echo += erase(textWidth(this.line.join("")));
         this.line = [];
       } else if (ch === "\t") {
         // A tab is typed as a space: its width on screen is not one column, and erasing needs that.
