@@ -38,7 +38,7 @@ import {
   lastAgentText,
   pendingPermissions,
 } from "./swarm.ts";
-import { errorMessage, gitToplevel, tailChars, toError } from "./util.ts";
+import { errorMessage, gitToplevel, tailChars, withTimeout } from "./util.ts";
 
 /** The labels: `membership.ts` holds them, for `swarm.ts` too. */
 export { ROLE_LABEL, SHEPHERD_LABEL, SHEPHERD_ROLE };
@@ -283,22 +283,6 @@ export async function isLiveShepherd(address: string): Promise<boolean> {
   return isShepherd(await hcGet(address).catch(() => null));
 }
 
-function within<T>(work: Promise<T>, ms: number): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`no answer within ${ms / 1000} s`)), ms);
-    work.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (err: unknown) => {
-        clearTimeout(timer);
-        reject(toError(err));
-      },
-    );
-  });
-}
-
 export class Watcher {
   /** The shepherd's own terminal: never a member, never the subject of an event. */
   readonly me: string;
@@ -410,7 +394,7 @@ export class Watcher {
       return others.filter((_, i) => roots[i] === root);
     })();
     try {
-      return await within(work, this.enrichTimeout());
+      return await withTimeout(work, this.enrichTimeout());
     } catch {
       return [];
     }
@@ -993,7 +977,7 @@ export class Watcher {
     try {
       let screen: string | null = null;
       try {
-        const text = await within(lastAgentText(t.member.terminal), this.enrichTimeout());
+        const text = await withTimeout(lastAgentText(t.member.terminal), this.enrichTimeout());
         screen = text;
         extra.reply = tailChars(text, EVENT_REPLY_CAP);
         if (extra.reply.length < text.length) extra.truncated = true;
@@ -1073,7 +1057,7 @@ export class Watcher {
         return gsd.next(info, screen, abort.signal);
       })();
       const ms = this.opts.gsdTimeoutMs ?? gsd.timeoutMs ?? GSD_TIMEOUT_MS;
-      return { next: await within(work, ms) };
+      return { next: await withTimeout(work, ms) };
     } catch (err) {
       // The event goes out without an answer: whatever the advisor still does must stop.
       abort.abort();
@@ -1148,7 +1132,10 @@ export class Watcher {
     if (t.blocked === "permission" && t.member.kind === "bridge") {
       this.fetching++;
       try {
-        const pending = await within(pendingPermissions(t.member.terminal), this.enrichTimeout());
+        const pending = await withTimeout(
+          pendingPermissions(t.member.terminal),
+          this.enrichTimeout(),
+        );
         extra.permissions = pending.map((request) => ({
           requestId: request.requestId,
           title: request.toolCall.title ?? "",
