@@ -1242,6 +1242,24 @@ member is advanced twice (`/clear`, `/gsd-progress --next` each time)
 with no agent turn, and the stall guard's `done` then reaches the agent
 in one turn with the two notes.
 
+Live run (2026-11-13, Claude Code 2.1.323, a throwaway GSD Core project
+of two phases, a `--golden` shepherd on the scripted test agent, which
+logs every prompt it gets): from one turn the person started, golden
+mode took phase 1 from "needs a plan" to its UAT gate with no agent
+turn. It advanced three times (discuss, plan, execute, each `/clear`
+first), answered the area multi-select (all three areas), a
+four-question dialog, the "I'm ready for context" flow menu, "Skip
+research (Recommended)" and "Continue anyway (Recommended)". The UAT
+gate (`inbox`, `gate-human`) was the first event that needed the agent:
+it got one turn holding the nine notes and the gate. The run also found
+#37: `command` could not find the input box of a session started with
+`--name`.
+
+Not seen live yet: a prose reply, a sibling hold, a moved branch.
+Smart discuss (`/gsd-autonomous`) stops the answerer: its "Accept all"
+menu, as Claude Code 2.1.323 drew it, has no "Discuss deeper" and no
+recommendation, so it goes to the agent (#39 has the details).
+
 ### Nested shepherds
 
 A shepherd may spawn a shepherd. The inner one is a member of the outer
