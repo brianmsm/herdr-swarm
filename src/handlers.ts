@@ -17,6 +17,8 @@ import type {
   WriteTextFileRequest,
 } from "@agentclientprotocol/sdk";
 
+import { RingBuffer } from "./ring.ts";
+
 const DEFAULT_OUTPUT_LIMIT = 1024 * 1024;
 
 function requireAbsolute(p: string): string {
@@ -49,10 +51,8 @@ export function writeTextFile(params: WriteTextFileRequest): Record<string, neve
 interface Terminal {
   id: string;
   child: ChildProcess;
-  chunks: Buffer[];
-  bytes: number;
-  limit: number;
-  truncated: boolean;
+  /** The last `outputByteLimit` bytes of stdout and stderr. */
+  output: RingBuffer;
   exit: TerminalExitStatus | null;
   exited: Promise<TerminalExitStatus>;
 }
@@ -85,10 +85,7 @@ export class TerminalManager {
     const term: Terminal = {
       id,
       child,
-      chunks: [],
-      bytes: 0,
-      limit: params.outputByteLimit ?? DEFAULT_OUTPUT_LIMIT,
-      truncated: false,
+      output: new RingBuffer(params.outputByteLimit ?? DEFAULT_OUTPUT_LIMIT),
       exit: null,
       exited: new Promise<TerminalExitStatus>((resolve) => {
         const done = (status: TerminalExitStatus): void => {
@@ -96,22 +93,24 @@ export class TerminalManager {
           resolve(status);
         };
         child.on("error", (err) => {
-          this.collect(term, Buffer.from(`${err.message}\n`));
+          term.output.append(`${err.message}\n`);
           done({ exitCode: 127, signal: null });
         });
         child.on("exit", (code, signal) => done({ exitCode: code, signal: signal ?? null }));
       }),
     };
-    child.stdout?.on("data", (d: Buffer) => this.collect(term, d));
-    child.stderr?.on("data", (d: Buffer) => this.collect(term, d));
+    child.stdout?.on("data", (d: Buffer) => term.output.append(d));
+    child.stderr?.on("data", (d: Buffer) => term.output.append(d));
     this.terminals.set(id, term);
     return { terminalId: id };
   }
 
   output(params: TerminalOutputRequest): TerminalOutputResponse {
     const term = this.get(params.terminalId);
-    const output = Buffer.concat(term.chunks).toString("utf8").replace(/^�/, "");
-    const res: TerminalOutputResponse = { output, truncated: term.truncated };
+    const res: TerminalOutputResponse = {
+      output: term.output.toString(),
+      truncated: term.output.truncated,
+    };
     if (term.exit) res.exitStatus = term.exit;
     return res;
   }
@@ -158,23 +157,6 @@ export class TerminalManager {
         term.child.kill(sig);
       } catch {
         /* already gone */
-      }
-    }
-  }
-
-  private collect(term: Terminal, chunk: Buffer): void {
-    term.chunks.push(chunk);
-    term.bytes += chunk.length;
-    while (term.bytes > term.limit && term.chunks.length > 0) {
-      term.truncated = true;
-      const head = term.chunks[0]!;
-      const excess = term.bytes - term.limit;
-      if (head.length <= excess) {
-        term.chunks.shift();
-        term.bytes -= head.length;
-      } else {
-        term.chunks[0] = head.subarray(excess);
-        term.bytes -= excess;
       }
     }
   }
