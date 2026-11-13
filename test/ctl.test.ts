@@ -125,6 +125,12 @@ describe("spawn argument building", () => {
     expect(buildSpawnArgs({ agent: "claude-acp", gsd: true })).not.toContain("--gsd");
   });
 
+  it("passes --triage as one argument, under --golden only", () => {
+    const opts = { agent: "claude-acp", shepherd: true, gsd: true, triage: "cmd:-x y" };
+    expect(buildSpawnArgs({ ...opts, golden: true }).at(-1)).toBe("--triage=cmd:-x y");
+    expect(buildSpawnArgs(opts).join(" ")).not.toContain("--triage");
+  });
+
   it("passes a task that starts with a dash as one --task= argument", () => {
     const args = buildSpawnArgs({ agent: "claude-acp", task: "-n is not a flag" });
     expect(args.at(-1)).toBe("--task=-n is not a flag");

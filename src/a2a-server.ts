@@ -939,6 +939,9 @@ class Daemon implements AgentExecutor {
     try {
       body = await readBody(req, MAX_BODY_BYTES);
     } catch (err) {
+      // The rest of the body is not read: answer, then drop the connection it is still on.
+      res.setHeader("Connection", "close");
+      res.once("finish", () => req.destroy());
       sendJson(res, 413, JSON.stringify({ error: { code: 413, message: errorMessage(err) } }));
       return;
     }
@@ -1035,8 +1038,10 @@ function readBody(req: http.IncomingMessage, max: number): Promise<string> {
     req.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (size > max) {
+        // The caller answers 413 before the socket goes: destroyed here, no answer would arrive.
+        req.pause();
+        req.removeAllListeners("data");
         reject(new Error(`request body over ${max} bytes`));
-        req.destroy();
         return;
       }
       chunks.push(chunk);

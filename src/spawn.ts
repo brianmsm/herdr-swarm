@@ -80,7 +80,7 @@ export function buildSpawnArgs(opts: SpawnOptions): string[] {
   if (opts.shepherd) args.push("--shepherd");
   if (opts.shepherd && opts.gsd) args.push("--gsd");
   if (opts.shepherd && opts.gsd && opts.golden) args.push("--golden");
-  if (opts.shepherd && opts.gsd && opts.golden && opts.triage) args.push("--triage", opts.triage);
+  if (opts.shepherd && opts.gsd && opts.golden && opts.triage) args.push(`--triage=${opts.triage}`);
   if (opts.task) args.push(`--task=${opts.task}`);
   return args;
 }
