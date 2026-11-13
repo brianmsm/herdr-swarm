@@ -240,6 +240,8 @@ describe("shepherd bridge", () => {
     });
     expect(s.hello.state.shepherd).toEqual({ paused: false, members: [], pending: 0, events: [] });
     expect(fake.get(s.me)!.labels["herdr.swarm.role"]).toBe("shepherd");
+    // What a mod compares `t5@<origin>` with: it has no host name of its own.
+    expect(fake.get(s.me)!.labels["herdr.swarm.origin"]).toMatch(/^[a-z0-9._-]+$/);
     // One process per filter (its children, its label, its label on other machines),
     // started once the session was ready.
     await until(

@@ -104,6 +104,7 @@ export default class Acp extends View {
     this.text = "";
     this.typing = false;
     this.closing = false;
+    this.spawning = false; // a bridge is being started: a restart is not taken
     this.gen = 0; // bumps on restart and close so an older connect loop stops
     this.size = { width: 0, height: 0 };
     this.handle = cx.focus_handle();
@@ -156,7 +157,11 @@ export default class Acp extends View {
     /** @type {Props} */
     const p = props() ?? {};
     try {
-      if (!this.address && p.spawn) this.address = await this.spawn(p.spawn, cx);
+      // A restart waits for this: one asked for meanwhile would spawn a second bridge.
+      if (!this.address && p.spawn) {
+        this.spawning = true;
+        this.address = await this.spawn(p.spawn, cx).finally(() => (this.spawning = false));
+      }
       if (!this.address) throw new Error("Nothing to show: give props { terminal } or { spawn }.");
     } catch (e) {
       this.phase = "error";
@@ -169,25 +174,26 @@ export default class Acp extends View {
     cx.notify();
     // The port label appears a moment after the terminal starts.
     let ticks = 0;
-    this.poll = cx.timer.every(500, (cx) => {
+    // Each start ends its own timer, whatever `this.poll` holds by then.
+    const poll = (this.poll = cx.timer.every(500, (cx) => {
       const t = this.term();
       if (!t) {
         if (++ticks < 40) return;
-        this.poll?.cancel();
+        poll.cancel();
         this.phase = "error";
         this.error = `Terminal ${this.address} is not there.`;
         return cx.notify();
       }
       if (t.state !== "live") {
-        this.poll?.cancel();
+        poll.cancel();
         this.phase = "ended";
         return cx.notify();
       }
       if (!Number(t.labels?.["herdr.swarm.port"])) return;
-      this.poll?.cancel();
-      this.poll = null;
+      poll.cancel();
+      if (this.poll === poll) this.poll = null;
       cx.spawn(async (cx) => this.connectLoop(cx));
-    });
+    }));
   }
 
   /**
@@ -467,6 +473,7 @@ export default class Acp extends View {
 
   /** @param {Context} cx */
   restart(cx) {
+    if (this.spawning) return;
     this.gen++;
     this.poll?.cancel();
     this.poll = null;
