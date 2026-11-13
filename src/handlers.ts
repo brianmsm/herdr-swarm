@@ -54,6 +54,8 @@ interface Terminal {
   /** The last `outputByteLimit` bytes of stdout and stderr. */
   output: RingBuffer;
   exit: TerminalExitStatus | null;
+  /** When the command ended, its group still had members (`server & echo started`). */
+  leftovers: boolean;
   exited: Promise<TerminalExitStatus>;
 }
 
@@ -87,9 +89,11 @@ export class TerminalManager {
       child,
       output: new RingBuffer(params.outputByteLimit ?? DEFAULT_OUTPUT_LIMIT),
       exit: null,
+      leftovers: false,
       exited: new Promise<TerminalExitStatus>((resolve) => {
         const done = (status: TerminalExitStatus): void => {
           term.exit = status;
+          term.leftovers = groupAlive(child.pid);
           resolve(status);
         };
         child.on("error", (err) => {
@@ -150,9 +154,12 @@ export class TerminalManager {
   private signal(term: Terminal, sig: NodeJS.Signals): void {
     if (term.exit) {
       // The command ended; what it left in its process group (`server & echo started`) has
-      // not. The group's id stays taken while a member lives, and is no one's once none does.
+      // not. Only a group that had members then is signalled, and once: an id whose group
+      // is gone can become another process's.
+      if (!term.leftovers) return;
+      term.leftovers = false;
       try {
-        if (process.platform !== "win32" && term.child.pid) process.kill(-term.child.pid, sig);
+        if (term.child.pid) process.kill(-term.child.pid, sig);
       } catch {
         /* no member left */
       }
@@ -168,5 +175,16 @@ export class TerminalManager {
         /* already gone */
       }
     }
+  }
+}
+
+/** Whether the process group `pid` leads has a member: asked as its leader ends. */
+function groupAlive(pid: number | undefined): boolean {
+  if (process.platform === "win32" || !pid) return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch {
+    return false;
   }
 }

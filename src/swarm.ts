@@ -1198,7 +1198,13 @@ async function shepherdRequest<T>(
     return remoteOp<T>(shepherd, op, terminal === undefined ? [] : [terminal]);
   try {
     return (await withBridge(info, (c) =>
-      c.request(`shepherd.${op}`, terminal === undefined ? undefined : { terminal }),
+      // A shepherd answers these after the work: Stop waits for every member's cancel, a
+      // member on another machine for up to its own exec timeout.
+      c.request(
+        `shepherd.${op}`,
+        terminal === undefined ? undefined : { terminal },
+        SHEPHERD_REQUEST_TIMEOUT_MS,
+      ),
     )) as T;
   } catch (err) {
     if (err instanceof Error && err.message.startsWith("not a shepherd")) {
@@ -1763,8 +1769,10 @@ class Inbox {
   }
 }
 
-/** No request of this library to a bridge takes this long: its handlers answer, then work. */
+/** No request of this library to a bridge takes this long, a shepherd's controls apart. */
 const BRIDGE_REQUEST_TIMEOUT_MS = 60_000;
+/** Past the 75 s a cancel on another machine can take (`remote.ts`, `hc.ts`). */
+const SHEPHERD_REQUEST_TIMEOUT_MS = 180_000;
 
 /** Connect to a bridge for one call: `hello`, run `fn`, end the connection. */
 async function withBridge<T>(

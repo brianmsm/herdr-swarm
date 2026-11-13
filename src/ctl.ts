@@ -104,6 +104,9 @@ interface RpcResponse {
   params?: unknown;
 }
 
+/** How long the other end has to close after `end()`. */
+const END_GRACE_MS = 1000;
+
 /** A minimal line-JSON-RPC client over TCP for one request plus optional notification wait. */
 export class BridgeClient {
   private socket: net.Socket | null = null;
@@ -151,6 +154,9 @@ export class BridgeClient {
           ? null
           : setTimeout(() => {
               this.waiters.delete(id);
+              // A bridge that says nothing will not close its end either: the socket goes,
+              // or it would keep this process alive after the error.
+              this.socket?.destroy();
               reject(new Error(`the bridge did not answer ${method} within ${timeoutMs / 1000} s`));
             }, timeoutMs);
       const settle =
@@ -190,7 +196,11 @@ export class BridgeClient {
   }
 
   end(): void {
-    this.socket?.end();
+    const socket = this.socket;
+    if (!socket) return;
+    socket.end();
+    // The other end closes in answer; one that does not must not keep this process alive.
+    setTimeout(() => socket.destroy(), END_GRACE_MS).unref();
   }
 
   private onData(chunk: string): void {

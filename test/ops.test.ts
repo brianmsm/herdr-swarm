@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -275,4 +277,30 @@ describe("the CLI ops", () => {
       formatWait({ ...base, settled: false, reason: "timeout", status: "working", reply: null }),
     ).toBe("-- lab/t3: timeout, status working, still running --");
   });
+
+  it("says a silent bridge did not answer, and exits", async () => {
+    // A stopped bridge: the connection is taken and nothing is ever said or closed.
+    const held: net.Socket[] = [];
+    const server = net.createServer((socket) => held.push(socket));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as net.AddressInfo).port;
+    const silent = await fake.run(
+      ["sleep", "60"],
+      ["--no-notify", "--label", "herdr.swarm=acp", "--label", `herdr.swarm.port=${port}`],
+      "t1",
+    );
+    const terminal = silent.address as string;
+    mkdirSync(path.join(fake.home, ".herdr", "swarm"), { recursive: true });
+    writeFileSync(path.join(fake.home, ".herdr", "swarm", `${terminal}.token`), "x\n");
+    try {
+      // Without the socket destroyed the process would outlive its error: the limit is the test.
+      await expect(
+        execFileAsync(process.execPath, [CLI, "cancel", terminal], { env, timeout: 20_000 }),
+      ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("did not answer hello") });
+    } finally {
+      for (const socket of held) socket.destroy();
+      server.close();
+      await fake.cli(["kill", terminal]);
+    }
+  }, 30_000);
 });
