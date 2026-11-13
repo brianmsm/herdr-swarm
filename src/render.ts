@@ -6,7 +6,7 @@
  * sequences, so an agent still cannot write a control sequence.
  *
  * It is a reading aid, not a markdown renderer: `**bold**`, `` `code` ``,
- * `# headings`, fenced code and `[text](url)` links. Everything else,
+ * `# headings`, fenced code (indented under a list item too) and `[text](url)` links. Everything else,
  * lists and tables included, passes through as written.
  *
  * Imports `width.ts` only.
@@ -83,7 +83,8 @@ export class MarkdownStream {
 
   /** Nothing is on the line under way, on the screen or held back. */
   get atLineStart(): boolean {
-    return this.col === 0 && this.word.length === 0 && this.pendingText() === "";
+    // An indent held back for the fence decision is not on the screen, and may never be.
+    return this.col === 0 && this.word.length === 0 && this.pendingText().trim() === "";
   }
 
   /** Text to print for this chunk; a word under way stays back until it ends. */
@@ -139,13 +140,14 @@ export class MarkdownStream {
       return;
     }
     if (this.lineStart) {
-      // A heading (`## `) or a fence (three backticks) is decided on the line's first characters.
+      // A heading (`## `) or a fence (three backticks, indented or not: a list item's code
+      // block is) is decided on the line's first characters.
       const next = this.prefix + ch;
-      if (/^(#{1,6}|`{1,2})$/u.test(next)) {
+      if (/^(#{1,6}|[ \t]*`{0,2})$/u.test(next)) {
         this.prefix = next;
         return;
       }
-      if (next === "```") {
+      if (/^[ \t]*```$/u.test(next)) {
         this.prefix = "";
         this.fence = !this.fence;
         this.skipLine = true;
