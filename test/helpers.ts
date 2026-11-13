@@ -245,7 +245,8 @@ process.stdin.on("data", (d) => {
  * suggestion (typing replaces it) or a draft (typing appends). Backspace
  * deletes; Enter prints `submitted <box as JSON>`, empties the box, and runs
  * a turn (working, then done) unless the box held `/clear`, which reports
- * idle and starts none. Run it with `inputBoxArgv`.
+ * idle and starts none. With `name`, the top rule carries it, as Claude Code
+ * draws a session started with `--name`. Run it with `inputBoxArgv`.
  */
 export const INPUT_BOX = `
 const spec = JSON.parse(process.argv[1]);
@@ -253,7 +254,8 @@ let box = spec.box;
 let ghost = spec.ghost;
 const rule = "\u2500".repeat(40);
 const report = (state) => process.stdout.write("\\x1b]7501;state=" + state + ":app=claude-code\\x1b\\\\");
-const draw = () => process.stdout.write("\\n" + rule + "\\n\u276f " + box + "\\n" + rule + "\\n  footer\\n");
+const top = spec.name ? rule + " " + spec.name + " \u2500" : rule;
+const draw = () => process.stdout.write("\\n" + top + "\\n\u276f " + box + "\\n" + rule + "\\n  footer\\n");
 report("done");
 draw();
 process.stdin.on("data", (d) => {
@@ -280,9 +282,12 @@ process.stdin.on("data", (d) => {
 });
 `;
 
-/** The argv of an `INPUT_BOX` program whose box starts with `box`, a suggestion when `ghost`. */
-export function inputBoxArgv(box = "", ghost = false): string[] {
-  return [process.execPath, "-e", INPUT_BOX, JSON.stringify({ box, ghost })];
+/**
+ * The argv of an `INPUT_BOX` program whose box starts with `box`, a
+ * suggestion when `ghost`, its top rule carrying `name` when given.
+ */
+export function inputBoxArgv(box = "", ghost = false, name?: string): string[] {
+  return [process.execPath, "-e", INPUT_BOX, JSON.stringify({ box, ghost, name })];
 }
 
 /** One question of a `MENU` dialog. */
