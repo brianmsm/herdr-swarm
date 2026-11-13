@@ -105,12 +105,15 @@ class FakeTui {
   readonly enterToggles: boolean;
   readonly spaceWorks: boolean;
   keysSeen: string[] = [];
+  /** What the screen shows above the dialog. */
+  readonly above: string;
 
   constructor(
     questions: Question[],
-    opts: { enterToggles?: boolean; spaceWorks?: boolean; preview?: boolean } = {},
+    opts: { enterToggles?: boolean; spaceWorks?: boolean; preview?: boolean; above?: string } = {},
   ) {
     this.qs = questions;
+    this.above = opts.above ?? "";
     this.preview = opts.preview ?? false;
     this.ticked = questions.map(() => new Set<number>());
     this.chosen = questions.map(() => null);
@@ -127,7 +130,7 @@ class FakeTui {
 
   render(): string {
     if (this.closed) return `⏺ You picked things.\n${"─".repeat(40)}\n❯ \n${"─".repeat(40)}\n`;
-    const out = ["─".repeat(40)];
+    const out = [...(this.above ? this.above.split("\n") : []), "─".repeat(40)];
     // A Submit tab (several questions, or any multi-select) comes with a tab bar.
     const multiQ = this.qs.length > 1 || this.qs.some((q) => q.multi);
     if (multiQ) out.push(`←  ${this.qs.map((q) => `☐ ${q.header}`).join("  ")}  ✔ Submit  →`);
@@ -552,7 +555,6 @@ describe("GSD discuss flow menus (#27)", () => {
     for (const [options, want] of [
       [["More questions", "Next area"], "Next area"],
       [["Explore more gray areas", "I’m ready for context"], "I’m ready for context"],
-      [["Accept all", "Change Q1", "Change Q2", "Discuss deeper"], "Accept all"],
       // A recommendation does not keep the discussion going.
       [["More questions (Recommended)", "Next area"], "Next area"],
     ] as const) {
@@ -601,6 +603,61 @@ describe("GSD discuss flow menus (#27)", () => {
       },
     ]);
     expect((await answer(ask.io(), denyReason, instant)).detail).toContain("never-auto");
+  });
+
+  const ACCEPT: Question = {
+    header: "Area 1/3",
+    question: "Accept these answers for Layout?",
+    options: ["Accept all", "Change Q1", "Change Q2", "Discuss deeper"],
+  };
+  const table = (rows: string[]): string =>
+    [
+      "⏺ Layout",
+      "| # | Question | ✅ Recommended | Alternative(s) |",
+      "|---|---|---|---|",
+      ...rows,
+    ].join("\n");
+
+  it("accepts all proposed answers when their table is on the screen and clean", async () => {
+    const above = table(["| 1 | Grid or list? | Grid — denser | List |"]);
+    const tui = new FakeTui([ACCEPT], { above });
+    expect(refusal(parse(tui.render())!, denyReason)).toBeNull();
+    const res = await answer(tui.io(), denyReason, instant);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    expect(tui.chosen[0]).toBe("Accept all");
+  });
+
+  it("leaves Accept all to the owner when a proposed answer touches a never-auto area", async () => {
+    const above = table([
+      "| 1 | Grid or list? | Grid — denser | List |",
+      "| 2 | Where does it ship? | Deploy to production on merge | Staging first |",
+    ]);
+    const tui = new FakeTui([ACCEPT], { above });
+    const res = await answer(tui.io(), denyReason, instant);
+    expect(res.ok).toBe(false);
+    expect(res.detail).toContain("a proposed answer touches a never-auto area");
+    expect(tui.keysSeen).toEqual([]);
+    expect(refusal(parse(tui.render())!, denyReason)).toContain("never-auto");
+  });
+
+  it("leaves Accept all to the owner when the table's head row is not on the screen", async () => {
+    // Scrolled off: only the last row is left, and what the rows above said is unknown.
+    for (const above of ["", "| 4 | Dark mode? | Yes — cheap | No |"]) {
+      const tui = new FakeTui([ACCEPT], { above });
+      const res = await answer(tui.io(), denyReason, instant);
+      expect(res.ok).toBe(false);
+      expect(res.detail).toContain("not on the screen in full");
+      expect(tui.keysSeen).toEqual([]);
+    }
+  });
+
+  it("an earlier area's words above the table do not count against this one", async () => {
+    const above = [
+      "⏺ Recorded: deploy to production stays manual.",
+      table(["| 1 | Grid? | Grid | List |"]),
+    ].join("\n");
+    const tui = new FakeTui([ACCEPT], { above });
+    expect((await answer(tui.io(), denyReason, instant)).ok).toBe(true);
   });
 
   it("needs both labels, and a single select", () => {

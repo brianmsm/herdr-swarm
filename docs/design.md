@@ -922,10 +922,19 @@ or the deny check. Why:
   areas") would only ask the model to invent more questions, and
   "Accept all" records the recommended answers the golden path would
   have picked one by one.
-- The choice decides nothing about the work. The questions of the area
-  it leaves were each deny-checked when they were asked, so a "More
-  questions about Deploy pipeline, or move on?" is not itself a
-  never-auto question.
+- "Next area" and "I'm ready for context" decide nothing about the
+  work. The questions of the area they leave were each deny-checked
+  when they were asked, so a "More questions about Deploy pipeline, or
+  move on?" is not itself a never-auto question.
+- "Accept all" does decide: smart discuss shows the area's questions
+  with the agent's proposed answers as a table and asks nothing one by
+  one, so no check has seen them. The answerer therefore reads the
+  screen above the dialog (`proposalsRefusal`): the table must be there
+  from its head row (`# | Question | ✅ Recommended | …`) down, and the
+  deny check must pass every line under it. A table whose head row has
+  scrolled off, or a proposed answer in a never-auto area, leaves the
+  menu to the owner with no key pressed. Text above the head row (an
+  earlier area) is not counted.
 - Only the labels are matched, and both of the pair must be on the menu:
   the model words the question itself ("Is anything still unclear?" in
   place of the workflow's "Which gray areas remain unclear?"), but kept
