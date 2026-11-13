@@ -108,7 +108,7 @@
   offers (`writeAgentCache`, `readAgentCache`, `cachedValues`):
   `~/.herdr/swarm/agents/<agent>.json`. `paths.ts`: config, remotes, token
   and agent-record paths. `version.ts`. `util.ts`: `errorMessage`,
-  `printJson`, `sleep`, `gitToplevel`.
+  `printJson`, `formatTable`, `sleep`, `gitToplevel`.
 
 ## Conventions
 

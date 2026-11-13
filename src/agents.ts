@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { agentCacheDir, agentCacheFile } from "./paths.ts";
 import { findCommand, loadRegistry, type AgentEntry } from "./registry.ts";
 import { findConfigOption, type ConfigOption } from "./state.ts";
+import { formatTable } from "./util.ts";
 
 /**
  * What a registry agent offered at its last session start: the file
@@ -89,12 +90,5 @@ export function formatAgents(agents: AgentStatus[]): string {
     a.path ?? "-",
     a.installed ? (a.bypassMode ? `bypass mode: ${a.bypassMode}` : "") : (a.install ?? ""),
   ]);
-  const header = ["AGENT", "INSTALLED", "COMMAND", "PATH", "NOTES"];
-  const widths = header.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i]!.length)));
-  const line = (cols: string[]): string =>
-    cols
-      .map((c, i) => (i === cols.length - 1 ? c : c.padEnd(widths[i]!)))
-      .join("  ")
-      .trimEnd();
-  return [line(header), ...rows.map(line)].join("\n");
+  return formatTable([["AGENT", "INSTALLED", "COMMAND", "PATH", "NOTES"], ...rows]);
 }

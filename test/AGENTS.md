@@ -77,7 +77,7 @@
   fake `GoldenActs`. `bridge-shepherd.test.ts` runs a `--golden` bridge
   end to end: a git checkout with the GSD marker, a stand-in
   `gsd-tools.cjs` in the sandbox home, `inputBoxArgv` as the member.
-- `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`: unit suites.
+- `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`, `util`: unit suites.
 
 ## Conventions
 

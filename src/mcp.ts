@@ -20,6 +20,8 @@ import {
   adopt,
   answerPermission,
   cancel,
+  DEFAULT_READ_CHARS,
+  DEFAULT_WAIT_SECONDS,
   getConfig,
   kill,
   listSwarm,
@@ -39,8 +41,6 @@ import { VERSION } from "./version.ts";
 import { errorMessage } from "./util.ts";
 
 const SERVER_NAME = "herdr-swarm";
-const DEFAULT_WAIT_SECONDS = 600;
-const DEFAULT_READ_CHARS = 16_000;
 /** A capped `wait` answers this long before the agent's own tool timeout. */
 const TOOL_TIMEOUT_MARGIN_SECONDS = 10;
 const MIN_WAIT_CAP_SECONDS = 5;
@@ -244,17 +244,22 @@ function remoteLines(): string[] {
   }
 }
 
+/** The first line of the instructions and of the guide: the terminal the agent runs in. */
+function whereLine(): string {
+  const me = whoami();
+  return me
+    ? `You run in herdr-core terminal ${me}. Children you spawn get it as their parent and end when your program ends unless outlive is set.`
+    : "You are not inside a herdr-core terminal; spawned children have no parent.";
+}
+
 /**
  * The server's `instructions`: short, because a client may cut them (Claude
  * Code at about 2 KB) or show the agent none (then the tool descriptions and
  * `guide` carry it all). `INSTRUCTIONS_MAX` is the length they stay under.
  */
 export function buildInstructions(shepherd = shepherdMode()): string {
-  const me = whoami();
   return [
-    me
-      ? `You run in herdr-core terminal ${me}. Children you spawn get it as their parent and end when your program ends unless outlive is set.`
-      : "You are not inside a herdr-core terminal; spawned children have no parent.",
+    whereLine(),
     "These tools run other coding agents as sub-agents, each in its own terminal: spawn returns at once with the child's terminal, wait blocks until its turn ends and returns the reply, read gives the transcript, prompt sends a follow-up, kill ends it, list shows them.",
     `Call guide before your first spawn: it holds the rules for these tools${shepherd ? ", your rules as a shepherd" : ""} and what you can spawn here (the agents with their models, the templates, the machines, the A2A remotes).`,
     "The tools that drive or read a terminal reach only your own swarm: the terminals you spawned and what was started under them. Any other terminal is refused.",
@@ -275,15 +280,12 @@ export async function buildGuide(
   gsd = gsdMode(),
   golden = goldenMode(),
 ): Promise<string> {
-  const me = whoami();
   const agents = agentLines();
   const templates = await templateLines();
   const machines = await machineLines();
   const remotes = remoteLines();
   const lines = [
-    me
-      ? `You run in herdr-core terminal ${me}. Children you spawn get it as their parent and end when your program ends unless outlive is set.`
-      : "You are not inside a herdr-core terminal; spawned children have no parent.",
+    whereLine(),
     "",
     "These tools run other coding agents as sub-agents, each in its own terminal.",
     "Workflow: spawn returns at once with the child's terminal; wait blocks until its turn ends, a permission is pending, it exits, or the timeout, and returns the reply; read gives the transcript; prompt sends a follow-up; kill ends it. list shows the swarm.",
@@ -356,11 +358,6 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       const cwd = args.cwd ? path.resolve(process.cwd(), args.cwd) : undefined;
       // A shepherd answers its children's permissions; a template's command sets its own.
       const permissions = args.permissions ?? (shepherd && args.agent ? "parent" : undefined);
-      if (args.template && (args.model || args.effort)) {
-        throw new Error(
-          `model and effort apply to agent only: the command of the template "${args.template}" picks its own model`,
-        );
-      }
       const child = await spawnChild({
         ...args,
         ...(cwd ? { cwd } : {}),
@@ -397,11 +394,13 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       inputSchema: waitSchema(defaultWait),
     },
     tool(async (args) => {
-      const targets = args.terminals ?? (args.terminal ? [args.terminal] : []);
+      // An empty `terminals` beside a `terminal` is no list at all.
+      const several = args.terminals !== undefined && args.terminals.length > 0;
+      const targets = several ? args.terminals! : args.terminal ? [args.terminal] : [];
       if (targets.length === 0) throw new Error("wait needs terminal or terminals");
       for (const target of targets) await mine(target, "wait");
       const results = await wait(targets, clampWait(args.timeoutSeconds ?? defaultWait));
-      return args.terminals ? { results } : results[0];
+      return several ? { results } : results[0];
     }),
   );
 

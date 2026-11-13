@@ -45,11 +45,15 @@ import {
   type PermissionRequest,
   type State,
 } from "./state.ts";
-import { errorMessage, sleep } from "./util.ts";
+import { errorMessage, formatTable, sleep } from "./util.ts";
 
 export const CLIENT_NAME = "herdr-swarm mcp";
 /** `reply` keeps this many characters of the last turn's agent text. */
 export const REPLY_CAP = 8000;
+/** How long a `wait` blocks when no timeout is given, in seconds. */
+export const DEFAULT_WAIT_SECONDS = 600;
+/** How much text a `read` keeps when no cap is given. */
+export const DEFAULT_READ_CHARS = 16_000;
 const GET_CONCURRENCY = 8;
 /** `listSwarm({all})` fetches at most this many finished terminals, the newest ones. */
 export const FINISHED_MAX = 40;
@@ -276,18 +280,7 @@ export function formatSwarm(members: SwarmMember[]): string {
     m.permissions ?? "-",
     m.cwd,
   ]);
-  const widths = rows.reduce<number[]>(
-    (acc, row) => row.map((cell, i) => Math.max(acc[i] ?? 0, cell.length)),
-    [],
-  );
-  return rows
-    .map((row) =>
-      row
-        .map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!)))
-        .join("  ")
-        .trimEnd(),
-    )
-    .join("\n");
+  return formatTable(rows);
 }
 
 // ---- spawn --------------------------------------------------------------------
@@ -778,7 +771,7 @@ function configValue(option: ConfigOption, value: string | boolean): string | bo
 /** `herdr-swarm config` text: one row per option, the current value and what else it offers. */
 export function formatConfig(config: ConfigOption[]): string {
   if (config.length === 0) return "the agent offers no config options";
-  const rows = [
+  return formatTable([
     ["OPTION", "CATEGORY", "CURRENT", "VALUES"],
     ...config.map((o) => [
       o.id,
@@ -786,16 +779,7 @@ export function formatConfig(config: ConfigOption[]): string {
       String(o.current),
       o.type === "boolean" ? "true, false" : o.options.map((v) => v.value).join(", "),
     ]),
-  ];
-  const widths = rows[0]!.map((_, i) => Math.max(...rows.map((r) => r[i]!.length)));
-  return rows
-    .map((row) =>
-      row
-        .map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!)))
-        .join("  ")
-        .trimEnd(),
-    )
-    .join("\n");
+  ]);
 }
 
 // ---- keys -----------------------------------------------------------------------------
@@ -915,15 +899,7 @@ export async function requireKeysTarget(
     );
   }
   const info = await hcGet(terminal);
-  const address = info.address ?? terminal;
-  if (address === caller || terminal === caller) {
-    throw new Error(`${terminal} is your own terminal`);
-  }
-  if (!(await inSwarmOf(caller, { ...info, address }))) {
-    throw new Error(
-      `${terminal} is not in your swarm: ${tool} reaches only terminals started under ${caller} and, for a shepherd, its adopted members`,
-    );
-  }
+  await requireDescendantOrMember(terminal, tool, caller, info, info.address ?? terminal);
   if (info.state === "finished") throw new Error(`${terminal} has finished`);
   if (isBridge(info)) {
     throw new Error(
@@ -996,8 +972,7 @@ export interface AnswerMenuResult {
 
 /** The screen (no history), keys and status of a terminal, through hc. */
 function hcMenuIo(terminal: string): MenuIo {
-  const screen = async (): Promise<string> =>
-    (await hcJson<{ text?: string }>(["read", terminal, "--json", "--lines", "0"])).text ?? "";
+  const screen = (): Promise<string> => screenText(terminal);
   return {
     screen,
     press: async (key) => {
@@ -1105,8 +1080,7 @@ interface CommandIo {
 
 function hcCommandIo(terminal: string): CommandIo {
   return {
-    screen: async () =>
-      (await hcJson<{ text?: string }>(["read", terminal, "--json", "--lines", "0"])).text ?? "",
+    screen: () => screenText(terminal),
     press: async (key) => {
       await hcKeys(terminal, [key]);
       await sleep(PROBE_SETTLE_MS);
@@ -1331,7 +1305,7 @@ export interface WaitOptions {
  */
 export async function wait(
   terminals: string[],
-  timeoutSeconds = 600,
+  timeoutSeconds = DEFAULT_WAIT_SECONDS,
   opts: WaitOptions = {},
 ): Promise<WaitResult[]> {
   if (terminals.length === 0) throw new Error("wait needs at least one terminal");
@@ -1664,7 +1638,7 @@ export async function read(
   opts: { turns?: number; maxChars?: number } = {},
 ): Promise<ReadResult> {
   const info = await hcGet(terminal);
-  const maxChars = opts.maxChars ?? 16_000;
+  const maxChars = opts.maxChars ?? DEFAULT_READ_CHARS;
   if (isBridge(info) && info.state !== "finished") {
     if (isRemote(terminal)) {
       const args = ["--turns", String(opts.turns ?? 1), "--max-chars", String(maxChars)];
@@ -1700,13 +1674,18 @@ export async function lastAgentText(terminal: string, maxChars = TURN_TEXT_CAP):
   return readScreen(terminal, maxChars);
 }
 
+/** What hc shows of a terminal: its screen, and `history` lines scrolled off above it. */
+async function screenText(terminal: string, history = 0): Promise<string> {
+  const args = ["read", terminal, "--json", "--lines", String(history)];
+  return (await hcJson<{ text?: string }>(args)).text ?? "";
+}
+
 async function readScreen(terminal: string, maxChars: number): Promise<string> {
-  const res = await hcJson<{ text?: string }>(["read", terminal, "--json", "--lines", "200"]);
-  return capTail((res.text ?? "").trim(), maxChars);
+  return capTail((await screenText(terminal, 200)).trim(), maxChars);
 }
 
 /** The PTY-style text of the last `turns` turns: prompts, agent text, tool lines, stop reason. */
-export function formatTranscript(state: State, turns = 1, maxChars = 16_000): string {
+export function formatTranscript(state: State, turns = 1, maxChars = DEFAULT_READ_CHARS): string {
   const last = state.turn;
   const first = Math.max(1, last - Math.max(1, turns) + 1);
   const lines: string[] = [];
@@ -1746,10 +1725,13 @@ function agentText(state: State, turn: number): string {
     .join("");
 }
 
-/** Keep the last `maxChars` characters, marked as cut. */
+/** Keep the last `maxChars` characters, marked as cut. The cut never halves a surrogate pair. */
 export function capTail(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
-  return `${TRUNCATED}\n${text.slice(text.length - maxChars)}`;
+  let start = text.length - maxChars;
+  const unit = text.charCodeAt(start);
+  if (unit >= 0xdc00 && unit <= 0xdfff) start++;
+  return `${TRUNCATED}\n${text.slice(start)}`;
 }
 
 // ---- helpers ----------------------------------------------------------------------
