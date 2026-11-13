@@ -1,7 +1,7 @@
 ---
 name: claude-tui
 description: A plain Claude Code worker in its own terminal, reports with hc send
-command: claude
+command: claude --name swarm-worker
 ---
 
 You do one task for another agent, in your own terminal. Stay inside the

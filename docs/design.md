@@ -776,8 +776,13 @@ stale label marks nothing. An adopted member is part of the swarm, so
 
 Two templates ship: `shepherd` (`command: herdr-swarm run claude-acp
 --shepherd`; the body is the orchestrator role) and `claude-tui`
-(`command: claude`; a plain Claude Code worker that reports with
-`hc send` to its parent when done or stuck). The other shipped templates
+(`command: claude --name swarm-worker`; a plain Claude Code worker that
+reports with `hc send` to its parent when done or stuck). The command is
+not a bare `claude`: with `defaultToAgentsView` set in `~/.claude.json`
+a bare `claude` opens the agents view, a session manager that reports no
+status and turns what is typed into a new background session, so the
+member never reports `idle` or `done`. Seen live on 2026-11-12 on a
+second Mac; any option makes Claude Code open a session. The other shipped templates
 all run bridges, so a TUI child needs a template whose command is the
 plain agent.
 
