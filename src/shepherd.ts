@@ -165,6 +165,11 @@ export function hereAddress(reason: string, address: string): string {
   );
 }
 
+/** An event of a member that waits its turn: a `done` still to get its suggestion, or one ready to go. */
+type Deferred =
+  | { suggest: true; screen: string | null; extra: Partial<SwarmEvent> }
+  | { suggest: false; deliver: () => void };
+
 interface Tracked {
   /** The terminal's record as last known: labels, name, template, argv, parent. */
   info: HcTerminal;
@@ -194,6 +199,12 @@ interface Tracked {
   taskUnsent: { reason: string | null } | null;
   /** `--gsd`: the suggestion its last `done` carried, until it next starts working. */
   lastNext: GsdNext | null;
+  /**
+   * `--gsd`: a `done` of this member is waiting for its suggestion, which is
+   * worked out off the watcher's queue. Its events wait here, in order, so
+   * none overtakes that `done`; other members' events are not held up.
+   */
+  deferred: Deferred[] | null;
 }
 
 interface Stream {
@@ -663,6 +674,7 @@ export class Watcher {
       firstMessageKnown: false,
       taskUnsent: null,
       lastNext: null,
+      deferred: null,
     };
     // Idle and never prompted: when hc gave up on its task, it sits ready without one.
     const idleUnprompted = state === "idle" && turn === 0;
@@ -841,6 +853,14 @@ export class Watcher {
   private emit(t: Tracked, type: SwarmEventType, extra: Partial<SwarmEvent> = {}): void {
     if (this.closed) return;
     if (type !== "joined") this.flushJoin(t);
+    // Behind a `done` that waits for its suggestion: after it, in order.
+    if (t.deferred)
+      t.deferred.push({ suggest: false, deliver: () => this.deliver(t, type, extra) });
+    else this.deliver(t, type, extra);
+  }
+
+  private deliver(t: Tracked, type: SwarmEventType, extra: Partial<SwarmEvent>): void {
+    if (this.closed) return;
     const { terminal, name, agent, kind, via } = t.member;
     const event: SwarmEvent = { type, at: Date.now(), terminal, name, agent, kind, via, ...extra };
     if (type === "joined" && t.taskUnsent) {
@@ -874,11 +894,68 @@ export class Watcher {
       } catch (err) {
         extra.enrichError = errorMessage(err);
       }
-      await this.suggest(t, screen, extra);
+      if (this.suggests(t)) {
+        // The rules may take most of a minute: not on the queue every member's events
+        // share. `fetching` stays up until the `done` is delivered (see `drain`).
+        this.fetching++;
+        const idle = t.deferred === null;
+        t.deferred ??= [];
+        t.deferred.push({ suggest: true, screen, extra });
+        if (idle) void this.drain(t);
+        return;
+      }
     } finally {
       this.fetching--;
     }
     this.emit(t, "done", extra);
+  }
+
+  /** Only a TUI member of this machine gets a suggestion: see `applyNext`. */
+  private suggests(t: Tracked): boolean {
+    return (
+      this.opts.gsd !== undefined &&
+      t.member.kind === "tui" &&
+      splitAddress(t.member.terminal).machine === null
+    );
+  }
+
+  /**
+   * Deliver a member's waiting events in order. The suggestion of a `done`
+   * is awaited here, off the watcher's queue; each delivery is a step on it.
+   */
+  private async drain(t: Tracked): Promise<void> {
+    while (t.deferred && t.deferred.length > 0) {
+      const item = t.deferred[0]!;
+      const outcome = item.suggest ? await this.computeNext(t, item.screen) : null;
+      await this.run(() => {
+        t.deferred?.shift();
+        if (item.suggest) {
+          this.fetching--;
+          if (outcome) this.applyNext(t, outcome, item.extra);
+          this.deliver(t, "done", item.extra);
+        } else item.deliver();
+        if (t.deferred?.length === 0) t.deferred = null;
+        this.membersChanged();
+      }).catch(() => undefined);
+    }
+  }
+
+  /** Ask the GSD rules about a `done`: the member's fresh record and the screen the event read. */
+  private async computeNext(
+    t: Tracked,
+    screen: string | null,
+  ): Promise<{ next: GsdNext | null } | { error: string }> {
+    const gsd = this.opts.gsd;
+    if (!gsd) return { next: null };
+    try {
+      const work = (async () => {
+        const info = { ...(await hcGet(t.member.terminal)), address: t.member.terminal };
+        return gsd.next(info, screen);
+      })();
+      return { next: await within(work, this.opts.gsdTimeoutMs ?? GSD_TIMEOUT_MS) };
+    } catch (err) {
+      return { error: errorMessage(err) };
+    }
   }
 
   /**
@@ -892,28 +969,24 @@ export class Watcher {
    * advance is suggested until a later `done` the rules see without a cap.
    * That is how a cap pauses delivery here: of suggestions, not of events;
    * the shepherd still learns of every turn.
+   *
+   * The rules are asked off the watcher's queue (`drain`), since they may
+   * take up to `GSD_TIMEOUT_MS`: the member's own later events wait behind
+   * its `done`, and no other member's do.
    */
-  private async suggest(
+  private applyNext(
     t: Tracked,
-    screen: string | null,
+    outcome: { next: GsdNext | null } | { error: string },
     extra: Partial<SwarmEvent>,
-  ): Promise<void> {
-    const gsd = this.opts.gsd;
-    if (!gsd || t.member.kind !== "tui") return;
-    if (splitAddress(t.member.terminal).machine !== null) return;
-    let next: GsdNext | null;
-    try {
-      const work = (async () => {
-        const info = { ...(await hcGet(t.member.terminal)), address: t.member.terminal };
-        return gsd.next(info, screen);
-      })();
-      next = await within(work, this.opts.gsdTimeoutMs ?? GSD_TIMEOUT_MS);
-    } catch (err) {
-      extra.nextError = errorMessage(err);
+  ): void {
+    if ("error" in outcome) {
+      extra.nextError = outcome.error;
       t.lastNext = null;
       return;
     }
-    t.lastNext = next;
+    const next = outcome.next;
+    // It moved on while the rules were asked: that turn is not this suggestion's advance.
+    t.lastNext = t.member.status === "done" ? next : null;
     if (!next) return;
     extra.next = next;
     if (CAP_RULES.has(next.rule)) t.member.held = { rule: next.rule, reason: next.reason };
