@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { hcGet, type HcTerminal } from "./hc.ts";
 import { tokenDir, tokenFile } from "./paths.ts";
+import { printJson } from "./util.ts";
 
 export interface CtlArgs {
   target: string;
@@ -265,21 +266,16 @@ export async function runCtl(args: CtlArgs): Promise<number> {
     if (waitForEnd) {
       const turn = (result as { turn?: number }).turn;
       if (typeof turn !== "number") {
-        print(result);
+        printJson(result);
         return 0;
       }
       waitForEnd.setTurn(turn);
-      print(await waitForEnd.ended);
+      printJson(await waitForEnd.ended);
       return 0;
     }
-    print(result);
+    printJson(result);
     return 0;
   } finally {
     client.end();
   }
-}
-
-function print(value: unknown): void {
-  const text = process.stdout.isTTY ? JSON.stringify(value, null, 2) : JSON.stringify(value);
-  process.stdout.write(`${text}\n`);
 }

@@ -54,6 +54,7 @@ import {
 } from "./state.ts";
 import { LineEditor, PASTE_OFF, PASTE_ON, PromptReader } from "./stdin.ts";
 import { VERSION } from "./version.ts";
+import { errorMessage } from "./util.ts";
 
 export type Permissions = "bypass" | "parent";
 
@@ -292,7 +293,7 @@ export class Bridge {
         await settle(() => child.exitCode !== null || child.signalCode !== null, 500);
       }
       if (this.closing) return;
-      const reason = `${err instanceof Error ? err.message : String(err)}${this.stderrNote()}`;
+      const reason = `${errorMessage(err)}${this.stderrNote()}`;
       await this.fail(reason);
       return;
     }
@@ -608,7 +609,7 @@ export class Bridge {
       stopReason = res.stopReason;
     } catch (err) {
       stopReason = "error";
-      this.store.state.error = err instanceof Error ? err.message : String(err);
+      this.store.state.error = errorMessage(err);
     }
 
     this.cancelPending();

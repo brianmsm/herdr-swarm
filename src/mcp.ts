@@ -36,6 +36,7 @@ import {
   whoami,
 } from "./swarm.ts";
 import { VERSION } from "./version.ts";
+import { errorMessage } from "./util.ts";
 
 const SERVER_NAME = "herdr-swarm";
 const DEFAULT_WAIT_SECONDS = 600;
@@ -89,7 +90,7 @@ function ok(value: unknown): ToolResult {
 }
 
 function failed(err: unknown): ToolResult {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = errorMessage(err);
   return { content: [{ type: "text", text: message }], isError: true };
 }
 

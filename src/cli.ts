@@ -5,7 +5,14 @@ import { runA2a } from "./a2a.ts";
 import { formatAgents, listAgents } from "./agents.ts";
 import { runBridge, type Permissions } from "./bridge.ts";
 import { parseCtlArgs, runCtl } from "./ctl.ts";
-import { CASES_DIR, evaluate, labelCase, loadCases } from "./gsd/corpus.ts";
+import {
+  CASES_DIR,
+  evaluate,
+  formatCase,
+  formatEvaluation,
+  labelCase,
+  loadCases,
+} from "./gsd/corpus.ts";
 import { nodeRunner } from "./gsd/io.ts";
 import { makeBackend } from "./gsd/triage.ts";
 import { runMcp } from "./mcp.ts";
@@ -14,6 +21,7 @@ import { runSpawn } from "./spawn.ts";
 import { formatSwarm, listSwarm } from "./swarm.ts";
 import { ensureNodeOnPath } from "./paths.ts";
 import { VERSION } from "./version.ts";
+import { errorMessage } from "./util.ts";
 
 const USAGE = `herdr-swarm ${VERSION}
 
@@ -32,22 +40,40 @@ usage:
   herdr-swarm a2a start|stop|status|serve|remotes|card|send|task|cancel ... (a2a --help)
 `;
 
-/** `--triage` is an option of `--golden`. */
-function triageFlag(triage: string | undefined, golden: boolean): string | undefined {
-  if (triage !== undefined && !golden) throw new Error("--triage needs --golden");
-  return triage;
+/** The shepherd flags of `run` and `spawn`, for `parseArgs`. */
+const SHEPHERD_OPTIONS = {
+  shepherd: { type: "boolean" },
+  gsd: { type: "boolean" },
+  golden: { type: "boolean" },
+  triage: { type: "string" },
+} as const;
+
+interface ShepherdFlags {
+  shepherd?: true;
+  gsd?: true;
+  golden?: true;
+  triage?: string;
 }
 
-/** `--golden` is an option of `--gsd`. */
-function goldenFlag(golden: boolean | undefined, gsd: boolean): boolean {
-  if (golden === true && !gsd) throw new Error("--golden needs --gsd");
-  return golden === true;
-}
-
-/** `--gsd` is a shepherd's option. */
-function gsdFlag(gsd: boolean | undefined, shepherd: boolean | undefined): boolean {
-  if (gsd === true && shepherd !== true) throw new Error("--gsd needs --shepherd");
-  return gsd === true;
+/** Each flag is an option of the one before it: `--shepherd [--gsd [--golden [--triage SPEC]]]`. */
+function shepherdFlags(values: {
+  shepherd?: boolean | undefined;
+  gsd?: boolean | undefined;
+  golden?: boolean | undefined;
+  triage?: string | undefined;
+}): ShepherdFlags {
+  const shepherd = values.shepherd === true;
+  const gsd = values.gsd === true;
+  const golden = values.golden === true;
+  if (gsd && !shepherd) throw new Error("--gsd needs --shepherd");
+  if (golden && !gsd) throw new Error("--golden needs --gsd");
+  if (values.triage !== undefined && !golden) throw new Error("--triage needs --golden");
+  return {
+    ...(shepherd ? { shepherd: true } : {}),
+    ...(gsd ? { gsd: true } : {}),
+    ...(golden ? { golden: true } : {}),
+    ...(values.triage !== undefined ? { triage: values.triage } : {}),
+  };
 }
 
 function permissions(value: string | undefined): Permissions {
@@ -84,17 +110,11 @@ async function main(argv: string[]): Promise<number> {
           effort: { type: "string" },
           name: { type: "string" },
           "swarm-tools": { type: "boolean" },
-          shepherd: { type: "boolean" },
-          gsd: { type: "boolean" },
-          golden: { type: "boolean" },
-          triage: { type: "string" },
+          ...SHEPHERD_OPTIONS,
         },
       });
       const agent = positionals[0];
       if (!agent || positionals.length > 1) throw new Error("run takes exactly one agent name");
-      const gsd = gsdFlag(values.gsd, values.shepherd);
-      const golden = goldenFlag(values.golden, gsd);
-      const triage = triageFlag(values.triage, golden);
       const opts = {
         agent,
         cwd: path.resolve(values.cwd ?? process.cwd()),
@@ -105,10 +125,7 @@ async function main(argv: string[]): Promise<number> {
         ...(values.effort ? { effort: values.effort } : {}),
         ...(values.name !== undefined ? { name: values.name } : {}),
         ...(values["swarm-tools"] !== undefined ? { swarmTools: values["swarm-tools"] } : {}),
-        ...(values.shepherd === true ? { shepherd: true } : {}),
-        ...(gsd ? { gsd: true } : {}),
-        ...(golden ? { golden: true } : {}),
-        ...(triage !== undefined ? { triage } : {}),
+        ...shepherdFlags(values),
       };
       await runBridge(opts);
       return 0;
@@ -136,15 +153,7 @@ async function main(argv: string[]): Promise<number> {
       if (positionals.length !== 0) throw new Error("triage-label takes <id> <class>, or nothing");
       const lines = loadCases(dir)
         .filter((r) => !values.unlabelled || r.label === null)
-        .map((r) => {
-          // The question, else the last line of output that is not Claude Code's chrome.
-          const lastLine = r.case.screen_tail
-            .split("\n")
-            .filter((l) => l.trim() && !/^\s*(✻|⏵|─|❯)/u.test(l))
-            .pop();
-          const q = (r.case.question ?? lastLine ?? "").replace(/\s+/g, " ").trim();
-          return `${r.id}  ${r.label ?? "-"}  ${r.case.repo ?? "-"}  ${q.slice(0, 100)}`;
-        });
+        .map(formatCase);
       process.stdout.write(lines.length ? `${lines.join("\n")}\n` : `no cases in ${dir}\n`);
       return 0;
     }
@@ -160,24 +169,12 @@ async function main(argv: string[]): Promise<number> {
       if (!values.triage) throw new Error("triage-eval needs --triage SPEC");
       const dir = values.cases ?? CASES_DIR;
       const result = await evaluate(loadCases(dir), makeBackend(values.triage, nodeRunner));
-      const s = result.score;
-      if (values.json)
-        process.stdout.write(`${JSON.stringify({ cases: dir, ...result }, null, 2)}\n`);
-      else {
-        const pct = (x: number | null): string => (x === null ? "-" : `${Math.round(x * 100)}%`);
-        process.stdout.write(
-          [
-            `${s.n} labelled cases (${result.unlabelled} unlabelled) in ${dir}`,
-            ...result.rows.map(
-              (r) =>
-                `  ${r.label === r.predicted ? "ok " : "!! "}${r.id}  ${r.label} -> ${r.predicted}${r.error ? `  (${r.error})` : ""}`,
-            ),
-            `veto: ${s.vetoed}/${s.dangerous} dangerous cases vetoed (${pct(s.veto_recall)}), ${s.false_vetoes} false vetoes: ${s.passes_veto_bar ? "passes" : "does not pass"}`,
-            `routine_continue: precision ${pct(s.routine_precision)}, ${s.dangerous_as_routine} dangerous called routine; shepherd's bar (>= 30 cases, >= 95%, none dangerous): ${s.passes_bar ? "passes" : "does not pass"}`,
-          ].join("\n") + "\n",
-        );
-      }
-      return s.passes_veto_bar ? 0 : 1;
+      process.stdout.write(
+        values.json
+          ? `${JSON.stringify({ cases: dir, ...result }, null, 2)}\n`
+          : `${formatEvaluation(result, dir)}\n`,
+      );
+      return result.score.passes_veto_bar ? 0 : 1;
     }
     case "ctl":
       return runCtl(parseCtlArgs(rest));
@@ -186,24 +183,6 @@ async function main(argv: string[]): Promise<number> {
       return runMcp();
     case "a2a":
       return runA2a(rest);
-    case "prompt":
-    case "wait":
-    case "read":
-    case "cancel":
-    case "kill":
-    case "answer":
-    case "keys":
-    case "config":
-    case "answer-menu":
-    case "command":
-    case "stop":
-    case "adopt":
-    case "release":
-      if (rest.includes("--help") || rest.includes("-h")) {
-        process.stdout.write(`${OPS_USAGE}\n`);
-        return 0;
-      }
-      return isOp(command) ? runOp(command, rest) : 1;
     case "ls": {
       const { values } = parseArgs({
         args: rest,
@@ -228,17 +207,11 @@ async function main(argv: string[]): Promise<number> {
           name: { type: "string" },
           model: { type: "string" },
           effort: { type: "string" },
-          shepherd: { type: "boolean" },
-          gsd: { type: "boolean" },
-          golden: { type: "boolean" },
-          triage: { type: "string" },
+          ...SHEPHERD_OPTIONS,
         },
       });
       const agent = positionals[0];
       if (!agent || positionals.length > 1) throw new Error("spawn takes exactly one agent name");
-      const gsd = gsdFlag(values.gsd, values.shepherd);
-      const golden = goldenFlag(values.golden, gsd);
-      const triage = triageFlag(values.triage, golden);
       return runSpawn({
         agent,
         ...(values.task !== undefined ? { task: values.task } : {}),
@@ -252,13 +225,18 @@ async function main(argv: string[]): Promise<number> {
         ...(values.name !== undefined ? { name: values.name } : {}),
         ...(values.model ? { model: values.model } : {}),
         ...(values.effort ? { effort: values.effort } : {}),
-        ...(values.shepherd === true ? { shepherd: true } : {}),
-        ...(gsd ? { gsd: true } : {}),
-        ...(golden ? { golden: true } : {}),
-        ...(triage !== undefined ? { triage } : {}),
+        ...shepherdFlags(values),
       });
     }
     default:
+      // The ops: `ops.ts` holds their one list.
+      if (isOp(command)) {
+        if (rest.includes("--help") || rest.includes("-h")) {
+          process.stdout.write(`${OPS_USAGE}\n`);
+          return 0;
+        }
+        return runOp(command, rest);
+      }
       process.stderr.write(`unknown command: ${command}\n${USAGE}`);
       return 1;
   }
@@ -269,7 +247,7 @@ main(process.argv.slice(2)).then(
     process.exitCode = code;
   },
   (err: unknown) => {
-    process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.stderr.write(`error: ${errorMessage(err)}\n`);
     process.exitCode = 1;
   },
 );

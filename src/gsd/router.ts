@@ -21,6 +21,7 @@ import {
   type NextStep,
   type Workflow,
 } from "./types.ts";
+import { errorMessage } from "../util.ts";
 
 type Json = Record<string, unknown>;
 
@@ -90,7 +91,7 @@ export async function gitHead(root: string, deps: GsdDeps = defaultDeps()): Prom
 }
 
 function errorStep(workflow: Workflow, root: string, err: unknown): NextStep {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = errorMessage(err);
   return makeStep({
     workflow,
     root,

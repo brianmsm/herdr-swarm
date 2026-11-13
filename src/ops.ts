@@ -26,6 +26,7 @@ import {
   type AnswerMenuResult,
   type WaitResult,
 } from "./swarm.ts";
+import { printJson as print } from "./util.ts";
 
 export const OPS = [
   "prompt",
@@ -72,12 +73,6 @@ function positive(flag: string, value: string | undefined, fallback: number): nu
   if (!Number.isFinite(n) || n <= 0)
     throw new Error(`--${flag} must be a positive number, not ${value}`);
   return n;
-}
-
-/** Compact when piped (a machine reads it), indented for a person. */
-function print(value: unknown): void {
-  const text = process.stdout.isTTY ? JSON.stringify(value, null, 2) : JSON.stringify(value);
-  process.stdout.write(`${text}\n`);
 }
 
 /** `reply`, then a `-- reason --` line like a bridge's turn end. */

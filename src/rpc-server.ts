@@ -1,5 +1,6 @@
 import net from "node:net";
 import { timingSafeEqual } from "node:crypto";
+import { errorMessage } from "./util.ts";
 
 /** JSON-RPC error codes used by the bridge protocol. */
 export const ERR = {
@@ -228,7 +229,7 @@ export class RpcServer {
 
   private failWith(conn: Conn, id: unknown, err: unknown): Promise<void> {
     if (err instanceof RpcError) return this.fail(conn, id, err.code, err.message, err.data);
-    const message = err instanceof Error ? err.message : String(err);
+    const message = errorMessage(err);
     return this.fail(conn, id, ERR.internal, message);
   }
 }

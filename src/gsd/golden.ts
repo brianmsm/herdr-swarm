@@ -47,7 +47,7 @@ import {
   type AnswerMenuResult,
   type CommandResult,
 } from "../swarm.ts";
-import { sleep as realSleep } from "../util.ts";
+import { errorMessage, sleep as realSleep } from "../util.ts";
 import { defaultDeps, type GsdDeps } from "./io.ts";
 import { Caps, nextFor, type GoldenGuards, type GsdNext } from "./next.ts";
 import { isDiscussionMenu, menuQuestion, splitScreen } from "./policy.ts";
@@ -221,7 +221,7 @@ export class Golden {
       else if (next.action === "answer") await this.answer(info, next, stopped);
       else if (next.action === "reply") await this.reply(info, next, stopped);
     } catch (err) {
-      next.goldenError = err instanceof Error ? err.message : String(err);
+      next.goldenError = errorMessage(err);
     }
     return next;
   }
@@ -288,7 +288,7 @@ export class Golden {
     } catch (err) {
       if (!cancelled.aborted) {
         this.notify?.(terminal, {
-          nextError: `re-check after a sibling hold failed: ${err instanceof Error ? err.message : String(err)}`,
+          nextError: `re-check after a sibling hold failed: ${errorMessage(err)}`,
         });
       }
       return;
