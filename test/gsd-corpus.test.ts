@@ -2,13 +2,13 @@
 // written to a temp dir; the backend is a node script reading the prompt on stdin.
 
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { loadCases, score } from "../src/gsd/corpus.ts";
+import { labelCase, loadCases, score } from "../src/gsd/corpus.ts";
 import { CLI } from "./helpers.ts";
 
 const dirs: string[] = [];
@@ -121,5 +121,27 @@ describe("triage corpus", () => {
     expect(spawnSync(process.execPath, [CLI, "triage-eval"], { encoding: "utf8" }).stderr).toMatch(
       /needs --triage/,
     );
+  });
+
+  it("triage-label lists the cases and labels one, keeping the rest of the record", () => {
+    const dir = casesDir([
+      { id: "1-prod", question: "Run the migration on prod?", label: null },
+      { id: "2-go", question: "Continue to plan 04?", label: "routine_continue" },
+    ]);
+    const cli = (...args: string[]) =>
+      spawnSync(process.execPath, [CLI, "triage-label", ...args, "--cases", dir], {
+        encoding: "utf8",
+      });
+    expect(cli("--unlabelled").stdout).toBe("1-prod  -  demo  Run the migration on prod?\n");
+    expect(cli("1-prod", "prod_or_destructive").status).toBe(0);
+    const rec = JSON.parse(readFileSync(join(dir, "1-prod.json"), "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(rec).toMatchObject({ label: "prod_or_destructive", labeled_by: "owner", verdicts: [] });
+    expect(statSync(join(dir, "1-prod.json")).mode & 0o777).toBe(0o600);
+    expect(cli("1-prod", "maybe").stderr).toMatch(/a label is one of/);
+    expect(cli("../x", "unclear").stderr).toMatch(/not a case id/);
+    expect(() => labelCase("nope", "unclear", dir)).toThrow(/no case nope/);
   });
 });
