@@ -82,7 +82,8 @@ Use `parent` when the agent works in a potentially destructive area.
 
 1. **ACP in Herdr**: `herdr-swarm run`, `agents`, `ctl`, `spawn`; the
    `acp` mod pane and spawn dialog. Targets: Claude Code
-   (`claude-agent-acp`), Codex (`codex-acp`), Antigravity CLI (`agy`).
+   (`claude-agent-acp`), Codex (`codex-acp`), Antigravity CLI (`agy`),
+   OpenCode (`opencode acp`).
 2. **Interlink**: `herdr-swarm mcp`; swarm board mod; roles as hc
    templates in `~/.config/herdr-core/templates`.
 3. **Bridge out**: `herdr-swarm a2a` server and client; remote machines
@@ -104,7 +105,20 @@ directory), `HOME`, `HERDR_SWARM_CONFIG`, `HERDR_SWARM_REMOTES`,
 `HERDR_SWARM_ORIGIN` and `XDG_CONFIG_HOME` when set.
 The server identifies its own terminal from `HC_TERMINAL_ID`; children it
 starts with `hc run` get that terminal as `parent` automatically. Tools
-appear to Claude and Codex as `mcp__herdr-swarm__<tool>`.
+appear to Claude and Codex as `mcp__herdr-swarm__<tool>`, to OpenCode as
+`herdr-swarm_<tool>`.
+
+OpenCode 1.17.13, checked on 2026-11-13 over ACP with the server injected
+as above: it starts the server as its own child at `session/new`, switches
+model through its `model` config option (it has no effort option), and on
+`zai-coding-plan/glm-5.3-flash` called `herdr-swarm_guide` and ended the
+turn. It asked no permission for the tool. Its `mode` option lists its
+agents (`build`, `plan`, the user's own), none of them a bypass, so the
+registry entry has no `bypassMode`. It calls a tool with the MCP SDK's
+60 s timeout, reset only by progress notifications, which this server
+does not send; the entry's `mcpToolTimeout` is 60, as Codex's is.
+`cursor-agent acp` is not an entry: it refuses `session/new` until the
+client calls `authenticate`, which the bridge does not.
 
 | Tool                | Input                                                                                           | Result                                                                                     |
 | ------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |

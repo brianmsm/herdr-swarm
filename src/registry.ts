@@ -56,6 +56,18 @@ export const BUILTIN: Registry = {
     args: ["acp"],
     install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
   },
+  // OpenCode speaks ACP itself. Its `mode` option holds its agents (`build`,
+  // `plan`, the user's own), none of them a bypass; in `bypass` the bridge
+  // answers its permission requests. It calls an MCP tool with the SDK's
+  // 60 s timeout, reset only by progress the swarm server does not send.
+  opencode: {
+    name: "opencode",
+    command: "opencode",
+    args: ["acp"],
+    package: "opencode-ai",
+    install: "npm install -g opencode-ai",
+    mcpToolTimeout: 60,
+  },
 };
 
 /** Merge user entries over the built-in table, field by field. `null` removes a field. */
