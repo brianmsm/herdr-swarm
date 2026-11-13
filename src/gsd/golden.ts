@@ -215,7 +215,8 @@ export class Golden {
   }
 
   private arm(terminal: string, ms: number): void {
-    this.cancel(terminal);
+    // The timer only: the re-check that arms the next look must not abort itself.
+    this.timers.get(terminal)?.();
     const timer = this.opts.timer ?? realTimer;
     this.timers.set(
       terminal,
