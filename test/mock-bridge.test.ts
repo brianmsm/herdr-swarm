@@ -113,6 +113,13 @@ describe("tools/mock-bridge.mjs", () => {
     const current = (config: Option[]): Record<string, string> =>
       Object.fromEntries(config.map((o) => [o.id, o.current]));
     const { c, hello } = await startMock(["--model", "large", "--effort=high"]);
+    // Not a shepherd: no modes.
+    expect(hello.bridge).toMatchObject({
+      shepherd: false,
+      gsd: false,
+      golden: false,
+      triage: null,
+    });
     const config = (hello.state as unknown as { config: Option[] }).config;
     expect(config.map((o) => [o.id, o.category])).toEqual([
       ["model", "model"],

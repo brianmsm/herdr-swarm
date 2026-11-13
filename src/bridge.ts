@@ -1025,6 +1025,10 @@ export class Bridge {
       pid: process.pid,
       port: this.port,
       shepherd: this.shepherd,
+      // A shepherd's modes, for the console and Shepherd.app: a golden one types into members.
+      gsd: this.opts.gsd === true,
+      golden: this.opts.golden === true,
+      triage: this.opts.triage ?? null,
     };
   }
 

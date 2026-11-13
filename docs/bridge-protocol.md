@@ -63,10 +63,14 @@ Result: `{bridge: Bridge, state: State}`.
 ```
 Bridge = { version, protocol: "1", terminal: string|null, agent: string, cwd: string,
            permissions: "bypass"|"parent", pid: number, port: number,
-           shepherd: boolean }
+           shepherd: boolean,
+           gsd: boolean, golden: boolean,   // the shepherd's --gsd and --golden
+           triage: string|null }            // --triage's spec
 ```
 
-`shepherd` is `true` when the bridge runs with `--shepherd`.
+`shepherd` is `true` when the bridge runs with `--shepherd`. `gsd`, `golden` and `triage` say how it runs, so a client can show that a
+golden shepherd types into its members on its own; an older bridge
+leaves them out, which a client reads as `false`, `false` and `null`.
 
 ### `state`
 
