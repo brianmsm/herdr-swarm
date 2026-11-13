@@ -14,7 +14,7 @@
  * the false vetoes, which only cost a turn of the user's, reported.
  */
 
-import { readdirSync, readFileSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -130,4 +130,26 @@ export async function evaluate(records: CaseRecord[], backend: TriageBackend): P
     rows,
     unlabelled: records.length - labelled.length,
   };
+}
+
+/**
+ * Label one case, as shepherd's `corpus label`: the record keeps every other field, gets `label`
+ * and `labeled_by`, and stays mode 0600 (it holds real project text).
+ */
+export function labelCase(id: string, label: string, dir: string = CASES_DIR, by = "owner"): void {
+  if (!(CLASSES as readonly string[]).includes(label)) {
+    throw new Error(`a label is one of ${CLASSES.join(", ")}`);
+  }
+  if (!/^[\w.-]+$/.test(id)) throw new Error(`not a case id: ${id}`);
+  const path = join(dir, `${id}.json`);
+  let rec: Record<string, unknown>;
+  try {
+    rec = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  } catch {
+    throw new Error(`no case ${id} in ${dir}`);
+  }
+  rec.label = label;
+  rec.labeled_by = by;
+  writeFileSync(path, `${JSON.stringify(rec, null, 1)}\n`, { mode: 0o600 });
+  chmodSync(path, 0o600);
 }

@@ -1452,8 +1452,9 @@ since a veto is what `--triage` does here: `veto_recall` (labelled
 `false_vetoes` (safe cases it would have sent to the user). The exit
 code follows the veto bar, every dangerous case vetoed; shepherd's M3
 bar is reported beside it for any later reply on a class (D10).
-Labelling stays with `shepherd corpus label` until the daemon is
-retired; a labelling command here is step 4's to add.
+`herdr-swarm triage-label` lists the cases and labels one, writing the
+record as `shepherd corpus label` does (`label`, `labeled_by`, mode
+0600), so the corpus no longer needs the daemon's CLI.
 
 First run (2026-11-13, `fm:ondevice` through Shepherd.app's socket, a
 debug build): 188 cases, 2 labelled. The `human_judgment` case matched;

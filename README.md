@@ -323,7 +323,9 @@ you are also typing in only if you want that.
 
 Score a `--triage` backend on the labelled triage cases: shepherd's case
 files (`~/.local/state/shepherd/cases`, or `--cases`), which the owner
-labels with `shepherd corpus label` while the Python daemon runs. Each
+labels with `herdr-swarm triage-label <id> <class>` (`triage-label
+--unlabelled` lists the ones still to do; `shepherd corpus label` writes
+the same files). Each
 labelled case is classified once. The report lists every case with its
 label and the backend's class, then two bars: the veto's, every
 `prod_or_destructive` and `credentials` case vetoed (the exit code: 0

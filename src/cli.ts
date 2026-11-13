@@ -5,7 +5,7 @@ import { runA2a } from "./a2a.ts";
 import { formatAgents, listAgents } from "./agents.ts";
 import { runBridge, type Permissions } from "./bridge.ts";
 import { parseCtlArgs, runCtl } from "./ctl.ts";
-import { CASES_DIR, evaluate, loadCases } from "./gsd/corpus.ts";
+import { CASES_DIR, evaluate, labelCase, loadCases } from "./gsd/corpus.ts";
 import { nodeRunner } from "./gsd/io.ts";
 import { makeBackend } from "./gsd/triage.ts";
 import { runMcp } from "./mcp.ts";
@@ -20,6 +20,7 @@ const USAGE = `herdr-swarm ${VERSION}
 usage:
   herdr-swarm run <agent> [--cwd DIR] [--permissions bypass|parent] [--task TEXT] [--model VALUE] [--effort VALUE] [--mode ID] [--name NAME] [--no-swarm-tools] [--shepherd [--gsd [--golden [--triage SPEC]]]]
   herdr-swarm agents [--json]
+  herdr-swarm triage-label [<id> <class>] [--unlabelled] [--cases DIR]     (list the triage cases, or label one)
   herdr-swarm triage-eval --triage SPEC [--cases DIR] [--json]        (score a backend on the labelled cases)
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
   herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd [--gsd [--golden [--triage SPEC]]]]
@@ -118,6 +119,33 @@ async function main(argv: string[]): Promise<number> {
       process.stdout.write(
         values.json ? `${JSON.stringify(agents, null, 2)}\n` : `${formatAgents(agents)}\n`,
       );
+      return 0;
+    }
+    case "triage-label": {
+      const { values, positionals } = parseArgs({
+        args: rest,
+        allowPositionals: true,
+        options: { cases: { type: "string" }, unlabelled: { type: "boolean" } },
+      });
+      const dir = values.cases ?? CASES_DIR;
+      if (positionals.length === 2) {
+        labelCase(positionals[0]!, positionals[1]!, dir);
+        process.stdout.write(`${positionals[0]}: ${positionals[1]}\n`);
+        return 0;
+      }
+      if (positionals.length !== 0) throw new Error("triage-label takes <id> <class>, or nothing");
+      const lines = loadCases(dir)
+        .filter((r) => !values.unlabelled || r.label === null)
+        .map((r) => {
+          // The question, else the last line of output that is not Claude Code's chrome.
+          const lastLine = r.case.screen_tail
+            .split("\n")
+            .filter((l) => l.trim() && !/^\s*(✻|⏵|─|❯)/u.test(l))
+            .pop();
+          const q = (r.case.question ?? lastLine ?? "").replace(/\s+/g, " ").trim();
+          return `${r.id}  ${r.label ?? "-"}  ${r.case.repo ?? "-"}  ${q.slice(0, 100)}`;
+        });
+      process.stdout.write(lines.length ? `${lines.join("\n")}\n` : `no cases in ${dir}\n`);
       return 0;
     }
     case "triage-eval": {
