@@ -1152,6 +1152,35 @@ describe("golden mode", () => {
     }
   });
 
+  it("takes --triage only with --golden, and refuses a bad spec at start", () => {
+    for (const args of [
+      ["run", "fake", "--shepherd", "--gsd", "--triage", "fm:ondevice", "--cwd", sb.work],
+      ["spawn", "fake", "--shepherd", "--gsd", "--triage", "fm:ondevice"],
+    ]) {
+      const res = spawnSync(process.execPath, [CLI, ...args], { env: sb.env, encoding: "utf8" });
+      expect(res.status, args[0]).toBe(1);
+      expect(res.stderr).toBe("error: --triage needs --golden\n");
+    }
+    const bad = spawnSync(
+      process.execPath,
+      [
+        CLI,
+        "run",
+        "fake",
+        "--shepherd",
+        "--gsd",
+        "--golden",
+        "--triage",
+        "hermes",
+        "--cwd",
+        sb.work,
+      ],
+      { env: sb.env, encoding: "utf8" },
+    );
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toMatch(/unknown triage backend "hermes"/);
+  });
+
   /**
    * A GSD Core checkout in git, and a stand-in `gsd-tools.cjs` in the sandbox home whose router
    * always answers the same: advances that leave the state as it was.

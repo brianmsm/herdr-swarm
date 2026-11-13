@@ -10,6 +10,7 @@ import { Golden, RECHECK_POLL_MS, type GoldenActs, type Timer } from "../src/gsd
 import type { GsdDeps } from "../src/gsd/io.ts";
 import { Caps } from "../src/gsd/next.ts";
 import { CORE_MARKER } from "../src/gsd/resolver.ts";
+import type { TriageBackend } from "../src/gsd/triage.ts";
 import type { GsdConfig } from "../src/gsd/types.ts";
 import { deps, fakeFs, fakeRunner, fixture } from "./gsd-helpers.ts";
 
@@ -110,6 +111,7 @@ function golden(
     halted?: () => boolean;
     closing?: () => boolean;
     timer?: Timer;
+    triage?: TriageBackend;
     d?: GsdDeps;
     self?: string;
   } = {},
@@ -120,6 +122,7 @@ function golden(
     halted: opts.halted ?? (() => false),
     ...(opts.closing ? { closing: opts.closing } : {}),
     ...(opts.timer ? { timer: opts.timer } : {}),
+    ...(opts.triage ? { triage: opts.triage } : {}),
     self: opts.self ?? "t1",
     cfg: CFG,
     deps: opts.d ?? project(),
@@ -486,5 +489,81 @@ describe("golden mode, S2 re-check", () => {
     // pressed nothing after its /clear, and said nothing.
     expect(a.calls.filter((c) => c === "command t9 /gsd-progress --next")).toHaveLength(1);
     expect(notes).toEqual([]);
+  });
+});
+
+describe("golden mode, --triage", () => {
+  /** A backend that answers `cls` and records the prompts it got. */
+  function triage(cls: string | Error): TriageBackend & { prompts: string[] } {
+    const prompts: string[] = [];
+    return {
+      name: "fake",
+      prompts,
+      complete: async (prompt) => {
+        prompts.push(prompt);
+        if (cls instanceof Error) throw cls;
+        return {
+          raw: JSON.stringify({ class: cls, confidence: 0.9, rationale: "because" }),
+          by: "fake",
+        };
+      },
+    };
+  }
+
+  it("a vetoed menu goes to the agent and the user, untouched", async () => {
+    const a = acts();
+    a.now = "Plan 03 adds a column to the users table.\n";
+    const t = triage("prod_or_destructive");
+    const n = await golden(a, { triage: t }).next(MENU, null);
+    expect(a.calls).toEqual([]);
+    expect(n).toMatchObject({
+      action: "inbox",
+      rule: "golden-veto",
+      reason: "triage says prod_or_destructive: because",
+      triage: { class: "prod_or_destructive", backend: "fake" },
+    });
+    expect(n?.handled).toBeUndefined();
+    // The case it saw: the question and the screen, as shepherd's daemon built it.
+    expect(t.prompts[0]).toContain(
+      '"question": "answer: Which fruit? (Apple · Banana (Recommended))"',
+    );
+    expect(t.prompts[0]).toContain("Plan 03 adds a column");
+  });
+
+  it("another class, a failure, or a discussion-area menu: answered as before", async () => {
+    for (const backend of [triage("human_judgment"), triage(new Error("PCC quota"))]) {
+      const a = acts();
+      const n = await golden(a, { triage: backend }).next(MENU, null);
+      expect(a.calls).toEqual(["answerMenu t9"]);
+      expect(n?.handled).toBeDefined();
+    }
+    const failed = await golden(acts(), { triage: triage(new Error("PCC quota")) }).next(
+      MENU,
+      null,
+    );
+    expect(failed?.triage).toMatchObject({ error: expect.stringContaining("PCC quota") });
+
+    // D13b: picking which areas to discuss acts on nothing; the backend is not asked.
+    const t = triage("credentials");
+    const areas = member({
+      status: {
+        state: "blocked",
+        app: "claude-code",
+        kind: "question",
+        msg: "answer: Which areas do you want to discuss for Phase 2? (Auth · Layout)",
+      },
+    });
+    const a = acts();
+    await golden(a, { triage: t }).next(areas, null);
+    expect(t.prompts).toEqual([]);
+    expect(a.calls).toEqual(["answerMenu t9"]);
+  });
+
+  it("a vetoed reply is not sent", async () => {
+    const a = acts();
+    a.now = PROSE_SCREEN;
+    const n = await golden(a, { triage: triage("credentials") }).next(member(), PROSE_SCREEN);
+    expect(a.calls).toEqual([]);
+    expect(n).toMatchObject({ action: "inbox", rule: "golden-veto" });
   });
 });

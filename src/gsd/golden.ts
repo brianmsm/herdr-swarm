@@ -50,7 +50,15 @@ import {
 import { sleep as realSleep } from "../util.ts";
 import { defaultDeps, type GsdDeps } from "./io.ts";
 import { Caps, nextFor, type GoldenGuards, type GsdNext } from "./next.ts";
-import { splitScreen } from "./policy.ts";
+import { isDiscussionMenu, menuQuestion, splitScreen } from "./policy.ts";
+import {
+  classify,
+  GOLDEN_VETO,
+  scrub,
+  valid,
+  type TriageBackend,
+  type TriageCase,
+} from "./triage.ts";
 import { cachedRootOf, checkoutBranch, Workspace } from "./space.ts";
 import { defaultGsdConfig, viewOf, type GsdConfig, type TerminalView } from "./types.ts";
 
@@ -114,6 +122,11 @@ export interface GoldenOptions {
   halted?: () => boolean;
   /** The shepherd is closing: a re-check due then is dropped, not kept for later. */
   closing?: () => boolean;
+  /**
+   * `--triage`: classify a menu or a reply before golden mode gives it, and leave one called
+   * `prod_or_destructive` or `credentials` to the agent and the user (shepherd's golden veto).
+   */
+  triage?: TriageBackend;
   /** Tests replace the re-check's timers and its poll. */
   timer?: Timer;
   recheckPollMs?: number;
@@ -202,8 +215,8 @@ export class Golden {
     if (!next || stopped()) return next;
     try {
       if (next.action === "advance") await this.advance(terminal, next, stopped);
-      else if (next.action === "answer") await this.answer(terminal, next, stopped);
-      else if (next.action === "reply") await this.reply(terminal, next, stopped);
+      else if (next.action === "answer") await this.answer(info, next, stopped);
+      else if (next.action === "reply") await this.reply(info, next, stopped);
     } catch (err) {
       next.goldenError = err instanceof Error ? err.message : String(err);
     }
@@ -321,7 +334,12 @@ export class Golden {
     }
   }
 
-  private async answer(terminal: string, next: GsdNext, stopped: () => boolean): Promise<void> {
+  private async answer(info: HcTerminal, next: GsdNext, stopped: () => boolean): Promise<void> {
+    const terminal = info.address;
+    // D13b: a menu that picks which areas to discuss acts on nothing: no veto to ask for.
+    const msg = info.status?.msg ?? null;
+    if (!isDiscussionMenu(menuQuestion(msg)) && (await this.vetoed(info, next, null))) return;
+    if (stopped()) return;
     const r = await this.opts.acts.answerMenu(terminal, stopped);
     const picks = r.picks
       .filter((p) => p.chosen.length > 0)
@@ -342,7 +360,8 @@ export class Golden {
    * screen is as old as the router and the guards. `hc send` would append to
    * a draft, and only slash commands go through `sendCommand`'s probe.
    */
-  private async reply(terminal: string, next: GsdNext, stopped: () => boolean): Promise<void> {
+  private async reply(info: HcTerminal, next: GsdNext, stopped: () => boolean): Promise<void> {
+    const terminal = info.address;
     if (!next.reply) return;
     const screen = await this.opts.acts.screen(terminal);
     const typed = splitScreen(screen).input;
@@ -353,9 +372,56 @@ export class Golden {
           : `the input box holds text; nothing sent: ${typed}`;
       return;
     }
+    if (await this.vetoed(info, next, screen)) return;
     if (stopped()) return;
     await this.opts.acts.reply(terminal, next.reply);
     next.handled = `replied: ${next.reply}`;
+  }
+
+  /**
+   * `--triage`: classify what golden mode is about to answer. The verdict goes on `next.triage`;
+   * a vetoing class turns the answer into an inbox item (`golden-veto`). No backend, a failure or
+   * an invalid answer vetoes nothing: the never-auto words already ran, as in shepherd.
+   */
+  private async vetoed(info: HcTerminal, next: GsdNext, screen: string | null): Promise<boolean> {
+    const backend = this.opts.triage;
+    if (!backend) return false;
+    let text = screen;
+    if (text === null) {
+      try {
+        text = await this.opts.acts.screen(info.address);
+      } catch {
+        text = "";
+      }
+    }
+    const output = splitScreen(text).output;
+    const tail = output
+      .split("\n")
+      .map((l) => l.trimEnd())
+      .filter((l) => l.trim())
+      .slice(-30)
+      .join("\n");
+    const msg = info.status?.msg ?? null;
+    const c: TriageCase = {
+      terminal: info.address,
+      repo: next.root.slice(next.root.lastIndexOf("/") + 1) || null,
+      workflow: next.workflow,
+      situation: next.situation,
+      state: info.status?.state ?? null,
+      kind: info.status?.kind ?? null,
+      question: msg ? scrub(msg) : null,
+      screen_tail: scrub(tail),
+      next_command: next.command ?? null,
+    };
+    const v = await classify(c, backend);
+    next.triage = valid(v)
+      ? { class: v.cls, confidence: v.confidence, rationale: v.rationale, backend: v.backend }
+      : { error: v.error ?? "no verdict", backend: v.backend };
+    if (!valid(v) || !GOLDEN_VETO.has(v.cls)) return false;
+    next.action = "inbox";
+    next.rule = "golden-veto";
+    next.reason = `triage says ${v.cls}: ${v.rationale}`;
+    return true;
   }
 
   private guards(): GoldenGuards {

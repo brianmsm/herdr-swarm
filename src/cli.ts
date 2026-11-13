@@ -15,10 +15,10 @@ import { VERSION } from "./version.ts";
 const USAGE = `herdr-swarm ${VERSION}
 
 usage:
-  herdr-swarm run <agent> [--cwd DIR] [--permissions bypass|parent] [--task TEXT] [--model VALUE] [--effort VALUE] [--mode ID] [--name NAME] [--no-swarm-tools] [--shepherd [--gsd [--golden]]]
+  herdr-swarm run <agent> [--cwd DIR] [--permissions bypass|parent] [--task TEXT] [--model VALUE] [--effort VALUE] [--mode ID] [--name NAME] [--no-swarm-tools] [--shepherd [--gsd [--golden [--triage SPEC]]]]
   herdr-swarm agents [--json]
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
-  herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd [--gsd [--golden]]]
+  herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd [--gsd [--golden [--triage SPEC]]]]
   herdr-swarm ls [--json] [--all]
   herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu|command <terminal> ... [--json]  (prompt --help)
   herdr-swarm config <terminal> [<id|model|effort> <value>] [--json]            (model, effort, mode of a bridge)
@@ -26,6 +26,12 @@ usage:
   herdr-swarm mcp
   herdr-swarm a2a start|stop|status|serve|remotes|card|send|task|cancel ... (a2a --help)
 `;
+
+/** `--triage` is an option of `--golden`. */
+function triageFlag(triage: string | undefined, golden: boolean): string | undefined {
+  if (triage !== undefined && !golden) throw new Error("--triage needs --golden");
+  return triage;
+}
 
 /** `--golden` is an option of `--gsd`. */
 function goldenFlag(golden: boolean | undefined, gsd: boolean): boolean {
@@ -76,12 +82,14 @@ async function main(argv: string[]): Promise<number> {
           shepherd: { type: "boolean" },
           gsd: { type: "boolean" },
           golden: { type: "boolean" },
+          triage: { type: "string" },
         },
       });
       const agent = positionals[0];
       if (!agent || positionals.length > 1) throw new Error("run takes exactly one agent name");
       const gsd = gsdFlag(values.gsd, values.shepherd);
       const golden = goldenFlag(values.golden, gsd);
+      const triage = triageFlag(values.triage, golden);
       const opts = {
         agent,
         cwd: path.resolve(values.cwd ?? process.cwd()),
@@ -95,6 +103,7 @@ async function main(argv: string[]): Promise<number> {
         ...(values.shepherd === true ? { shepherd: true } : {}),
         ...(gsd ? { gsd: true } : {}),
         ...(golden ? { golden: true } : {}),
+        ...(triage !== undefined ? { triage } : {}),
       };
       await runBridge(opts);
       return 0;
@@ -159,12 +168,14 @@ async function main(argv: string[]): Promise<number> {
           shepherd: { type: "boolean" },
           gsd: { type: "boolean" },
           golden: { type: "boolean" },
+          triage: { type: "string" },
         },
       });
       const agent = positionals[0];
       if (!agent || positionals.length > 1) throw new Error("spawn takes exactly one agent name");
       const gsd = gsdFlag(values.gsd, values.shepherd);
       const golden = goldenFlag(values.golden, gsd);
+      const triage = triageFlag(values.triage, golden);
       return runSpawn({
         agent,
         ...(values.task !== undefined ? { task: values.task } : {}),
@@ -181,6 +192,7 @@ async function main(argv: string[]): Promise<number> {
         ...(values.shepherd === true ? { shepherd: true } : {}),
         ...(gsd ? { gsd: true } : {}),
         ...(golden ? { golden: true } : {}),
+        ...(triage !== undefined ? { triage } : {}),
       });
     }
     default:

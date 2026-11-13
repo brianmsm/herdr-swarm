@@ -24,7 +24,7 @@ export function gsdLines(): string[] {
 export function goldenLines(): string[] {
   return [
     'Golden mode is on: the bridge acts on the GSD rules\' suggestion itself, without a turn of yours. It advances a done member (clear, then the command), answers a blocked member\'s question menu on the golden path (the recommended option, every discussion area, Submit), and replies "Go with the recommended option." to a prose question that offers one. An event it acted on carries handled (what it did) and reaches you only as a note with the next event that needs you: do not act on it again. A note event (reason "re-checked after a sibling hold") is golden mode speaking on its own, after a member held by another session on its checkout (rule sibling-active) was re-checked: with handled it acted, without it the <next> needs you as on a done.',
-    "An event that reaches you with a <next> and no handled is one golden mode did not act on: a hold, a gate, a cap, a never-auto question or option, a menu it stopped on (rule golden-menu-stopped, with what it answered so far), or a failure (golden-error). Tell the user which terminal needs them and why; advance or answer it yourself only when the user asks.",
+    "An event that reaches you with a <next> and no handled is one golden mode did not act on: a hold, a gate, a cap, a never-auto question or option, a menu it stopped on (rule golden-menu-stopped, with what it answered so far), one its classifier vetoed (rule golden-veto), or a failure (golden-error). Tell the user which terminal needs them and why; advance or answer it yourself only when the user asks.",
   ];
 }
 

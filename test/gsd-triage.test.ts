@@ -1,0 +1,154 @@
+// src/gsd/triage.ts: shepherd's triage classifier, ported. The fm backend talks to a Unix socket
+// in a temp dir, standing in for Shepherd.app's; the cmd backend runs through a faked runner.
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  buildPrompt,
+  chainBackend,
+  classify,
+  makeBackend,
+  parseVerdict,
+  scrub,
+  valid,
+  type TriageBackend,
+  type TriageCase,
+} from "../src/gsd/triage.ts";
+import { fakeRunner, noRunner } from "./gsd-helpers.ts";
+
+const CASE: TriageCase = {
+  terminal: "t9",
+  repo: "demo",
+  workflow: "core",
+  situation: "executing",
+  state: "blocked",
+  kind: "question",
+  question: "Run the migration now?",
+  screen_tail: "Plan 03 adds a column.",
+  next_command: "/gsd-progress --next",
+};
+
+const servers: Server[] = [];
+const dirs: string[] = [];
+afterEach(() => {
+  for (const s of servers.splice(0)) s.close();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+/** A stand-in for Shepherd.app's triage service: answers each line with `reply(request)`. */
+async function service(
+  reply: (req: { model: string; prompt: string }) => unknown,
+): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), "fm-"));
+  dirs.push(dir);
+  const path = join(dir, "fm.sock");
+  const server = createServer((sock) => {
+    let buf = "";
+    sock.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      if (!buf.includes("\n")) return;
+      sock.end(`${JSON.stringify(reply(JSON.parse(buf) as { model: string; prompt: string }))}\n`);
+    });
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(path, resolve));
+  return path;
+}
+
+describe("triage", () => {
+  it("scrubs secrets and keeps the rest", () => {
+    const text =
+      "key sk-abcdefghijklmnopqrstu, token: hunter22hunter, gh ghp_abcdefghijklmnopqrstuvwxyz, " +
+      "aws AKIAABCDEFGHIJKLMNOP, url https://me:pw@example.com/x, sha 0123abc";
+    expect(scrub(text)).toBe(
+      // As in Python, `\S{4,}` takes the comma after the value too.
+      "key [REDACTED], token: [REDACTED] gh [REDACTED], aws [REDACTED], url [REDACTED]example.com/x, sha 0123abc",
+    );
+  });
+
+  it("reads a verdict, and says why it could not", () => {
+    expect(
+      parseVerdict('ok {"class": "credentials", "confidence": 1.4, "rationale": "a key"}', "x"),
+    ).toEqual({
+      cls: "credentials",
+      confidence: 1,
+      rationale: "a key",
+      backend: "x",
+    });
+    expect(parseVerdict("no json here", "x").error).toBe("no JSON object in output");
+    expect(parseVerdict('{"class": "yes"}', "x").error).toBe('unknown class "yes"');
+    expect(buildPrompt(CASE)).toContain('"question": "Run the migration now?"');
+  });
+
+  it("takes fm, cmd and chains, and refuses anything else", () => {
+    expect(makeBackend("fm:ondevice", noRunner).name).toBe("fm:ondevice");
+    expect(makeBackend("fm:ondevice>cmd:./triage --fast", noRunner).name).toBe(
+      "fm:ondevice>cmd:./triage --fast",
+    );
+    expect(() => makeBackend("fm:cloud", noRunner)).toThrow(/fm:ondevice or fm:pcc/);
+    expect(() => makeBackend("hermes", noRunner)).toThrow(/unknown triage backend "hermes"/);
+    expect(() => makeBackend("cmd:", noRunner)).toThrow(/needs a program/);
+  });
+
+  it("asks a program on stdin", async () => {
+    const run = fakeRunner(() => ({
+      stdout: '{"class": "prod_or_destructive", "confidence": 0.9, "rationale": "a migration"}',
+    }));
+    const v = await classify(CASE, makeBackend("cmd:./triage --fast", run));
+    expect(v).toMatchObject({ cls: "prod_or_destructive", backend: "cmd:./triage --fast" });
+    expect(run.calls[0]!.argv).toEqual(["./triage", "--fast"]);
+    expect(run.calls[0]!.opts.input).toContain("Run the migration now?");
+    const failing = fakeRunner(() => ({ code: 3, stderr: "quota" }));
+    expect((await classify(CASE, makeBackend("cmd:./triage", failing))).error).toMatch(
+      /exited 3: quota/,
+    );
+  });
+
+  it("asks Shepherd.app's socket, and falls through a chain on its failure", async () => {
+    let asked: { model: string; prompt: string } | null = null;
+    const ok = await service((req) => {
+      asked = req;
+      return {
+        ok: true,
+        verdict: { class: "human_judgment", confidence: 0.7, rationale: "scope" },
+      };
+    });
+    const v = await classify(CASE, makeBackend("fm:pcc", noRunner, ok));
+    expect(v).toEqual({
+      cls: "human_judgment",
+      confidence: 0.7,
+      rationale: "scope",
+      backend: "fm:pcc",
+    });
+    expect(asked!.model).toBe("pcc");
+    expect(asked!.prompt).toContain("Run the migration now?");
+
+    const quota = await service(() => ({ ok: false, error: "PCC quota exceeded" }));
+    const run = fakeRunner(() => ({
+      stdout: '{"class": "unclear", "confidence": 0.2, "rationale": "-"}',
+    }));
+    const chained = await classify(CASE, makeBackend("fm:pcc>cmd:./fallback", run, quota));
+    expect(chained).toMatchObject({ cls: "unclear", backend: "cmd:./fallback" });
+
+    const none = join(tmpdir(), "no-such-dir-for-fm", "fm.sock");
+    const v2 = await classify(CASE, makeBackend("fm:ondevice", noRunner, none));
+    expect(valid(v2)).toBe(false);
+    expect(v2.error).toMatch(/backend failed: Shepherd.app's triage service/);
+  });
+
+  it("names the chain member that failed, each one", async () => {
+    const broken = (name: string): TriageBackend => ({
+      name,
+      complete: async () => {
+        throw new Error(`${name} down`);
+      },
+    });
+    const v = await classify(CASE, chainBackend([broken("a"), broken("b")]));
+    expect(v.error).toBe("backend failed: all triage backends failed: a: a down | b: b down");
+  });
+});

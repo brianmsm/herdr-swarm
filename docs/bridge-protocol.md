@@ -411,7 +411,12 @@ Next = {
   fingerprint?: string,             // the router's state fingerprint
   reply?: string,                   // reply: the text ("Go with the recommended option.")
   handled?: string,                 // --golden: what it did ("advanced: /clear, then ...")
-  goldenError?: string              // --golden: it tried and failed; nothing more typed
+  goldenError?: string,             // --golden: it tried and failed; nothing more typed
+  triage?: { class: string, confidence: number, rationale: string, backend: string }
+         | { error: string, backend: string }
+                                    // --golden --triage: the verdict on what golden
+                                    // mode was about to answer; golden-veto on
+                                    // prod_or_destructive or credentials
 }
 ```
 

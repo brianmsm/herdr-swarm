@@ -67,6 +67,10 @@ export interface GsdNext {
   handled?: string;
   /** `--golden`: it tried and failed; nothing more was typed, and the agent decides. */
   goldenError?: string;
+  /** `--golden --triage`: the verdict on what golden mode was about to answer, or why there is none. */
+  triage?:
+    | { class: string; confidence: number; rationale: string; backend: string }
+    | { error: string; backend: string };
 }
 
 /** The rules whose answer holds a member until the person acts: the caps. */

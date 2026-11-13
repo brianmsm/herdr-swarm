@@ -33,6 +33,8 @@ export interface SpawnOptions extends HcRunOptions {
   gsd?: boolean;
   /** `--golden`, with `gsd`: the shepherd's bridge acts on the suggestions itself. */
   golden?: boolean;
+  /** `--triage <spec>`, with `golden`: the veto's backend (`src/gsd/triage.ts`). */
+  triage?: string;
 }
 
 export interface TemplateSpawnOptions extends HcRunOptions {
@@ -78,6 +80,7 @@ export function buildSpawnArgs(opts: SpawnOptions): string[] {
   if (opts.shepherd) args.push("--shepherd");
   if (opts.shepherd && opts.gsd) args.push("--gsd");
   if (opts.shepherd && opts.gsd && opts.golden) args.push("--golden");
+  if (opts.shepherd && opts.gsd && opts.golden && opts.triage) args.push("--triage", opts.triage);
   if (opts.task) args.push(`--task=${opts.task}`);
   return args;
 }
