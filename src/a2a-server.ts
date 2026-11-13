@@ -351,11 +351,6 @@ export function messageText(message: Message): string {
   return texts.join("\n\n");
 }
 
-/**
- * The reason a wire request must be refused before the SDK sees it: a message
- * part that is not `{text}` (the SDK would otherwise fail the task instead of
- * answering InvalidParams). Null when the request is fine.
- */
 /** The 1.0 and the 0.3 names of the two methods that carry a message. */
 const SEND_METHODS = new Set<unknown>([
   "SendMessage",
@@ -364,6 +359,11 @@ const SEND_METHODS = new Set<unknown>([
   "message/stream",
 ]);
 
+/**
+ * The reason a wire request must be refused before the SDK sees it: a message
+ * part that is not `{text}` (the SDK would otherwise fail the task instead of
+ * answering InvalidParams). Null when the request is fine.
+ */
 export function rejectNonTextParts(request: unknown): string | null {
   const req = request as { method?: unknown; params?: { message?: { parts?: unknown } } };
   if (!SEND_METHODS.has(req?.method)) return null;
@@ -757,6 +757,9 @@ class Daemon implements AgentExecutor {
     for (;;) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
+        // The task is over for the client: the turn must not run on behind it, where the
+        // context's next message would queue.
+        await cancel(terminal).catch(() => undefined);
         return { kind: "failed", message: `task timed out after ${this.taskTimeoutMs / 1000} s` };
       }
       let result;

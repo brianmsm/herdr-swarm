@@ -446,6 +446,32 @@ describe("herdr-swarm a2a serve", () => {
     }
   }, 20_000);
 
+  it("cancels the turn of a task that outlasts the task timeout", async () => {
+    const own = await startA2aServer({
+      port: 0,
+      name: "impatient swarm",
+      agent: "fake",
+      taskTimeoutSeconds: 2,
+      tokenFile: path.join(sb.dir, "a2a.token"),
+    });
+    try {
+      const slow = await new ClientFactory().createFromUrl(
+        own.url,
+        "/slow/.well-known/agent-card.json",
+      );
+      const task = (await slow.sendMessage(request("take your time"), auth)) as Task;
+      expect(task.status?.state).toBe(TaskState.TASK_STATE_FAILED);
+      expect(text(task.status?.message)).toBe("task timed out after 2 s");
+      // The turn (20 s of it left) does not run on behind the failed task.
+      const terminal = own.status().children.find((c) => c.contextId === task.contextId)!.terminal;
+      const child = fake.state.terminals.get(terminal)!;
+      await until(() => child.status?.state !== "working");
+      expect(child.state).toBe("live");
+    } finally {
+      await own.close();
+    }
+  }, 20_000);
+
   it("kills a child idle past the idle timeout and spawns a fresh one next time", async () => {
     const reaper = await startA2aServer({
       port: 0,
