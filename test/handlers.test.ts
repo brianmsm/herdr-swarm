@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { TerminalManager, readTextFile } from "../src/handlers.ts";
+import { RingBuffer } from "../src/ring.ts";
 
 const SESSION = "s";
 
@@ -28,6 +29,39 @@ describe("terminal handlers", () => {
     expect(out.exitStatus).toEqual({ exitCode: 3, signal: null });
     t.release({ sessionId: SESSION, terminalId });
     expect(() => t.output({ sessionId: SESSION, terminalId })).toThrow();
+  });
+
+  it("keeps the last bytes over the limit, cut at a character", async () => {
+    const t = new TerminalManager("/");
+    const { terminalId } = t.create({
+      sessionId: SESSION,
+      command: "printf",
+      args: ["%s", "語😀abc"],
+      outputByteLimit: 6, // the cut falls after the first byte of the emoji
+    });
+    await t.waitForExit({ sessionId: SESSION, terminalId });
+    expect(t.output({ sessionId: SESSION, terminalId })).toMatchObject({
+      output: "abc",
+      truncated: true,
+    });
+  });
+});
+
+describe("RingBuffer", () => {
+  it("drops the bytes a cut leaves of a character, wherever it falls", () => {
+    const bytes = Buffer.from("語😀abc"); // 3 + 4 + 3 bytes
+    const want = ["語😀abc", "😀abc", "😀abc", "😀abc", "abc", "abc", "abc", "abc", "bc"];
+    for (let keep = 10; keep >= 2; keep--) {
+      const ring = new RingBuffer(keep);
+      ring.append(bytes.subarray(0, 4));
+      ring.append(bytes.subarray(4));
+      expect(ring.toString(), `capacity ${keep}`).toBe(want[10 - keep]);
+      expect(ring.truncated).toBe(keep < 10);
+    }
+    const whole = new RingBuffer(64);
+    whole.append(bytes);
+    expect(whole.tail(6)).toBe("abc");
+    expect(whole.truncated).toBe(false);
   });
 });
 

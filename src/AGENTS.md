@@ -32,7 +32,8 @@
   its terminal in raw mode.
 - `osc.ts`: OSC 7501 status encoding, and a parser used by tests.
 - `handlers.ts`: ACP client handlers `fs/*` and `terminal/*`.
-- `ring.ts`: byte ring buffer.
+- `ring.ts`: byte ring buffer: the adapter's stderr tail and an ACP
+  terminal's output.
 - `render.ts`: `MarkdownStream`, what the bridge prints of agent text on a
   real terminal: light markdown styling and word wrap, streamed.
 - `width.ts`: `charWidth`, the terminal columns of a character, for the
@@ -116,8 +117,9 @@
   `shepherd.ts` uses `hc.ts`,
   `swarm.ts` and `gsd/next.ts` (and `util.ts`); `bridge.ts` builds the
   advisor from `gsd/next.ts`. `osc.ts`, `paths.ts`, `ring.ts`,
-  `rpc-server.ts`, `handlers.ts`, `width.ts`, `util.ts` and `version.ts`
-  import nothing local; `stdin.ts` and `render.ts` import `width.ts` only. `bridge.ts` reaches `swarm.ts` only through
+  `rpc-server.ts`, `width.ts`, `util.ts` and `version.ts`
+  import nothing local; `stdin.ts` and `render.ts` import `width.ts` only,
+  `handlers.ts` `ring.ts` only. `bridge.ts` reaches `swarm.ts` only through
   `shepherd.ts`, for its members, and, under `--golden`, through
   `gsd/golden.ts`; `swarm.ts` takes types only from `bridge.ts`
   and `shepherd.ts`, and from `state.ts` types and the pure `toolCallLine`;
