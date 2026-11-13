@@ -137,10 +137,12 @@ async function main(argv: string[]): Promise<number> {
       const lines = loadCases(dir)
         .filter((r) => !values.unlabelled || r.label === null)
         .map((r) => {
-          const q = (r.case.question ?? r.case.screen_tail.split("\n").pop() ?? "").replace(
-            /\s+/g,
-            " ",
-          );
+          // The question, else the last line of output that is not Claude Code's chrome.
+          const lastLine = r.case.screen_tail
+            .split("\n")
+            .filter((l) => l.trim() && !/^\s*(✻|⏵|─|❯)/u.test(l))
+            .pop();
+          const q = (r.case.question ?? lastLine ?? "").replace(/\s+/g, " ").trim();
           return `${r.id}  ${r.label ?? "-"}  ${r.case.repo ?? "-"}  ${q.slice(0, 100)}`;
         });
       process.stdout.write(lines.length ? `${lines.join("\n")}\n` : `no cases in ${dir}\n`);
