@@ -33,7 +33,7 @@
 - `osc.ts`: OSC 7501 status encoding, and a parser used by tests.
 - `handlers.ts`: ACP client handlers `fs/*` and `terminal/*`.
 - `ring.ts`: byte ring buffer: the adapter's stderr tail and an ACP
-  terminal's output.
+  terminal's output. `decodeTail`: text from bytes cut at the front.
 - `render.ts`: `MarkdownStream`, what the bridge prints of agent text on a
   real terminal: light markdown styling and word wrap, streamed.
 - `width.ts`: `charWidth`, the terminal columns of a character, for the
@@ -123,7 +123,7 @@
   `shepherd.ts`, for its members, and, under `--golden`, through
   `gsd/golden.ts`; `swarm.ts` takes types only from `bridge.ts`
   and `shepherd.ts`, and from `state.ts` types and the pure `toolCallLine`;
-  `state.ts` takes types from `shepherd.ts`. `agents.ts` uses
+  `state.ts` takes types from `shepherd.ts`, and `decodeTail` from `ring.ts`. `agents.ts` uses
   `registry.ts`, `paths.ts` and `state.ts`; `bridge.ts` and `mcp.ts` use it.
   `gsd/*` imports nothing local outside `gsd/` except `hc.ts` types, but
   `gsd/golden.ts`, the one module there that types into terminals: it

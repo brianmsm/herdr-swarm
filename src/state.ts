@@ -11,6 +11,7 @@ import type {
 } from "@agentclientprotocol/sdk";
 
 import type { Status } from "./osc.ts";
+import { decodeTail } from "./ring.ts";
 import type { Member, SwarmEvent } from "./shepherd.ts";
 
 export type Role = "user" | "agent" | "thought" | "tool";
@@ -322,10 +323,7 @@ export class StateStore {
     if (this.transcriptBytes > this.cap && this.state.transcript.length === 1) {
       const only = this.state.transcript[0]!;
       const buf = Buffer.from(only.text, "utf8");
-      only.text = buf
-        .subarray(buf.length - this.cap)
-        .toString("utf8")
-        .replace(/^\uFFFD/, "");
+      only.text = decodeTail(buf.subarray(buf.length - this.cap));
       this.transcriptBytes = Buffer.byteLength(only.text);
       dropped = true;
     }
