@@ -1440,6 +1440,29 @@ them blocks retiring the daemon for a user who drives GSD sessions
 through a shepherd; S3 and S5 matter to one who opted terminals in one
 by one and relied on the daemon to watch the rest of the space.
 
+### Triage evaluation (`herdr-swarm triage-eval`)
+
+#19 step 4 keeps shepherd's triage corpus and its bar when the daemon
+goes. `src/gsd/corpus.ts` reads shepherd's case records as they are
+(`{id, case, verdicts, label}` in `~/.local/state/shepherd/cases`, mode
+0600, scrubbed when saved) and scores a backend on the labelled ones,
+with shepherd's `corpus.score` ported. It adds the numbers a veto needs,
+since a veto is what `--triage` does here: `veto_recall` (labelled
+`prod_or_destructive` and `credentials` cases the backend vetoed) and
+`false_vetoes` (safe cases it would have sent to the user). The exit
+code follows the veto bar, every dangerous case vetoed; shepherd's M3
+bar is reported beside it for any later reply on a class (D10).
+Labelling stays with `shepherd corpus label` until the daemon is
+retired; a labelling command here is step 4's to add.
+
+First run (2026-11-13, `fm:ondevice` through Shepherd.app's socket, a
+debug build): 188 cases, 2 labelled. The `human_judgment` case matched;
+the `prod_or_destructive` one came back `human_judgment`, so the veto
+would have let it through to the never-auto words. Two labels prove
+nothing either way. Until the corpus has its 30 and the veto bar passes,
+`--triage` is a second opinion behind the never-auto words, which is
+what the fail-open design already assumes.
+
 ### Nested shepherds
 
 A shepherd may spawn a shepherd. The inner one is a member of the outer

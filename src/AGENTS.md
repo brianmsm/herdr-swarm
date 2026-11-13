@@ -97,7 +97,8 @@
   siblings, the branch pin), `history.ts` (stall and rate inputs),
   `menu.ts` (the AskUserQuestion parser and closed-loop answerer over an
   injected `MenuIo`), `types.ts` (`viewOf` an `HcTerminal`); programs
-  and files only through the injected `io.ts` runner and fs. `golden.ts`
+  and files only through the injected `io.ts` runner and fs. `corpus.ts`: the triage
+  cases and their scores (`triage-eval`). `golden.ts`
   (`--golden`): acts on the suggestion through injected `GoldenActs`,
   `liveGoldenActs` being `swarm.ts`'s `sendCommand`, `answerMenu` and
   `prompt`.

@@ -70,6 +70,7 @@
   `fixtures/gsd/`; nothing runs git, node or python3. `gsd-menu.test.ts`
   drives the answerer against an in-process fake TUI. `gsd-next.test.ts`
   covers `next.ts`: `nextFor` on faked projects, the caps, `wantsClear`.
+  `gsd-corpus.test.ts` covers `corpus.ts` and `triage-eval` against case files in a temp dir.
   `gsd-golden.test.ts` covers `golden.ts`: each act and guard against
   fake `GoldenActs`. `bridge-shepherd.test.ts` runs a `--golden` bridge
   end to end: a git checkout with the GSD marker, a stand-in

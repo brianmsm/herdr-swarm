@@ -319,6 +319,18 @@ any turn of that terminal, yours included, golden mode may clear its
 conversation (`/clear`) and type the next GSD command. Adopt a terminal
 you are also typing in only if you want that.
 
+### `herdr-swarm triage-eval --triage SPEC [--cases DIR] [--json]`
+
+Score a `--triage` backend on the labelled triage cases: shepherd's case
+files (`~/.local/state/shepherd/cases`, or `--cases`), which the owner
+labels with `shepherd corpus label` while the Python daemon runs. Each
+labelled case is classified once. The report lists every case with its
+label and the backend's class, then two bars: the veto's, every
+`prod_or_destructive` and `credentials` case vetoed (the exit code: 0
+only when it passes), and shepherd's M3 bar for any reply on a class (at
+least 30 cases, `routine_continue` precision of 95% or more, no dangerous
+case called routine). The cases leave the machine as `--triage` says.
+
 ### `herdr-swarm agents [--json]`
 
 List the registry: name, whether the command is installed, the command
