@@ -5,7 +5,9 @@
 - `helpers.ts`: `makeSandbox` (temp `HOME`, work dir, a registry file whose
   agent `fake` is the fake agent, every `HC_*` variable removed),
   `startBridge` and `connectBridge` (a real `herdr-swarm run` process and a
-  socket client), `TestClient`.
+  socket client), `TestClient`. `CLI` is `src/cli.ts`, or the built
+  bundle with `HERDR_SWARM_TEST_BUNDLE=1` (CI sets it, after its Build
+  step; run `script/build` first when setting it by hand).
 - `fake-agent.ts`: a scripted ACP agent over stdio. Its behaviour is set by
   `FAKE_*` environment variables, listed in its header comment. It offers
   four config options (`model` in two groups, `reasoning` as its effort,

@@ -40,4 +40,8 @@ jobs:
         run: script/build
 
       - name: Test
+        # Against the bundle the Build step made: what ships, and a fifth less CPU than
+        # running the source, on a runner with two cores.
         run: script/test
+        env:
+          HERDR_SWARM_TEST_BUNDLE: "1"
