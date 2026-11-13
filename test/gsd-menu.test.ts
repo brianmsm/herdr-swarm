@@ -642,13 +642,53 @@ describe("GSD discuss flow menus (#27)", () => {
 
   it("leaves Accept all to the owner when the table's head row is not on the screen", async () => {
     // Scrolled off: only the last row is left, and what the rows above said is unknown.
-    for (const above of ["", "| 4 | Dark mode? | Yes — cheap | No |"]) {
-      const tui = new FakeTui([ACCEPT], { above });
-      const res = await answer(tui.io(), denyReason, instant);
-      expect(res.ok).toBe(false);
-      expect(res.detail).toContain("not on the screen in full");
-      expect(tui.keysSeen).toEqual([]);
-    }
+    const tui = new FakeTui([ACCEPT], { above: "| 4 | Dark mode? | Yes — cheap | No |" });
+    const res = await answer(tui.io(), denyReason, instant);
+    expect(res.ok).toBe(false);
+    expect(res.detail).toContain("not on the screen in full");
+    expect(tui.keysSeen).toEqual([]);
+  });
+
+  // Claude Code 2.1.323, `/gsd-autonomous --only 3` (#39): no table and no "Discuss deeper";
+  // the proposals are in the question and in the option's description.
+  const LIVE_ACCEPT = `⏺ I've set up the greeting table: four languages (en, es, fr, de). · summary
+────────────────────────────────
+ ☐ Area 2/4
+
+│ Accept these answers for Greeting Content & Languages? (en/es/fr/de, "Hello, Ada!" template, --lang/-l ISO codes case-insensitive, default en)
+
+❯ 1. Accept all
+     en/es/fr/de, '{Hello}, {name}!', --lang/-l ISO 639-1, default en
+  2. Change Q1
+     Which languages
+  3. Change Q2
+     Greeting template
+  4. Change Q4
+     Default language
+  5. Type something.
+────────────────────────────────
+  6. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+──────────────────────────────── goldlive ─
+`;
+
+  it("the live smart-discuss menu: Accept all beside Change QN, proposals in the question", () => {
+    const d = parsed(LIVE_ACCEPT);
+    expect(flowOption(d)?.text).toBe("Accept all");
+    expect(refusal(d, denyReason)).toBeNull();
+    expect(plan(d)).toContain("Accept all");
+  });
+
+  it("the live menu goes to the owner when the question or the description names a never-auto area", () => {
+    const inQuestion = parsed(LIVE_ACCEPT.replace("default en)", "deploy to production on merge)"));
+    expect(refusal(inQuestion, denyReason)).toContain(
+      "a proposed answer touches a never-auto area",
+    );
+    const inDescription = parsed(
+      LIVE_ACCEPT.replace("ISO 639-1, default en", "run the migration on prod"),
+    );
+    expect(refusal(inDescription, denyReason)).toContain("never-auto");
   });
 
   it("an earlier area's words above the table do not count against this one", async () => {

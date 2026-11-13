@@ -10,8 +10,8 @@
  * no recommendation ("More questions" / "Next area", "Explore more gray
  * areas" / "I'm ready for context", "Accept all" … "Discuss deeper"): the
  * golden path takes the option that moves on (`flowOption`). "Accept all"
- * is more than a move: it records the answers the agent proposed in a table
- * above the dialog, so that table is checked first (`proposalsRefusal`).
+ * is more than a move: it records the answers the agent proposed, so those
+ * are checked first (`proposalsRefusal`).
  *
  * The dialog is only ever read as screen text, and the answerer is
  * closed-loop: after every key it re-reads the screen and checks that the
@@ -98,11 +98,14 @@ export function isRecommended(o: Option): boolean {
 const FLOW_MENUS: { go: RegExp; beside: RegExp; accepts?: true }[] = [
   { go: /^next area$/iu, beside: /^more questions$/iu },
   { go: /^i['’]?m ready for context$/iu, beside: /^explore more gray areas$/iu },
-  { go: /^accept all$/iu, beside: /^discuss deeper$/iu, accepts: true },
+  // Live (Claude Code 2.1.323): four options at most, so "Discuss deeper" gives way to "Change QN".
+  { go: /^accept all$/iu, beside: /^(?:discuss deeper|change q\d+)$/iu, accepts: true },
 ];
 
 /** The head row of smart discuss's table of proposed answers: `# | Question | ✅ Recommended | …`. */
 const PROPOSALS_HEAD = /\bquestion\b.*\brecommended\b/iu;
+/** A line of a table, as markdown or drawn with box characters. */
+const TABLE_ROW = /^\s*[|│├└].*[|│┤┘]\s*$/u;
 
 /** An option's label without "(Recommended)" and closing punctuation. */
 function label(o: Option): string {
@@ -140,13 +143,19 @@ function flowMenu(d: Dialog): { option: Option; accepts: boolean } | null {
 /**
  * Why "Accept all" must not be chosen on this screen, or null (also for
  * any other dialog). The option records every answer the agent proposed for
- * the area (`references/autonomous-smart-discuss.md`): a table above the
- * dialog that no menu ever asked, so no check has seen it. The table must
- * be on the screen from its head row down, and `deny` must pass it;
- * otherwise the owner decides.
+ * the area, and no menu asked them one by one, so no check has seen them.
+ * Where they stand differs: `references/autonomous-smart-discuss.md` has a
+ * table above the dialog; live, the agent put them into the question and
+ * the option's description and drew no table. So `deny` must pass the
+ * question, the option with its description, and a table when one is on
+ * the screen, which must then be there from its head row down. Otherwise
+ * the owner decides.
  */
 export function proposalsRefusal(d: Dialog, deny: (text: string) => string | null): string | null {
-  if (!flowMenu(d)?.accepts) return null;
+  const menu = flowMenu(d);
+  if (!menu?.accepts) return null;
+  const said = deny(`${d.question} ${menu.option.text} ${menu.option.description}`);
+  if (said) return `Accept all: a proposed answer touches a never-auto area (${said})`;
   const lines = d.above.split("\n");
   let head = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -156,7 +165,11 @@ export function proposalsRefusal(d: Dialog, deny: (text: string) => string | nul
     }
   }
   if (head < 0) {
-    return "Accept all: the table of proposed answers is not on the screen in full; the owner decides";
+    // Rows with no head row: the table's top has scrolled off, and what it said is unknown.
+    const last = lines.filter((line) => line.trim() !== "" && !/^\s*[─━]+\s*$/u.test(line)).pop();
+    return last !== undefined && TABLE_ROW.test(last)
+      ? "Accept all: the table of proposed answers is not on the screen in full; the owner decides"
+      : null;
   }
   const why = deny(lines.slice(head + 1).join("\n"));
   return why ? `Accept all: a proposed answer touches a never-auto area (${why})` : null;

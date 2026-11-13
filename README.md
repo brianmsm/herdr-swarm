@@ -634,9 +634,9 @@ secrets and the like; a menu choosing which areas to discuss is exempt),
 and a menu with no recommended option or several: the agent asks the
 user then. GSD's discuss flow menus have no recommendation and get the
 option that moves on: "Next area", "I'm ready for context", "Accept
-all". "Accept all" records the answers the agent proposed in the table
-above it, so it is pressed only when that table is on the screen from
-its head row down and names no never-auto area. `picks` is each question with what was chosen, `trace` the
+all". "Accept all" records the answers the agent proposed, so it is
+pressed only when the question, the option's description and any table
+of proposals above the menu name no never-auto area. `picks` is each question with what was chosen, `trace` the
 keys pressed (empty: untouched); `dryRun` returns `plan` and presses
 nothing.
 
