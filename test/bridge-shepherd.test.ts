@@ -231,7 +231,13 @@ describe("shepherd bridge", () => {
 
   it("delivers a bridge child's reply as one event turn", async () => {
     const s = await shepherd();
-    expect(s.hello.bridge).toMatchObject({ shepherd: true, terminal: s.me });
+    expect(s.hello.bridge).toMatchObject({
+      shepherd: true,
+      terminal: s.me,
+      gsd: false,
+      golden: false,
+      triage: null,
+    });
     expect(s.hello.state.shepherd).toEqual({ paused: false, members: [], pending: 0, events: [] });
     expect(fake.get(s.me)!.labels["herdr.swarm.role"]).toBe("shepherd");
     // One process per filter (its children, its label, its label on other machines),
@@ -1254,6 +1260,8 @@ describe("golden mode", () => {
     const { repo } = gsdCheckout("golden-repo");
 
     const s = await shepherd({ FAKE_ECHO: "1" }, "--shepherd --gsd --golden");
+    // hello says how it runs: the console marks a golden shepherd.
+    expect(s.hello.bridge).toMatchObject({ gsd: true, golden: true, triage: null });
     const member = (await fake.run(inputBoxArgv(), ["--no-notify", "--cwd", repo], s.me))
       .address as string;
     await delivered(s, 1); // joined

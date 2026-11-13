@@ -755,6 +755,9 @@ export default class Shepherd extends View {
       .when(connected && Boolean(this.picks("model")), (el) => el.child(this.chip(t, "model")))
       .when(connected && Boolean(this.picks("effort")), (el) => el.child(this.chip(t, "effort")))
       .when(connected && Boolean(s.status?.msg), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(s.status.msg)))
+      .when(connected && Boolean(this.bridge?.gsd), (el) =>
+        el.child(div().flex_none().px(5).h(16).rounded(4).bg(`${t.done}26`).text_size(10).font_semibold().text_color(t.done).flex().items_center().child(this.bridge?.golden ? (this.bridge.triage ? "golden · triage" : "golden") : "gsd")),
+      )
       .when(connected && sh.paused, (el) => el.child(div().flex_none().px(5).h(16).rounded(4).bg(`${t.blocked}26`).text_size(10).font_semibold().text_color(t.blocked).flex().items_center().child("paused")))
       .when(connected && sh.pending > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`${sh.pending} held`)))
       .when(connected && s.queued > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`queued: ${s.queued}`)))

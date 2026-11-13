@@ -103,7 +103,7 @@ import { Buffer } from "buffer";
  * @property {Shepherd | null} [shepherd] null or missing when the bridge is not a shepherd
  */
 /** What `hello` says about the bridge. */
-/** @typedef {{ version: string, protocol: "1", terminal: string | null, agent: string, cwd: string, permissions: "bypass" | "parent", pid: number, port: number, shepherd?: boolean }} Bridge */
+/** @typedef {{ version: string, protocol: "1", terminal: string | null, agent: string, cwd: string, permissions: "bypass" | "parent", pid: number, port: number, shepherd?: boolean, gsd?: boolean, golden?: boolean, triage?: string | null }} Bridge */
 /** The result of `hello`. */
 /** @typedef {{ bridge: Bridge, state: State }} Hello */
 /** The result of `shepherd.stop`. */

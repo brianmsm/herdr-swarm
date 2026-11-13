@@ -21,7 +21,7 @@ import {
 import { writeAgentCache } from "./agents.ts";
 import { Golden, liveGoldenActs } from "./gsd/golden.ts";
 import { nodeRunner } from "./gsd/io.ts";
-import { makeBackend, type TriageBackend } from "./gsd/triage.ts";
+import { makeBackend, specSummary, type TriageBackend } from "./gsd/triage.ts";
 import { Caps, nextFor } from "./gsd/next.ts";
 import { TerminalManager, readTextFile, writeTextFile } from "./handlers.ts";
 import { hcLabel, hcPath } from "./hc.ts";
@@ -1025,6 +1025,10 @@ export class Bridge {
       pid: process.pid,
       port: this.port,
       shepherd: this.shepherd,
+      // A shepherd's modes, for the console and Shepherd.app: a golden one types into members.
+      gsd: this.opts.gsd === true,
+      golden: this.opts.golden === true,
+      triage: this.opts.triage ? specSummary(this.opts.triage) : null,
     };
   }
 

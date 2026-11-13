@@ -54,6 +54,8 @@ const task = flag("--task", null);
 const cwd = flag("--cwd", process.cwd());
 const pace = Number(flag("--pace", "1")) || 1;
 const shepherd = argv.includes("--shepherd");
+// `--golden` (a mock of `--gsd --golden`): only what hello reports, for the console's badge.
+const golden = shepherd && argv.includes("--golden");
 const loop = argv.includes("--loop");
 
 const terminal = process.env.HC_TERMINAL_ID || null;
@@ -144,7 +146,7 @@ function notify(method, params) {
   for (const c of clients) if (!c.destroyed) c.write(line);
 }
 let port = 0;
-const bridgeInfo = () => ({ version: VERSION, protocol: "1", terminal, agent, cwd, permissions, pid: process.pid, port, shepherd });
+const bridgeInfo = () => ({ version: VERSION, protocol: "1", terminal, agent, cwd, permissions, pid: process.pid, port, shepherd, gsd: golden, golden, triage: null });
 
 // ---- the merged snapshot a late client gets --------------------------------
 

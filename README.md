@@ -162,7 +162,9 @@ support `agy` inside a third-party coding agent under consumer plans.
   `herdr-app do pane.split --direction right --mod swarm` opens the board
   in the current tab.
 - `mods/shepherd`: the console of one shepherd (`run --shepherd`). Header
-  with status, the shepherd's model and effort as chips (a click lists
+  with status, a `gsd`, `golden` or `golden · triage` badge for a shepherd
+  started with those flags (a golden one types into its members on its
+  own), the shepherd's model and effort as chips (a click lists
   the values under the header; choosing one sets it, Esc closes the
   list), Adopt, Pause or Resume, Stop and Kill (a second click within 3 s
   confirms); the goal and your latest message; "Needs you":
