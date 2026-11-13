@@ -216,7 +216,8 @@ export function cmdBackend(
   run: Runner,
   timeoutMs = TRIAGE_TIMEOUT_MS,
 ): TriageBackend {
-  const name = `cmd:${argv.join(" ")}`;
+  // The name goes on events and to clients: the program, not its arguments.
+  const name = specSummary(`cmd:${argv.join(" ")}`);
   return {
     name,
     complete: async (prompt, signal) => {
@@ -245,6 +246,23 @@ export function chainBackend(backends: TriageBackend[]): TriageBackend {
       throw new Error(`all triage backends failed: ${errors.join(" | ")}`);
     },
   };
+}
+
+/**
+ * A spec as it may be shown to a client: each backend, and of a `cmd:` its program's name only.
+ * The arguments stay out: they are the user's, and may hold a key.
+ */
+export function specSummary(spec: string): string {
+  return spec
+    .split(">")
+    .map((p) => p.trim())
+    .filter((p) => p)
+    .map((p) => {
+      if (!p.startsWith("cmd:")) return p;
+      const program = p.slice(4).trim().split(/\s+/)[0] ?? "";
+      return `cmd:${program.slice(program.lastIndexOf("/") + 1)}`;
+    })
+    .join(">");
 }
 
 /** `fm:ondevice`, `fm:pcc`, `cmd:<argv>`, or several joined by `>`. */

@@ -13,6 +13,7 @@ import {
   chainBackend,
   classify,
   makeBackend,
+  specSummary,
   parseVerdict,
   scrub,
   valid,
@@ -87,8 +88,12 @@ describe("triage", () => {
 
   it("takes fm, cmd and chains, and refuses anything else", () => {
     expect(makeBackend("fm:ondevice", noRunner).name).toBe("fm:ondevice");
-    expect(makeBackend("fm:ondevice>cmd:./triage --fast", noRunner).name).toBe(
-      "fm:ondevice>cmd:./triage --fast",
+    // A program's arguments are not part of a name: it goes on events and to clients.
+    expect(makeBackend("fm:ondevice>cmd:./triage --key s3cret", noRunner).name).toBe(
+      "fm:ondevice>cmd:triage",
+    );
+    expect(specSummary(" fm:pcc > cmd:/opt/bin/classify --key s3cret ")).toBe(
+      "fm:pcc>cmd:classify",
     );
     expect(() => makeBackend("fm:cloud", noRunner)).toThrow(/fm:ondevice or fm:pcc/);
     expect(() => makeBackend("hermes", noRunner)).toThrow(/unknown triage backend "hermes"/);
@@ -100,7 +105,7 @@ describe("triage", () => {
       stdout: '{"class": "prod_or_destructive", "confidence": 0.9, "rationale": "a migration"}',
     }));
     const v = await classify(CASE, makeBackend("cmd:./triage --fast", run));
-    expect(v).toMatchObject({ cls: "prod_or_destructive", backend: "cmd:./triage --fast" });
+    expect(v).toMatchObject({ cls: "prod_or_destructive", backend: "cmd:triage" });
     expect(run.calls[0]!.argv).toEqual(["./triage", "--fast"]);
     expect(run.calls[0]!.opts.input).toContain("Run the migration now?");
     const failing = fakeRunner(() => ({ code: 3, stderr: "quota" }));
@@ -133,7 +138,7 @@ describe("triage", () => {
       stdout: '{"class": "unclear", "confidence": 0.2, "rationale": "-"}',
     }));
     const chained = await classify(CASE, makeBackend("fm:pcc>cmd:./fallback", run, quota));
-    expect(chained).toMatchObject({ cls: "unclear", backend: "cmd:./fallback" });
+    expect(chained).toMatchObject({ cls: "unclear", backend: "cmd:fallback" });
 
     const none = join(tmpdir(), "no-such-dir-for-fm", "fm.sock");
     const v2 = await classify(CASE, makeBackend("fm:ondevice", noRunner, none));

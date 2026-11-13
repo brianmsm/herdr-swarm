@@ -65,11 +65,13 @@ Bridge = { version, protocol: "1", terminal: string|null, agent: string, cwd: st
            permissions: "bypass"|"parent", pid: number, port: number,
            shepherd: boolean,
            gsd: boolean, golden: boolean,   // the shepherd's --gsd and --golden
-           triage: string|null }            // --triage's spec
+           triage: string|null }            // --triage's backends
 ```
 
 `shepherd` is `true` when the bridge runs with `--shepherd`. `gsd`, `golden` and `triage` say how it runs, so a client can show that a
-golden shepherd types into its members on its own; an older bridge
+golden shepherd types into its members on its own. `triage` names the
+backends (`fm:pcc>cmd:classify`): of a `cmd:` the program's name only,
+never its arguments, which may hold a key. An older bridge
 leaves them out, which a client reads as `false`, `false` and `null`.
 
 ### `state`
