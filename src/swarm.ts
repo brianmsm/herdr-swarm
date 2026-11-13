@@ -25,6 +25,7 @@ import {
   splitAddress,
   type HcTerminal,
 } from "./hc.ts";
+import { labelledShepherd, SHEPHERD_LABEL } from "./membership.ts";
 import type { Status } from "./osc.ts";
 import { resolveAgent } from "./registry.ts";
 import {
@@ -124,13 +125,13 @@ export interface SwarmMember {
 
 /** The labels of src/shepherd.ts, which this file must not import code from. */
 const ROLE_LABEL = "herdr.swarm.role";
-const SHEPHERD_LABEL = "herdr.swarm.shepherd";
 
 /**
  * Each live terminal's shepherd among `byAddress`: the parent when that is a
  * live shepherd, else the terminal its `herdr.swarm.shepherd` label names. A
  * label naming anything but a live shepherd is stale and counts for nothing.
- * The label holds the address as the shepherd's own machine writes it.
+ * `membership.ts` reads the label: a bare address is a terminal of the
+ * member's own machine, `address@origin` one of the machine `origin`.
  */
 function shepherdsOf(
   byAddress: Map<string, HcTerminal>,
@@ -148,11 +149,10 @@ function shepherdsOf(
       out.set(address, { shepherd: info.parent, via: "child" });
       continue;
     }
-    const label = info.labels?.[SHEPHERD_LABEL];
-    if (!label) continue;
-    const { machine } = splitAddress(address);
-    const named = machine && !isRemote(label) ? `${machine}/${label}` : label;
-    if (named !== address && live(named)) out.set(address, { shepherd: named, via: "adopted" });
+    const named = labelledShepherd(info.labels?.[SHEPHERD_LABEL], address)?.address;
+    if (named && named !== address && live(named)) {
+      out.set(address, { shepherd: named, via: "adopted" });
+    }
   }
   return out;
 }
@@ -826,7 +826,8 @@ export interface KeysResult {
  * live shepherd and the terminal carries its `herdr.swarm.shepherd` label.
  */
 async function inSwarmOf(caller: string, info: HcTerminal): Promise<boolean> {
-  if (info.labels?.[SHEPHERD_LABEL] === caller) {
+  const address = info.address ?? "";
+  if (labelledShepherd(info.labels?.[SHEPHERD_LABEL], address)?.address === caller) {
     const mine = await hcGet(caller).catch(() => null);
     if (mine?.state !== "finished" && mine?.labels?.[ROLE_LABEL] === "shepherd") return true;
   }

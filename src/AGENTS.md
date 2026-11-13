@@ -41,7 +41,7 @@
   the members of live shepherds (`shepherd`, `via`). Picks the route per
   target (see Conventions).
 - `shepherd.ts`: `Watcher`, a shepherd's members (children plus terminals
-  labelled `herdr.swarm.shepherd`) followed through two `hc events`
+  labelled `herdr.swarm.shepherd`) followed through three `hc events`
   processes: the member map, the `SwarmEvent`s with their fetched details,
   restart and reconciliation, adopt (and what it refuses), release,
   interrupt, and hc's `first_message` of a template member (`joined` with
@@ -62,6 +62,9 @@
   shepherd bridge): `adopt` and `release`, `spawn` defaulting to `parent`
   permissions, and the shepherd's rules in `guide`; with
   `HERDR_SWARM_GSD=1` as well (`--gsd`), what to do with `<next>`.
+- `membership.ts`: the `herdr.swarm.shepherd` label: the value a shepherd
+  writes (`t5`, or `t5@<origin>` on another machine's terminal) and how a
+  value is read. Uses `hc.ts` only; `shepherd.ts` and `swarm.ts` use it.
 - `rules.ts`: the shepherd's rules as text, no imports. `bridge.ts` puts
   them at the head of a shepherd's first prompt; `mcp.ts` repeats them in
   `guide`. Also the length limit of the MCP instructions.

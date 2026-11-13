@@ -45,7 +45,7 @@ A shepherd also sets one label on other terminals:
 
 | Label                  | Value                                                    |
 | ---------------------- | -------------------------------------------------------- |
-| `herdr.swarm.shepherd` | on an adopted member: the address of its shepherd (`t7`) |
+| `herdr.swarm.shepherd` | on an adopted member: its shepherd. `t7` on a terminal of the shepherd's machine, `t7@<origin>` (origin: the shepherd's host name) on a terminal of another machine |
 
 `herdr.swarm.shepherd` is stale when the terminal it names is not live or
 does not carry `herdr.swarm.role=shepherd` (a shepherd that was killed
@@ -174,8 +174,8 @@ started a turn before the report was due, there is no `stopped` report.
 
 Sets `herdr.swarm.shepherd=<this shepherd>` on the terminal and makes it
 a member. Result: its `Member`. Buffers a `joined` event. Error `-32602`
-with the reason when the terminal is the shepherd itself, is on another
-machine (the label's `t7` would name a terminal of that machine), is
+with the reason when the terminal is the shepherd itself, carries the
+label of a shepherd on a machine this one cannot ask, is
 finished or unknown, or has another live shepherd: it carries that
 shepherd's label, or is its child. Adopting a terminal that is already a
 member answers its `Member` and changes nothing. A missing or empty

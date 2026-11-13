@@ -461,9 +461,11 @@ finished_ms, reason, signal}`), `removed`. The underlying
   `first_message` was not checked; the watcher reads it with `hc get`.
 - hc sets `parent` once, at start. A running terminal cannot be given a
   new parent.
-- Not verified: members on another machine. Whether events and the kill
-  cascade cross machines is unknown. Remote members go through the
-  existing remote paths (`src/remote.ts`) and are not tested live.
+- Members on another machine: run live on 2026-11-11 against a second
+  Mac. A child started there joins, reports `done` with its reply, is
+  interrupted by Stop and ends with the shepherd on Kill. hc's label
+  events and `hc ls --label` cover that machine's terminals too, which is
+  what adoption across machines stands on (below).
 
 ### Membership
 
@@ -471,9 +473,17 @@ A shepherd's members are:
 
 - its direct children: terminals whose hc `parent` is the shepherd's
   terminal (`via: "child"`);
-- adopted terminals: those carrying the label
-  `herdr.swarm.shepherd=<shepherd address>` (`via: "adopted"`). Since
-  `parent` cannot change, adoption can only be a label.
+- adopted terminals: those carrying the label `herdr.swarm.shepherd`
+  with a value that names the shepherd (`via: "adopted"`). Since `parent`
+  cannot change, adoption can only be a label. The value
+  (`src/membership.ts`) is the shepherd's address, `t5`, on a terminal of
+  the shepherd's own machine. On a terminal of another machine `t5` would
+  name a terminal of that machine, which could be a shepherd itself, so
+  there the value is `t5@<origin>`: the address and the host name of the
+  machine the shepherd runs on (lower case, without `.local`;
+  `HERDR_SWARM_ORIGIN` overrides it). Read from any machine, a bare
+  address is a terminal of the labelled terminal's own machine, and
+  `address@origin` is reachable only from the machine `origin`.
 
 A terminal that is both counts once, as a child. Grandchildren are not
 members: a child that is itself a shepherd handles its own subtree. The
@@ -495,12 +505,17 @@ fails at start with a message.
 ### Event source
 
 The watcher (`src/shepherd.ts`) starts once the session accepts prompts
-and runs two long-lived processes:
+and runs three long-lived processes:
 
 ```
 hc events --json --children-of <me>
 hc events --json --label herdr.swarm.shepherd=<me>
+hc events --json --label herdr.swarm.shepherd=<me>@<origin>
 ```
+
+The third follows the members it adopted on other machines. A terminal
+of another machine that carries the bare `<me>` belongs to a shepherd of
+that machine and is passed over.
 
 Two, because one process with both filters would most likely match only
 terminals that satisfy both. It keeps one member map keyed by address,
@@ -511,7 +526,7 @@ remote machines.
 
 A member that both streams carry (a child that also has the label) gets
 every event twice; hc numbers its events, and the watcher applies each
-number once per terminal. The two processes are read independently, so a
+number once per terminal. The processes are read independently, so a
 snapshot of one can be older than an event the other already delivered;
 such a snapshot does not undo the event. Only a stream whose own numbers
 go backwards means that the core counts from the start again.
@@ -704,10 +719,12 @@ ignore.
 Adopt button). It is refused for the shepherd itself, for a finished
 terminal, for a terminal that has another live shepherd (it carries that
 shepherd's label, or is its child, which needs no label), for a
-terminal the GSD supervisor drives (below), and for a terminal on another
-machine: the label holds the shepherd's address as
-its own machine writes it, and there `t7` names a different terminal,
-which could be a shepherd itself. A stale label is overwritten. Adoption
+terminal the GSD supervisor drives (below), and for a terminal that
+carries the label of a shepherd on a machine this one cannot ask
+(`t9@elsewhere`): whether that shepherd is live cannot be told from
+here, so its label stands until it is released there or removed by
+hand. A terminal on another machine is adopted like a local one, under
+the `<me>@<origin>` value. A stale label is overwritten. Adoption
 buffers a `joined` event, so the agent learns about its new member. Once
 the shepherd is on its way out it adopts nothing, and an adoption that
 was under way is undone.
@@ -1242,6 +1259,10 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
   spawn. What each agent offers is cached per agent under
   `~/.herdr/swarm/agents/`, as a hint for callers, never as a gate. TUI
   agents and A2A remotes have no model option here.
+- 2026-11-12: a shepherd adopts terminals on other machines. The owner
+  asked for it on 2026-11-10 ("properly would be nice") and it waited for
+  a second machine to test on. The label there is `<me>@<origin>`, so it
+  cannot be mistaken for a shepherd of that machine.
 - 2026-11-12 (#28): an MCP server's `instructions` are not a channel to
   rely on (cut by one client, hidden by two). They are short, the whole
   text is the `guide` tool, and a shepherd's rules are put at the head

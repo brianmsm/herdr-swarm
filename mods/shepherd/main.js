@@ -131,6 +131,22 @@ function summary(e) {
   return `${e.reason ?? "ended"}${e.exitCode != null ? ` (${e.exitCode})` : ""}`;
 }
 
+/**
+ * The shepherd a `herdr.swarm.shepherd` label names, as this machine
+ * addresses it. On another machine's terminal a shepherd of this machine
+ * writes `t5@<origin>`; a bare address there is a terminal of that machine.
+ * @param {string | undefined} label
+ * @param {string} address the labelled terminal
+ * @returns {string | null}
+ */
+function labelShepherd(label, address) {
+  if (!label) return null;
+  const at = label.lastIndexOf("@");
+  if (at > 0) return label.slice(0, at);
+  const slash = address.indexOf("/");
+  return slash < 0 ? label : `${address.slice(0, slash)}/${label}`;
+}
+
 export default class Shepherd extends View {
   /**
    * @param {import("gpui-shell").Props | undefined} _props
@@ -1185,8 +1201,8 @@ export default class Shepherd extends View {
     const shepherds = new Set(live.filter(isShepherd).map((k) => k.address));
     const q = this.filter;
     return live
-      .filter((k) => k.address !== this.adopting && !k.address.includes("/") && !shepherds.has(k.address) && (isBridge(k) || Boolean(k.status)))
-      .map((k) => ({ t: k, label: k.labels?.["herdr.swarm.shepherd"] }))
+      .filter((k) => k.address !== this.adopting && !shepherds.has(k.address) && (isBridge(k) || Boolean(k.status)))
+      .map((k) => ({ t: k, label: labelShepherd(k.labels?.["herdr.swarm.shepherd"], k.address) }))
       .map(({ t, label }) => ({ t, with: label && shepherds.has(label) ? label : t.parent && shepherds.has(t.parent) ? t.parent : null }))
       .filter(({ t, with: owner }) => t.parent !== this.adopting && owner !== this.adopting)
       .filter(({ t }) => !q || `${agentOf(t)} ${nameOf(t)} ${t.address}`.toLowerCase().includes(q));

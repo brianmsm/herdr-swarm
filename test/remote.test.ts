@@ -11,7 +11,8 @@ import {
   remoteOp,
   waitChunkSeconds,
 } from "../src/remote.ts";
-import { SHEPHERD_LABEL } from "../src/shepherd.ts";
+import { originName } from "../src/membership.ts";
+import { SHEPHERD_LABEL, Watcher, type SwarmEvent } from "../src/shepherd.ts";
 import {
   adopt,
   answerPermission,
@@ -23,6 +24,7 @@ import {
   prompt,
   read,
   release,
+  requireInSwarm,
   setConfig,
   spawnChild,
   stopShepherd,
@@ -495,6 +497,67 @@ describe("a shepherd on a machine", () => {
     await expect(stopShepherd(worker.terminal)).rejects.toThrow(/is not a shepherd/);
     await kill(shep.terminal, false);
     await kill(worker.terminal, false);
+  }, 30_000);
+
+  it("is adopted by a shepherd of this machine, under a label that names this machine", async () => {
+    // The local t1 as a shepherd, watched from here.
+    await fake.cli(["label", "t1", "herdr.swarm.role=shepherd"]);
+    const events: SwarmEvent[] = [];
+    const watcher = new Watcher("t1", { joinSettleMs: 200, onEvent: (e) => events.push(e) });
+    watcher.start();
+    await watcher.ready();
+    const mine = `t1@${originName()}`;
+    try {
+      // Started from t1 it would be a child: a terminal with no parent is what gets adopted.
+      const stray = (
+        await fake.cli([
+          "run",
+          "--json",
+          "--bg",
+          "--on",
+          "lab",
+          "--no-parent",
+          "--",
+          "sleep",
+          "600",
+        ])
+      ).stdout;
+      const address = (JSON.parse(stray) as { address: string }).address;
+      expect(splitAddress(address).machine).toBe("lab");
+
+      // A bare label there names a terminal of that machine, not this shepherd.
+      await fake.cli(["label", address, `${SHEPHERD_LABEL}=t1`]);
+      await sleep(300);
+      expect(watcher.members().map((m) => m.terminal)).not.toContain(address);
+      await fake.cli(["label", address, `${SHEPHERD_LABEL}=`]);
+
+      const member = await watcher.adopt(address);
+      expect(member).toMatchObject({ terminal: address, via: "adopted" });
+      expect(fake.get(address)!.labels[SHEPHERD_LABEL]).toBe(mine);
+      expect(events.some((e) => e.type === "joined" && e.terminal === address)).toBe(true);
+      // list names the shepherd as this machine addresses it, and the scope check agrees.
+      const row = (await listSwarm()).find((m) => m.terminal === address);
+      expect(row).toMatchObject({ shepherd: "t1", via: "adopted" });
+      await expect(requireInSwarm(address, "prompt")).resolves.toBeUndefined();
+
+      // The label of a shepherd on a machine that cannot be asked stands.
+      await fake.cli(["label", address, `${SHEPHERD_LABEL}=t9@elsewhere`]);
+      await sleep(300);
+      expect(watcher.members().map((m) => m.terminal)).not.toContain(address);
+      await expect(watcher.adopt(address)).rejects.toThrow(
+        /shepherd on another machine \(t9@elsewhere\)/,
+      );
+      await fake.cli(["label", address, `${SHEPHERD_LABEL}=`]);
+
+      await watcher.adopt(address);
+      expect(await watcher.release(address)).toBe(true);
+      expect(fake.get(address)!.labels[SHEPHERD_LABEL]).toBeUndefined();
+      expect(fake.get(address)!.state).toBe("live");
+      await fake.cli(["kill", address]);
+    } finally {
+      watcher.close();
+      await fake.cli(["label", "t1", "herdr.swarm.role="]);
+    }
   }, 30_000);
 
   it("is spawned on a model and has its config read and set through herdr-swarm there", async () => {

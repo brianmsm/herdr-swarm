@@ -82,9 +82,25 @@ const nameOf = (t) => t.name || t.labels?.where || t.address;
 const statusOf = (t) => (t.status === "error" ? "blocked" : /** @type {string | null} */ (t.status || null));
 
 /**
+ * The shepherd a `herdr.swarm.shepherd` label names, as this machine
+ * addresses it. On another machine's terminal a shepherd of this machine
+ * writes `t5@<origin>`; a bare address there is a terminal of that machine.
+ * @param {string | undefined} label
+ * @param {string} address the labelled terminal
+ * @returns {string | null}
+ */
+function labelShepherd(label, address) {
+  if (!label) return null;
+  const at = label.lastIndexOf("@");
+  if (at > 0) return label.slice(0, at);
+  const slash = address.indexOf("/");
+  return slash < 0 ? label : `${address.slice(0, slash)}/${label}`;
+}
+
+/**
  * The tree: a terminal sits under its hc parent, except one a shepherd
  * adopted, which sits under that shepherd. Adoption is the label
- * `herdr.swarm.shepherd=<address>`; it counts only while it names a live
+ * `herdr.swarm.shepherd` (see `labelShepherd`); it counts only while it names a live
  * shepherd (a stale label is no shepherd). A shepherd's own child is not
  * adopted, and a label that would put a terminal under its own descendant is
  * left out, so the tree stays a tree.
@@ -98,7 +114,7 @@ function treeOf(all) {
   /** @type {Set<string>} */
   const adopted = new Set();
   for (const t of all) {
-    const shepherd = t.labels?.["herdr.swarm.shepherd"];
+    const shepherd = labelShepherd(t.labels?.["herdr.swarm.shepherd"], t.address);
     // A finished terminal keeps its labels; its shepherd dropped it when it ended.
     if (!shepherd || t.state !== "live" || shepherd === t.address || shepherd === t.parent || !isShepherd(byAddress.get(shepherd))) continue;
     const trail = new Set();

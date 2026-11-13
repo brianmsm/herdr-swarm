@@ -20,6 +20,7 @@ import {
   type HcTerminal,
 } from "./hc.ts";
 import { CAP_RULES, type Caps, type GsdNext } from "./gsd/next.ts";
+import { labelledShepherd, SHEPHERD_LABEL, shepherdLabelValue } from "./membership.ts";
 import type { OscKind } from "./osc.ts";
 import {
   cancel,
@@ -35,7 +36,7 @@ import { errorMessage } from "./util.ts";
 export const ROLE_LABEL = "herdr.swarm.role";
 export const SHEPHERD_ROLE = "shepherd";
 /** On an adopted member: the address of its shepherd. */
-export const SHEPHERD_LABEL = "herdr.swarm.shepherd";
+export { SHEPHERD_LABEL };
 /** A `done` event keeps this many characters of the reply, the last ones. */
 export const EVENT_REPLY_CAP = 4000;
 /** Waits between restarts of an `hc events` process; the last one repeats. */
@@ -260,10 +261,12 @@ export class Watcher {
   constructor(me: string, opts: WatcherOptions = {}) {
     this.me = me;
     this.opts = opts;
-    // Two processes: one with both filters would match only terminals that pass both.
+    // One process each: one with several filters would match only terminals that pass
+    // them all. The second label is the one this shepherd sets on another machine's terminals.
     this.streams = [
       { which: "children", filter: ["--children-of", me] },
       { which: "label", filter: ["--label", `${SHEPHERD_LABEL}=${me}`] },
+      { which: "label", filter: ["--label", `${SHEPHERD_LABEL}=${shepherdLabelValue(me, "-/-")}`] },
     ].map((s) => ({
       which: s.which as Stream["which"],
       filter: s.filter,
@@ -311,10 +314,11 @@ export class Watcher {
   }
 
   /**
-   * Make a running terminal a member by labelling it. Refused for the shepherd
-   * itself, a terminal of another machine, a finished or unknown terminal, and
-   * one that has another live shepherd, by its label or as that shepherd's
-   * child; a stale label is overwritten. A terminal that is a member already
+   * Make a running terminal a member by labelling it, on this machine or
+   * another (`membership.ts` has the label's value). Refused for the shepherd
+   * itself, a finished or unknown terminal, and one that has another live
+   * shepherd, by its label or as that shepherd's child, or the label of a
+   * shepherd on a machine that cannot be asked; a stale label is overwritten. A terminal that is a member already
    * comes back as it is.
    */
   async adopt(address: string): Promise<Member> {
@@ -322,13 +326,6 @@ export class Watcher {
     if (address === this.me) throw new AdoptRefused(`${address} is the shepherd itself`);
     const existing = this.tracked.get(address);
     if (existing) return { ...existing.member };
-    // The label holds this shepherd's address as its own machine writes it; on
-    // another machine that address names a different terminal.
-    if (splitAddress(address).machine !== null) {
-      throw new AdoptRefused(
-        `${address} is on another machine: a shepherd adopts terminals of its own machine`,
-      );
-    }
     let info: HcTerminal;
     try {
       info = { ...(await hcGet(address)), address };
@@ -340,9 +337,18 @@ export class Watcher {
     }
     if (info.state === "finished") throw new AdoptRefused(`${address} has finished`);
     if (gsdSupervised(info)) throw new AdoptRefused(gsdSupervisedReason(address));
-    const owner = info.labels?.[SHEPHERD_LABEL];
-    if (owner && owner !== this.me && (await isLiveShepherd(owner))) {
-      throw new AdoptRefused(`${address} already belongs to the shepherd ${owner}`);
+    const owner = labelledShepherd(info.labels?.[SHEPHERD_LABEL], address);
+    const mine = owner?.address === this.me;
+    if (owner && !mine) {
+      if (owner.address === null) {
+        // A shepherd of a machine this one cannot ask: its label stands until someone takes it off.
+        throw new AdoptRefused(
+          `${address} carries the label of a shepherd on another machine (${owner.value}); release it there, or remove its ${SHEPHERD_LABEL} label if that shepherd is gone`,
+        );
+      }
+      if (await isLiveShepherd(owner.address)) {
+        throw new AdoptRefused(`${address} already belongs to the shepherd ${owner.address}`);
+      }
     }
     // A child of another shepherd is its member without any label.
     const parent = info.parent;
@@ -350,13 +356,17 @@ export class Watcher {
       throw new AdoptRefused(`${address} already belongs to the shepherd ${parent}`);
     }
     this.refuseWhenLeaving();
-    if (owner !== this.me) {
-      const err = await hcLabel(address, { [SHEPHERD_LABEL]: this.me });
+    const value = shepherdLabelValue(this.me, address);
+    if (!mine) {
+      const err = await hcLabel(address, { [SHEPHERD_LABEL]: value });
       if (err) throw err;
     }
     // The label's own event arrives too; whichever comes first makes the member.
     const member = await this.run(() => {
-      const labelled = { ...info, labels: { ...info.labels, [SHEPHERD_LABEL]: this.me } };
+      const labelled = {
+        ...info,
+        labels: { ...info.labels, [SHEPHERD_LABEL]: owner && mine ? owner.value : value },
+      };
       const t = this.tracked.get(address) ?? this.consider(labelled, 0, false);
       if (!t) throw new Error(`${address} could not be adopted`);
       this.membersChanged();
@@ -368,6 +378,11 @@ export class Watcher {
       this.refuseWhenLeaving();
     }
     return member;
+  }
+
+  /** Whether these labels, on the terminal `address`, name this shepherd. */
+  private labelIsMine(labels: Record<string, string> | undefined, address: string): boolean {
+    return labelledShepherd(labels?.[SHEPHERD_LABEL], address)?.address === this.me;
   }
 
   private refuseWhenLeaving(): void {
@@ -583,7 +598,7 @@ export class Watcher {
       case "labels": {
         const labels = (data.labels ?? {}) as Record<string, string>;
         if (t) this.relabel(t, labels);
-        else if (labels[SHEPHERD_LABEL] === this.me) {
+        else if (this.labelIsMine(labels, address)) {
           // The event carries the labels only.
           const info = await this.lookup(address);
           if (info && !this.tracked.has(address)) this.consider(info, event.seq, false);
@@ -616,7 +631,7 @@ export class Watcher {
   private consider(info: HcTerminal, seq: number, defer: boolean): Tracked | null {
     if (info.address === this.me || info.state === "finished") return null;
     const child = info.parent === this.me;
-    const adopted = info.labels?.[SHEPHERD_LABEL] === this.me;
+    const adopted = this.labelIsMine(info.labels, info.address);
     if (!child && !adopted) return null;
     const status = info.status ?? null;
     const state = stateOf(status);
@@ -733,7 +748,7 @@ export class Watcher {
   /** New labels: the kind and agent may change, and an adopted member without the label has left. */
   private relabel(t: Tracked, labels: Record<string, string>): void {
     t.info = { ...t.info, labels };
-    t.adopted = labels[SHEPHERD_LABEL] === this.me;
+    t.adopted = this.labelIsMine(labels, t.member.terminal);
     if (!t.child && !t.adopted) {
       this.flushJoin(t);
       this.tracked.delete(t.member.terminal);

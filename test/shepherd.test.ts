@@ -620,7 +620,7 @@ describe("shepherd watcher", () => {
     expect(w.watcher.members().map((m) => m.terminal)).toEqual([child]);
   });
 
-  it("refuses another shepherd's child and another machine's terminal, and takes none once it leaves", async () => {
+  it("refuses another shepherd's child and an unknown machine's terminal, and takes none once it leaves", async () => {
     const w = await watch();
     const other = await probe();
     await fake.cli(["label", other, "herdr.swarm.role=shepherd"]);
@@ -634,10 +634,8 @@ describe("shepherd watcher", () => {
     await fake.cli(["label", other, "herdr.swarm.role="]);
     expect(await w.watcher.adopt(theirs)).toMatchObject({ terminal: theirs, via: "adopted" });
 
-    // There the label's `tX` would name a terminal of that machine.
-    const before = fake.state.commands.length;
-    await expect(w.watcher.adopt("lab/t1")).rejects.toThrow(/is on another machine/);
-    expect(fake.state.commands.slice(before)).toEqual([]);
+    // A terminal of a machine hc does not have (remote.test.ts adopts across machines).
+    await expect(w.watcher.adopt("lab/t1")).rejects.toThrow(/lab/);
 
     // The exit's release: an adoption under way is not left behind, and none follows.
     const late = await probe();
