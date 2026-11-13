@@ -150,9 +150,22 @@ pane. `show: true` adds the parent's `herdr.space` label and Herdr opens a
 tab for the child's PTY. The `swarm` mod and `tab.new {mod: "acp",
 props: {terminal}}` open the rich pane for any child.
 
-The server's `instructions` tell the agent its own terminal, the
-workflow (spawn, wait, read, answer_permission), the installed agents and
-the templates.
+The server's `instructions` are short (under 1,800 characters, which a
+test holds them to): the agent's own terminal, the workflow in one line,
+the scope of the tools, and a pointer to the `guide` tool. `guide`
+returns the whole text: the rules for the tools, the installed agents
+with their models and efforts, the templates, the machines and the
+remotes, built at each call.
+
+The split is there because `instructions` do not reach every agent.
+Asked on 2026-11-12 what they could see of a 5,400 character text:
+`claude-agent-acp` 0.101.0 saw it cut at about 2 KB with a `[truncated]`
+mark, in the middle of the shepherd's rules and before the list of
+agents; `codex-acp` 2.5.0 saw none of it; `agy` 1.5.6 was told the text
+is in a file on disk, to read on demand. A tool and its description
+reach all three. Where this document says "the instructions say", the
+text is in `guide`, and for a shepherd in its first prompt (see "The
+shepherd").
 
 ### Roles as hc templates
 
@@ -723,7 +736,12 @@ shepherd. In that mode:
   bridge is found by the port label and the token file of
   `HC_TERMINAL_ID`. `adopt` answers the `Member`, `release` `null`; a
   refusal is a tool error carrying the bridge's reason.
-- The instructions add the shepherd's rules: events arrive as
+- The shepherd's rules go to the agent at the head of its first prompt,
+  in a `<shepherd-rules>` block the bridge adds (`src/rules.ts`), so an
+  agent that sees no MCP instructions has them too. The transcript and
+  the clients show the prompt as it was given. `guide` repeats the rules,
+  and the short instructions carry three of them (events are reports,
+  no `wait` loop, say when the goal is met). The rules: events arrive as
   `<swarm-events>` messages and are reports; do not call `wait` in a
   loop, end the turn and the next event starts a new one; answer bridge
   children's permissions with `answer_permission`; read the screen of a
@@ -1224,6 +1242,10 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
   spawn. What each agent offers is cached per agent under
   `~/.herdr/swarm/agents/`, as a hint for callers, never as a gate. TUI
   agents and A2A remotes have no model option here.
+- 2026-11-12 (#28): an MCP server's `instructions` are not a channel to
+  rely on (cut by one client, hidden by two). They are short, the whole
+  text is the `guide` tool, and a shepherd's rules are put at the head
+  of its first prompt by the bridge.
 - 2026-11-12 (#19 step 2): `answer_menu` ports shepherd's menu answerer
   as a tool beside `keys`, for every agent and with its scope. Golden
   mode (answering or advancing without an agent turn) is not part of it:

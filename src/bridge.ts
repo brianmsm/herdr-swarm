@@ -27,6 +27,7 @@ import { tokenDir, tokenFile } from "./paths.ts";
 import { findCommand, resolveAgent, type AgentEntry } from "./registry.ts";
 import { RingBuffer } from "./ring.ts";
 import { ERR, RpcError, RpcServer } from "./rpc-server.ts";
+import { shepherdRules } from "./rules.ts";
 import {
   AdoptRefused,
   formatEventPrompt,
@@ -159,6 +160,8 @@ export class Bridge {
   private queue: QueuedTurn[] = [];
   private nextTurn = 1;
   private running: QueuedTurn | null = null;
+  /** A shepherd's rules went out with its first prompt. */
+  private rulesSent = false;
   private pending = new Map<string, PendingPermission>();
   private nextRequestId = 1;
   private closing = false;
@@ -518,6 +521,17 @@ export class Bridge {
     void this.runTurn(next);
   }
 
+  /**
+   * A shepherd's first prompt, whatever its source, starts with its rules:
+   * the MCP server's instructions do not reach every agent. The transcript
+   * and the clients see the prompt as it was given.
+   */
+  private withRules(blocks: ContentBlock[]): ContentBlock[] {
+    if (!this.shepherd || this.rulesSent) return blocks;
+    this.rulesSent = true;
+    return [{ type: "text", text: `${shepherdRules(this.opts.gsd === true)}\n\n` }, ...blocks];
+  }
+
   private async runTurn(turn: QueuedTurn): Promise<void> {
     this.running = turn;
     this.store.state.turn = turn.turn;
@@ -538,7 +552,7 @@ export class Bridge {
     try {
       const res = await this.conn!.agent.request(methods.agent.session.prompt, {
         sessionId: this.sessionId!,
-        prompt: turn.blocks,
+        prompt: this.withRules(turn.blocks),
       });
       stopReason = res.stopReason;
     } catch (err) {

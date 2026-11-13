@@ -192,6 +192,41 @@ describe("shepherd bridge", () => {
     expect(fake.state.commands.some((c) => c.includes("--gsd"))).toBe(false);
   });
 
+  it("puts the shepherd's rules at the head of its first prompt, and of no other", async () => {
+    const s = await shepherd({ FAKE_ECHO: "1" });
+    // What the agent was sent, turn by turn: the fake echoes its prompt.
+    const echoes = (): string[] =>
+      s.c.received
+        .filter((m) => m.method === "update")
+        .map(
+          (m) =>
+            (m.params as { update: { sessionUpdate: string; content?: { text?: string } } }).update,
+        )
+        .filter((u) => u.sessionUpdate === "user_message_chunk")
+        .map((u) => u.content?.text ?? "");
+    await s.c.call("prompt", { text: "Ship the greeting" });
+    await s.ended(1);
+    await s.c.call("prompt", { text: "And the farewell" });
+    await s.ended(2);
+    const [first, second] = echoes();
+    expect(first!.startsWith("<shepherd-rules>\nYou are a shepherd")).toBe(true);
+    expect(first).toContain("Do not call wait in a loop");
+    expect(first).toContain("The guide tool of the herdr-swarm server repeats these rules");
+    expect(first).not.toMatch(/<next>|GSD/);
+    expect(first!.endsWith("</shepherd-rules>\n\nShip the greeting")).toBe(true);
+    expect(second).toBe("And the farewell");
+    // The clients and the transcript see the prompt as it was given.
+    expect(s.starts().map((t) => t.text)).toEqual(["Ship the greeting", "And the farewell"]);
+
+    // A plain bridge gets none.
+    const plain = await shepherd({ FAKE_ECHO: "1" }, "");
+    await plain.c.call("prompt", { text: "hello" });
+    await plain.ended(1);
+    expect(
+      plain.c.received.some((m) => JSON.stringify(m.params ?? "").includes("shepherd-rules")),
+    ).toBe(false);
+  }, 30_000);
+
   it("delivers a bridge child's reply as one event turn", async () => {
     const s = await shepherd();
     expect(s.hello.bridge).toMatchObject({ shepherd: true, terminal: s.me });

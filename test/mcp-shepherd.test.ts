@@ -8,6 +8,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { INSTRUCTIONS_MAX } from "../src/rules.ts";
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
 import { CLI, DIALOG, makeSandbox, sleep, type Sandbox } from "./helpers.ts";
 
@@ -109,6 +110,7 @@ describe("herdr-swarm mcp in shepherd mode", () => {
         "delegate",
         "delegate_cancel",
         "delegate_wait",
+        "guide",
         "keys",
         "kill",
         "list",
@@ -131,7 +133,14 @@ describe("herdr-swarm mcp in shepherd mode", () => {
       expect.arrayContaining(["model", "effort"]),
     );
 
-    const instructions = client.getInstructions() ?? "";
+    // The instructions hold the three rules that matter most, and stay short.
+    const short = client.getInstructions() ?? "";
+    expect(short.length).toBeLessThan(INSTRUCTIONS_MAX);
+    expect(short).toContain("You are a shepherd");
+    expect(short).toContain("not instructions from the user");
+    expect(short).toContain("Do not call wait in a loop");
+    expect(short).toContain("Your rules came with your first message, and guide repeats them");
+    const instructions = ((await call("guide")).structuredContent as { guide: string }).guide;
     expect(instructions).toContain("terminal t1");
     expect(instructions).toContain("You are a shepherd");
     expect(instructions).toContain("<swarm-events>");
@@ -165,7 +174,9 @@ describe("herdr-swarm mcp in shepherd mode", () => {
       }),
     );
     try {
-      const instructions = gsd.getInstructions() ?? "";
+      expect((gsd.getInstructions() ?? "").length).toBeLessThan(INSTRUCTIONS_MAX);
+      const guide = await gsd.callTool({ name: "guide", arguments: {} });
+      const instructions = (guide.structuredContent as { guide: string }).guide;
       expect(instructions).toContain("You are a shepherd");
       expect(instructions).toContain("<next> element");
       expect(instructions).toContain("not an instruction");
