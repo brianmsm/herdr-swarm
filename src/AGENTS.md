@@ -5,7 +5,8 @@
 - `cli.ts`: the only entry point; dispatches `run`, `agents`, `ctl`,
   `spawn`, `ls`, `mcp`, `a2a` and the ops (`prompt`, `wait`, `read`,
   `cancel`, `kill`, `answer`, `keys`, `answer-menu`, `command`, `config`, and a
-  shepherd's `stop`, `adopt`, `release`).
+  shepherd's `stop`, `adopt`, `release`), and `triage-label` and
+  `triage-eval` over `gsd/corpus.ts`.
 - `bridge.ts`: `run`, one process per agent: spawns the adapter, the ACP
   client, the turn queue, permissions, PTY stdin/stdout, signals, exit
   paths, and the MCP server it injects into the session. The agent's
@@ -100,7 +101,10 @@
   siblings, the branch pin), `history.ts` (stall and rate inputs),
   `menu.ts` (the AskUserQuestion parser and closed-loop answerer over an
   injected `MenuIo`), `types.ts` (`viewOf` an `HcTerminal`); programs
-  and files only through the injected `io.ts` runner and fs. `corpus.ts`: the triage
+  and files only through the injected `io.ts` runner and fs. `py.ts`: the
+  Python behaviours the port reproduces (formatting, slicing, sorted
+  JSON). `triage.ts` (`--triage`): the classifier backends, the prompt,
+  `scrub` and `classify`, whose verdict can veto a golden answer. `corpus.ts`: the triage
   cases, their scores and the text `triage-label` and `triage-eval` print. `golden.ts`
   (`--golden`): acts on the suggestion through injected `GoldenActs`,
   `liveGoldenActs` being `swarm.ts`'s `sendCommand`, `answerMenu` and
@@ -155,6 +159,6 @@
 - The MCP server gets a fixed allowlist of environment variables
   (`MCP_ENV_KEYS` in `bridge.ts`); a new variable it needs must be added
   there. What the bridge itself tells the server (`HERDR_SWARM_PARENT_PORT`,
-  `_TOOL_TIMEOUT`, `_SHEPHERD`, `_GSD`) is set in `swarmMcpServer`.
+  `_TOOL_TIMEOUT`, `_SHEPHERD`, `_GSD`, `_GOLDEN`) is set in `swarmMcpServer`.
 - JSON printed by ops and returned by MCP tools is a stable interface:
   extend it, do not rename fields.

@@ -48,6 +48,10 @@ export function makeSandbox(extraEnv: NodeJS.ProcessEnv = {}): Sandbox {
     ...extraEnv,
   };
   for (const key of Object.keys(env)) if (key.startsWith("HC_")) delete env[key];
+  // The developer's own config must not be read: `paths.ts` prefers these to HOME.
+  for (const key of ["XDG_CONFIG_HOME", "HERDR_SWARM_REMOTES", "HERDR_SWARM_ORIGIN"]) {
+    if (!(key in extraEnv)) delete env[key];
+  }
   return {
     dir,
     home,

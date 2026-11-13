@@ -107,7 +107,7 @@ install time, records the repo's path in `~/.herdr/swarm/repo` (the mock
 agent runs from the repo), copies every mod in `mods/` into
 `~/.config/herdr-app/mods/`,
 copies the role templates in `templates/` that are not yet in
-`~/.config/herdr-core/templates/`, and docks the Swarm board (see Herdr
+`~/.config/herdr-core/templates/` or are there unedited, and docks the Swarm board (see Herdr
 mods). `script/install-remote <machine>` does the same on an hc machine
 (see Machines).
 
@@ -364,7 +364,7 @@ herdr-swarm ctl t7 shepherd.resume
 ```
 
 Methods: `state`, `prompt`, `cancel`, `answer_permission`, `set_mode`,
-`close`, `kill`, and on a shepherd `shepherd.pause`, `shepherd.resume`,
+`config.set`, `close`, `kill`, and on a shepherd `shepherd.pause`, `shepherd.resume`,
 `shepherd.stop`, `shepherd.adopt`, `shepherd.release`
 (`docs/bridge-protocol.md`).
 
@@ -591,7 +591,7 @@ them to the agent at all.
 
 | Tool                | Input                                                                                                                       | Result                                                                                                    |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `model?`, `effort?`, `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions, model?, effort?, warnings?}`; returns at once          |
+| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `model?`, `effort?`, `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions, model?, effort?, template?, firstMessage?, warnings?}`; returns at once |
 | `prompt`            | `terminal`, `text`                                                                                                          | `{turn}` (bridge) or hc's `{started, status, turn}`                                                       |
 | `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600, capped; see below)                                             | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`                            |
 | `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                                               | `{terminal, text}`: the last turns (bridge) or the screen (`hc read`)                                     |
@@ -760,7 +760,7 @@ the task completes with the agent text of the last turn.
 hc reaches other machines over ssh (`hc machine add`, `hc machine ls`);
 their terminals are `machine/tX`, and every command here takes that
 address. `spawn` with `on` (the tool, or `herdr-swarm spawn --on`) starts
-the child there with `hc run --on`; the MCP instructions list the
+the child there with `hc run --on`; the `guide` tool lists the
 machines. hc links the child to the calling terminal across machines
 (`parent` here shows your own address); a `parent` given to `spawnChild`
 must be a terminal on that machine or your own, since hc resolves it
