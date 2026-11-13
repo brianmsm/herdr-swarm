@@ -7,11 +7,13 @@ import { describe, expect, it } from "vitest";
 import {
   answer,
   cursorOf,
+  flowOption,
   isMulti,
   isReview,
   parse,
   plan,
   realOptions,
+  refusal,
   type Dialog,
   type MenuIo,
 } from "../src/gsd/menu.ts";
@@ -489,5 +491,127 @@ describe("discussion areas (D13b): the answerer", () => {
     expect(res.ok).toBe(false);
     expect(res.detail).toContain("tokens");
     expect(res.answers[0]?.chosen).toEqual(CADENCE_AREAS.options);
+  });
+});
+
+// GSD discuss's flow menus (#27), captured live on Claude Code 2.1.323, 2026-11-12, in a
+// throwaway GSD Core project (/gsd-discuss-phase 3 and 2). Rules shortened to 64 columns,
+// trailing blanks dropped; nothing else changed.
+const NEXT_AREA_SCREEN = `────────────────────────────────────────────────────────────────
+ ☐ Runtime
+
+│ More questions about Runtime & invocation, or move on? (Remaining: Languages & greetings, Output format & casing, Bad-input contract)
+
+❯ 1. Next area
+     Move on to Languages & greetings.
+  2. More questions
+     For example: --help/--version text, or updating the PROJECT.md wording.
+  3. Type something.
+────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+────────────────────────────────────────────────────────────────
+`;
+
+const READY_SCREEN = `────────────────────────────────────────────────────────────────
+ ☐ Done
+
+│ We've covered the Phase 1 gate, the hello.txt guard, PROJECT.md wording and content. Is anything still unclear?
+
+❯ 1. I'm ready for context
+     Write 02-CONTEXT.md and the discussion log, then commit.
+  2. Explore more gray areas
+     Find more decisions to discuss before writing context.
+  3. Type something.
+────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+────────────────────────────────────────────────────────────────
+`;
+
+describe("GSD discuss flow menus (#27)", () => {
+  it("the live screens: the option that moves on, no refusal", () => {
+    const next = parsed(NEXT_AREA_SCREEN);
+    expect(flowOption(next)?.text).toBe("Next area");
+    expect(plan(next)).toBe("choose 1. Next area (GSD's discuss flow: move on)");
+    expect(refusal(next, denyReason, isDiscussionMenu)).toBeNull();
+    const ready = parsed(READY_SCREEN);
+    expect(flowOption(ready)?.text).toBe("I'm ready for context");
+    expect(refusal(ready, denyReason, isDiscussionMenu)).toBeNull();
+  });
+
+  it("an ordinary menu with no recommendation is still refused", () => {
+    const d = parsed(NEXT_AREA_SCREEN.replace("2. More questions", "2. Something else entirely"));
+    expect(flowOption(d)).toBeNull();
+    expect(refusal(d, denyReason)).toBe("no single recommended option; the owner decides");
+  });
+
+  it("chooses Next area, then I'm ready for context, and never the option that loops", async () => {
+    for (const [options, want] of [
+      [["More questions", "Next area"], "Next area"],
+      [["Explore more gray areas", "I’m ready for context"], "I’m ready for context"],
+      [["Accept all", "Change Q1", "Change Q2", "Discuss deeper"], "Accept all"],
+      // A recommendation does not keep the discussion going.
+      [["More questions (Recommended)", "Next area"], "Next area"],
+    ] as const) {
+      const tui = new FakeTui([
+        { header: "Area", question: "More questions, or move on?", options: [...options] },
+      ]);
+      const res = await answer(tui.io(), denyReason, instant);
+      expect(res.ok, JSON.stringify(res)).toBe(true);
+      expect(tui.chosen[0]).toBe(want);
+      expect(tui.closed).toBe(true);
+    }
+  });
+
+  it("a flow question as one tab of several, then Submit", async () => {
+    // The live run of #26: "… or move on" → Next area, then "Submit answers"; the agent pressed
+    // Enter twice by hand because answer_menu had stopped on the flow question.
+    const tui = new FakeTui([
+      FRUIT,
+      {
+        header: "Location",
+        question: "More questions about location, or move on?",
+        options: ["More questions", "Next area"],
+      },
+    ]);
+    const res = await answer(tui.io(), denyReason, instant);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    expect(tui.chosen).toEqual(["Banana (Recommended)", "Next area"]);
+    expect(tui.closed).toBe(true);
+  });
+
+  it("the question naming a never-auto area does not stop the move on; its questions did", async () => {
+    const flow: Question = {
+      header: "Deploy",
+      question: "More questions about Deploy pipeline, or move on? (Remaining: Layout)",
+      options: ["Next area", "More questions"],
+    };
+    const tui = new FakeTui([flow]);
+    const res = await answer(tui.io(), denyReason, instant);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    expect(tui.chosen[0]).toBe("Next area");
+    const ask = new FakeTui([
+      {
+        header: "Deploy",
+        question: "Which deploy target?",
+        options: ["Fly (Recommended)", "Render"],
+      },
+    ]);
+    expect((await answer(ask.io(), denyReason, instant)).detail).toContain("never-auto");
+  });
+
+  it("needs both labels, and a single select", () => {
+    const only = parsed(
+      READY_SCREEN.replace("2. Explore more gray areas", "2. Rewrite the roadmap"),
+    );
+    expect(flowOption(only)).toBeNull();
+    const multi = parsed(
+      READY_SCREEN.replace("1. I'm", "1. [ ] I'm").replace("2. Explore", "2. [ ] Explore"),
+    );
+    expect(isMulti(multi)).toBe(true);
+    expect(flowOption(multi)).toBeNull();
   });
 });
