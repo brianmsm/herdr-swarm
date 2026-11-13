@@ -21,6 +21,8 @@ export type Action =
 
 /** D13: the reply to a prose question whose options include a "(Recommended)" one. */
 export const GOLDEN_REPLY = "Go with the recommended option.";
+/** The golden reply to a round of questions whose every question has a recommended option. */
+export const GOLDEN_REPLY_EACH = "Go with the recommended option for each question.";
 
 /**
  * Never-auto even if triage says routine (shepherd DESIGN §4.6, §5). Python's
@@ -48,6 +50,50 @@ const QUESTION_TAIL = /\?[\s*_`"')\]]*(\([^)]*\))?\s*$|\(recommended\)/imu;
 // the "?", and one may have no recommendation, so it is a question but never a golden reply.
 const REPLY_FORM =
   /^\s*(reply in this form|reply with|answer in this form)\b|^\s*questions, round \d+/imu;
+// A gate that waits on the owner's own word: GSD Path ends one with "Next: Approve the milestone
+// intent (...), or reply with corrections." and the command to send back ("approve"). A
+// question for the user, and never a golden reply: an approval is the owner's.
+const OWNER_TURN = /^\s*next:[^\n]*\b(approve|approval|reply with|ruling|confirm)/imu;
+const REPLY_FORM_LINE = /^\s*(reply in this form|reply with|answer in this form)\b/iu;
+/** A line of a reply template: one per question, `1: script`, `E2: a`. */
+const TEMPLATE_LINE = /^\s*[\w.-]{1,12}:\s*\S/u;
+
+/**
+ * The agent's whole message holding a reply form, when the screen shows all of it (from its
+ * `⏺` line down to the template) and every question in it has a recommended option: as many
+ * "(recommended)" marks as template lines. Null otherwise: a message cut off at the top, a
+ * question with no recommendation (GSD Path's "What should this milestone deliver?"), or a
+ * template that is not one line per question.
+ */
+export function recommendedRound(screenText: string): string | null {
+  const lines = splitlines(splitScreen(screenText).output);
+  let form = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (REPLY_FORM_LINE.test(lines[i] ?? "")) {
+      form = i;
+      break;
+    }
+  }
+  if (form < 0) return null;
+  let start = -1;
+  for (let i = form - 1; i >= 0; i--) {
+    if ((lines[i] ?? "").trimStart().startsWith("⏺")) {
+      start = i;
+      break;
+    }
+  }
+  if (start < 0) return null;
+  const template: string[] = [];
+  for (const line of lines.slice(form + 1)) {
+    if (!line.trim()) continue;
+    if (CHROME.test(line)) break;
+    if (!TEMPLATE_LINE.test(line)) return null;
+    template.push(line);
+  }
+  const message = lines.slice(start, form).join("\n");
+  const marks = message.match(/\(recommended\)/giu)?.length ?? 0;
+  return template.length > 0 && marks === template.length ? message : null;
+}
 
 /** What the policy needs to know about past actions for one repo. */
 export interface History {
@@ -132,7 +178,7 @@ export function endsWithQuestion(screenText: string, window = 12): boolean {
   const lines = splitlines(output).map((ln) => ln.trimEnd());
   const meaningful = lines.filter((ln) => ln.trim() && !CHROME.test(ln));
   const tail = meaningful.slice(-window).join("\n");
-  return QUESTION_TAIL.test(tail) || REPLY_FORM.test(tail);
+  return QUESTION_TAIL.test(tail) || REPLY_FORM.test(tail) || OWNER_TURN.test(tail);
 }
 
 /** The last question-looking line of the output, for an inbox item a person can act on. */
@@ -310,12 +356,27 @@ export function decide(view: TerminalView, step: NextStep, opts: DecideOptions =
   // A question comes first: it needs triage whatever the input box holds (the actuator deals
   // with the box if a reply is ever sent).
   if (screenText !== null && endsWithQuestion(screenText)) {
-    if (golden) {
+    if (
+      golden &&
+      !OWNER_TURN.test(splitlines(splitScreen(screenText).output).slice(-15).join("\n"))
+    ) {
       const { output } = splitScreen(screenText);
       const tail = splitlines(output).slice(-15).join("\n");
       const excerpt = questionExcerpt(screenText) || "";
-      // One recommended option answers one question: never a round that wants a composed reply.
-      if (RECOMMENDED_OPTION.test(tail) && !REPLY_FORM.test(tail) && !denyReason(tail)) {
+      if (REPLY_FORM.test(tail)) {
+        // A round of questions: answered only when every question has a recommended option and
+        // the whole round is on screen (`recommendedRound`), and none touches a never-auto area.
+        const round = recommendedRound(screenText);
+        if (round !== null && !denyReason(round)) {
+          if (sibling) return decision(HOLD, "sibling-active", sibling);
+          return decision(
+            REPLY,
+            "golden-round",
+            "golden path: every question of the round has a recommended option",
+            GOLDEN_REPLY_EACH,
+          );
+        }
+      } else if (RECOMMENDED_OPTION.test(tail) && !denyReason(tail)) {
         if (sibling) return decision(HOLD, "sibling-active", sibling);
         return decision(REPLY, "golden-prose", `golden path: ${head(excerpt, 160)}`, GOLDEN_REPLY);
       }

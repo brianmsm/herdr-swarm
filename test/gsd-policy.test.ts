@@ -9,6 +9,8 @@ import {
   decide,
   denyReason,
   endsWithQuestion,
+  GOLDEN_REPLY_EACH,
+  recommendedRound,
   GOLDEN_REPLY,
   HOLD,
   INBOX,
@@ -234,6 +236,137 @@ describe("heuristic", () => {
     // A lower-case "(recommended)" on a single question is still the golden reply.
     const single = `Plan 03 is done.\nShall I run plan 04 next?\n  1. Run it (recommended)\n  2. Stop\n${SEP}\n❯ \n${SEP}\n${FOOTER}`;
     expect(decide(view(), step(), { screenText: single, golden: true }).rule).toBe("golden-prose");
+  });
+
+  it("golden mode answers a round only when every question has a recommendation, all on screen", () => {
+    // GSD Path's define rounds 2 and 3, live: one "(recommended)" per template line.
+    const box = `${SEP} pathlive ─\n❯ \n${SEP}\n${FOOTER}`;
+    const round2 = `⏺ Recorded: goal is a working greet CLI matching the README, ruling fix-code, language Python.
+
+  Questions, round 2
+
+  1. How is it run?
+     - python3 greet.py <name> (recommended): one script at the repo root, nothing to install.
+     - An installed greet <name> command: needs packaging (pyproject.toml with an entry point).
+  2. Exact output:
+     - Hello, <name>! (recommended): the conventional greeting.
+     - hello <name>: literal wording from the README.
+     - Something else (write it out).
+  3. Tests and CI:
+     - Tests with Python's built-in unittest, no CI (recommended): proves it works with no dependencies, and "throwaway" doesn't justify CI.
+     - pytest, no CI
+     - unittest plus GitHub Actions CI
+     - No tests
+  4. Checking an assumption: I'm treating "throwaway" as meaning no packaging, no release and no Python version matrix. If that's wrong and this might grow, tell me now, because it changes what's in
+     scope.
+     - Confirmed throwaway: keep those three out of scope (recommended).
+     - It may grow (say how).
+
+  Reply in this form:
+
+  1: script
+  2: Hello, <name>!
+  3: unittest, no CI
+  4: confirmed throwaway
+\n\n✻ Baked for 10s · done 1:33 AM\n\n${box}`;
+    const round3 = `⏺ Recorded: run as a script, output Hello, <name>!, unittest with no CI, throwaway confirmed.
+
+  Draft success criteria
+
+  - SC1: python3 greet.py Alice prints exactly Hello, Alice! and a newline to stdout, and exits with code\u00a00.
+  - SC2: python3 -m unittest passes from the repo root, using only the standard library.
+  - SC3: README.md:3 is now true: the repo contains a greet CLI that prints hello for a name.
+
+  Edge cases (round 3)
+
+  Each item proposes how the script behaves at an edge; the recommended ruling comes first. Rule on each one.
+  - E1, no name given: for python3 greet.py:
+    - a (recommended): print usage: greet.py <name> to stderr and exit\u00a02. This follows the usual convention for usage errors.
+    - b: print Hello, world! and exit\u00a00.
+  - E2, empty or whitespace-only name: for python3 greet.py "" or "  ":
+    - a (recommended): treat it like no name (E1's behavior).
+    - b: print it verbatim, giving Hello, !.
+  - E3, several arguments: for python3 greet.py Ada Lovelace:
+    - a (recommended): join them with single spaces, giving Hello, Ada Lovelace!.
+    - b: usage error and exit\u00a02.
+    - c: greet only the first argument.
+  - E4, non-ASCII names: for python3 greet.py José or "李雷":
+    - a (recommended): print the name exactly as given in UTF-8, with no case change, trimming or normalization.
+    - b: something else (say what).
+  - SC2 and SC3 take no input, so I'll mark their edges as not applicable.
+
+  Reply in this form:
+
+  E1: a
+  E2: a
+  E3: a
+  E4: a
+\n\n✻ Brewed for 17s · done 1:38 AM\n\n${box}`;
+    expect(recommendedRound(round2)).not.toBeNull();
+    expect(recommendedRound(round3)).not.toBeNull();
+    const d = decide(view(), step(), { screenText: round3, golden: true });
+    expect([d.action, d.rule, d.command]).toEqual([REPLY, "golden-round", GOLDEN_REPLY_EACH]);
+    // Without golden mode it is a question for the user.
+    expect(decide(view(), step(), { screenText: round3 }).rule).toBe("prose-question");
+    // Round 2 names a never-auto word ("no release"): the deny check reads no negation.
+    expect(decide(view(), step(), { screenText: round2, golden: true }).rule).toBe(
+      "prose-question",
+    );
+    // A question with no recommendation (as round 1's goal): 3 marks, 4 template lines.
+    const missing = round3.replace(
+      "a (recommended): treat it like no name",
+      "a: treat it like no name",
+    );
+    expect(recommendedRound(missing)).toBeNull();
+    expect(decide(view(), step(), { screenText: missing, golden: true }).rule).toBe(
+      "prose-question",
+    );
+    // The message's start scrolled off: not answered, whatever it counts.
+    expect(recommendedRound(round3.replace(/^⏺.*\n/mu, ""))).toBeNull();
+    // A never-auto area anywhere in the round stops it.
+    const deploy = round3.replace("non-ASCII names", "names to deploy to prod");
+    expect(decide(view(), step(), { screenText: deploy, golden: true }).rule).toBe(
+      "prose-question",
+    );
+  });
+
+  it("GSD Path's approval gate waits on the owner, also in golden mode", () => {
+    // Live: define's end. Before: read as no question, and golden mode advanced /clear and
+    // /gsd-path over it twice until the stall guard held the member.
+    const box = `${SEP} pathlive ─\n❯ \n${SEP}\n${FOOTER}`;
+    const screen = `⏺ I'm at the define phase: the INTENT draft passes the handoff check, so it's ready for your approval.
+
+  Phase: define/active on gsd-path/M001, an existing repo. The codebase and docs have been inspected, and your earlier interview answers are already in the draft.
+
+  Outcome: This milestone builds the greet CLI that README.md describes, since no code for it exists yet:
+  - A dependency-free Python 3 script, greet.py. python3 greet.py Alice prints Hello, Alice! and exits\u00a00.
+  - Missing, empty or whitespace-only names print usage: greet.py <name> to stderr and exit\u00a02.
+  - Multiple arguments are joined with single spaces.
+  - Names are printed exactly as typed, with no case or accent changes.
+  - A standard-library unittest suite runs with python3 -m unittest.
+
+  Proposed lane: quick. It's one deliverable in one wave, with no open questions or NEEDS-USER items. The review panel is off.
+
+  Excluded: packaging, CI, releases, third-party dependencies and editing README. Both README items are ruled fix-code: the code changes to match the doc. Integration is direct.
+
+  Review: INTENT.md
+
+  Next: Approve the milestone intent (recommended: all six success criteria have rulings and the check passed), or reply with corrections.
+
+  approve\n\n✻ Worked for 36s · done 1:48 AM\n\n${box}`;
+    expect(endsWithQuestion(screen)).toBe(true);
+    expect(decide(view(), step(), { screenText: screen }).rule).toBe("prose-question");
+    expect(decide(view(), step(), { screenText: screen, golden: true }).rule).toBe(
+      "prose-question",
+    );
+    // Not even with a "(Recommended)" beside it.
+    const marked = screen.replace(
+      "or reply with corrections.",
+      "or reply with corrections. (Recommended)",
+    );
+    expect(decide(view(), step(), { screenText: marked, golden: true }).rule).toBe(
+      "prose-question",
+    );
   });
 
   it("a question far above is ignored", () => {

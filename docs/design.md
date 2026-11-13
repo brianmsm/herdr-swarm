@@ -1301,6 +1301,26 @@ replies to a reply form: one recommended option answers one question,
 not a round with a question that has none. The round goes to the agent
 as `triage`, and so to the user.
 
+Golden mode does answer a round when every question in it has a
+recommended option (`recommendedRound`): the agent's whole message is on
+screen, from its `⏺` line down to the template, it holds as many
+"(recommended)" marks as the template has lines, one per question, and
+the deny check passes over all of it. The reply is "Go with the
+recommended option for each question." (rule `golden-round`). Live, it
+answered the define phase's edge-case round; the round before was held
+back by the deny words ("no release" holds "release", and the check
+reads no negation), and the first round by its goal question, which had
+no recommendation.
+
+The approval that ends define ("Next: Approve the milestone intent
+(...), or reply with corrections." and the command `approve`) was the
+next gap: read as no question, it made golden mode advance `/clear` and
+`/gsd-path` over it twice, until the stall guard held the member. A
+"Next:" line that asks for an approval, a ruling, a confirmation or a
+reply (`OWNER_TURN`) is now a question, and golden mode never replies
+while one is on screen, not even with a "(Recommended)" beside it: an
+approval is the owner's word.
+
 ### Shepherd's decision log
 
 #19 step 4 folds the decision log of the Python shepherd
