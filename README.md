@@ -77,7 +77,10 @@ One bridge per agent. `herdr-swarm run <agent>` is the ACP client. It:
   body hc types, is one prompt whatever it contains;
 - prints the transcript to stdout: agent text streams as it comes, tool
   calls print as `[kind] title (status)`, and each turn ends with
-  `-- <stopReason> --`;
+  `-- <stopReason> --`. In a terminal the agent's markdown is styled
+  (bold, code, headings, links you can open) and wrapped at word
+  boundaries, and an idle agent shows a `❯` prompt mark;
+  `HERDR_SWARM_PLAIN=1` or `NO_COLOR` keeps the plain text;
 - reports its status with OSC 7501, which is how hc and Herdr know the
   agent is working, done, or blocked on a permission;
 - serves a control socket on `127.0.0.1:<random port>` and writes the port

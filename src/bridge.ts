@@ -26,6 +26,7 @@ import { hcLabel, hcPath } from "./hc.ts";
 import { oscClear, oscReport, ptySafe, type Status } from "./osc.ts";
 import { tokenDir, tokenFile } from "./paths.ts";
 import { findCommand, resolveAgent, type AgentEntry } from "./registry.ts";
+import { ERASE_LINE, MarkdownStream, STYLE, styled } from "./render.ts";
 import { RingBuffer } from "./ring.ts";
 import { ERR, RpcError, RpcServer } from "./rpc-server.ts";
 import { shepherdRules } from "./rules.ts";
@@ -178,6 +179,16 @@ export class Bridge {
   private nextRequestId = 1;
   private closing = false;
   private atLineStart = true;
+  /**
+   * The terminal is a real one: agent text is styled and wrapped
+   * (`render.ts`) and an idle bridge shows a prompt mark. Off for a pipe,
+   * with `NO_COLOR`, and with `HERDR_SWARM_PLAIN=1`: the plain transcript.
+   */
+  private readonly pretty =
+    process.stdout.isTTY === true && !process.env.NO_COLOR && process.env.HERDR_SWARM_PLAIN !== "1";
+  private readonly md = new MarkdownStream(() => (process.stdout.columns || 80) - 1);
+  /** `pretty`: the prompt mark is the last thing on the screen. */
+  private promptShown = false;
 
   private readonly shepherd: boolean;
   private watcher: Watcher | null = null;
@@ -239,7 +250,10 @@ export class Bridge {
 
     this.writeToken();
     this.port = await this.server.listen();
-    this.out(`herdr-swarm ${VERSION} · ${this.app} · ${this.opts.cwd} · port ${this.port}\n`);
+    this.line(
+      `herdr-swarm ${VERSION} · ${this.app} · ${this.opts.cwd} · port ${this.port}`,
+      STYLE.dim,
+    );
     // hc pastes template bodies and `hc send` text as one bracketed block.
     this.raw(PASTE_ON);
     // Queue the task before the port label goes out: a parent that waits for the
@@ -446,8 +460,8 @@ export class Bridge {
       this.server.broadcast("config", { config: this.store.state.config });
     }
     if (printed === null) return;
-    if (update.sessionUpdate === "agent_message_chunk") this.out(printed);
-    else this.line(printed);
+    if (update.sessionUpdate === "agent_message_chunk") this.say(printed);
+    else this.line(printed, STYLE.dim);
   }
 
   private async onPermission(
@@ -530,7 +544,10 @@ export class Bridge {
     if (this.running || this.closing || !this.sessionId || !this.conn) return;
     // Prompts first: events are delivered only once nothing is queued.
     const next = this.queue.shift() ?? this.flushEvents();
-    if (!next) return;
+    if (!next) {
+      this.showPrompt();
+      return;
+    }
     this.setQueued();
     void this.runTurn(next);
   }
@@ -560,7 +577,8 @@ export class Bridge {
     this.waiting = false;
     this.stopped = false;
     this.store.addUserTurn(turn.turn, turn.text, turn.source);
-    if (turn.source !== "stdin") this.line(`> ${turn.text}`);
+    if (turn.source !== "stdin") this.line(`> ${turn.text}`, STYLE.dim);
+    else this.typed();
     this.report({ state: "working" });
     this.server.broadcast("turn.start", {
       turn: turn.turn,
@@ -585,8 +603,13 @@ export class Bridge {
     this.store.state.running = false;
     this.store.state.lastStopReason = stopReason;
     this.server.broadcast("turn.end", { turn: turn.turn, stopReason });
-    if (!this.atLineStart) this.out("\n");
-    this.out(`\n-- ${stopReason} --\n`);
+    if (this.pretty) {
+      // The prompt mark that follows says the turn is over; only another ending is spelled out.
+      this.line(stopReason === "end_turn" ? "" : `-- ${stopReason} --`, STYLE.dim);
+    } else {
+      if (!this.atLineStart) this.out("\n");
+      this.out(`\n-- ${stopReason} --\n`);
+    }
 
     if (this.closing) return;
     const failed = stopReason === "error";
@@ -1021,14 +1044,75 @@ export class Bridge {
   private out(raw: string): void {
     const text = ptySafe(raw);
     if (text === "" || !process.stdout.writable) return;
+    this.endAgentText();
     process.stdout.write(text);
     this.atLineStart = text.endsWith("\n");
   }
 
-  /** Print one line, starting on a fresh line. */
-  private line(text: string): void {
-    if (!this.atLineStart) this.out("\n");
-    this.out(`${text}\n`);
+  /**
+   * Print one line, starting on a fresh line. `style` (SGR codes) applies
+   * on a real terminal only, and is the bridge's own: the text is stripped
+   * of control characters first.
+   */
+  private line(text: string, style?: string): void {
+    if (!this.pretty || !style) {
+      if (!this.atLineStart) this.out("\n");
+      this.out(`${text}\n`);
+      return;
+    }
+    if (!process.stdout.writable) return;
+    this.endAgentText();
+    const safe = ptySafe(text);
+    process.stdout.write(`${this.atLineStart ? "" : "\n"}${safe ? styled(style, safe) : ""}\n`);
+    this.atLineStart = true;
+  }
+
+  /** A chunk of the agent's reply: as it is, or on a real terminal styled and wrapped. */
+  private say(raw: string): void {
+    if (!this.pretty) {
+      this.out(raw);
+      return;
+    }
+    if (!process.stdout.writable) return;
+    this.clearPrompt();
+    const text = this.md.push(ptySafe(raw));
+    if (text) process.stdout.write(text);
+    this.atLineStart = this.md.atLineStart;
+  }
+
+  /** `pretty`: what the markdown stream held back goes out, before anything that is not agent text. */
+  private endAgentText(): void {
+    if (!this.pretty) return;
+    this.clearPrompt();
+    const text = this.md.end();
+    if (text) {
+      process.stdout.write(text);
+      this.atLineStart = this.md.atLineStart;
+    }
+    this.md.restart();
+  }
+
+  /** `pretty`, idle: a prompt mark, so what is typed or sent reads as a prompt. */
+  private showPrompt(): void {
+    if (!this.pretty || this.promptShown || this.closing || !process.stdout.writable) return;
+    this.endAgentText();
+    process.stdout.write(`${this.atLineStart ? "" : "\n"}${styled(STYLE.prompt, "❯")} `);
+    this.promptShown = true;
+    this.atLineStart = false;
+  }
+
+  /** Output is about to follow the prompt mark: the mark goes. */
+  private clearPrompt(): void {
+    if (!this.promptShown) return;
+    this.promptShown = false;
+    process.stdout.write(ERASE_LINE);
+    this.atLineStart = true;
+  }
+
+  /** A prompt came from the keyboard: the tty echoed it after the mark, and its Enter ended the line. */
+  private typed(): void {
+    this.promptShown = false;
+    this.atLineStart = true;
   }
 
   private report(status: Status): void {
