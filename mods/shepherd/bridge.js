@@ -328,6 +328,8 @@ export class Model {
         }
         return true;
       case "turn.end":
+        // A cancel ends the queued turns first: the running one is still running.
+        if (p.turn != null && p.turn !== s.turn) return false;
         s.running = false;
         return true;
       case "status":
