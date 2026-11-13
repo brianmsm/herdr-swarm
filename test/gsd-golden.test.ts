@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { HcTerminal } from "../src/hc.ts";
-import { Golden, type GoldenActs } from "../src/gsd/golden.ts";
+import { Golden, RECHECK_POLL_MS, type GoldenActs, type Timer } from "../src/gsd/golden.ts";
 import type { GsdDeps } from "../src/gsd/io.ts";
 import { Caps } from "../src/gsd/next.ts";
 import { CORE_MARKER } from "../src/gsd/resolver.ts";
@@ -105,12 +105,21 @@ function acts(over: Partial<GoldenActs> = {}): Fake {
 
 function golden(
   a: Fake,
-  opts: { caps?: Caps; halted?: () => boolean; d?: GsdDeps; self?: string } = {},
+  opts: {
+    caps?: Caps;
+    halted?: () => boolean;
+    closing?: () => boolean;
+    timer?: Timer;
+    d?: GsdDeps;
+    self?: string;
+  } = {},
 ): Golden {
   return new Golden({
     caps: opts.caps ?? new Caps(),
     acts: a,
     halted: opts.halted ?? (() => false),
+    ...(opts.closing ? { closing: opts.closing } : {}),
+    ...(opts.timer ? { timer: opts.timer } : {}),
     self: opts.self ?? "t1",
     cfg: CFG,
     deps: opts.d ?? project(),
@@ -301,5 +310,181 @@ describe("golden mode", () => {
     const drafted = await golden(b).next(member(), PROSE_SCREEN);
     expect(drafted?.goldenError).toBe("the input box holds text; nothing sent: wait, no");
     expect(b.calls).toEqual([]);
+  });
+});
+
+/** Timers the test fires by hand: each is [ms, fire], newest last; a cancelled one is dropped. */
+function timers(): Timer & { due: { ms: number; fire: () => void }[] } {
+  const due: { ms: number; fire: () => void }[] = [];
+  const timer = ((fn: () => void, ms: number) => {
+    const entry = { ms, fire: fn };
+    due.push(entry);
+    return () => {
+      const i = due.indexOf(entry);
+      if (i >= 0) due.splice(i, 1);
+    };
+  }) as Timer & { due: typeof due };
+  timer.due = due;
+  return timer;
+}
+
+/** Fire the one timer due, and let the re-check it starts finish. */
+async function fire(t: ReturnType<typeof timers>): Promise<void> {
+  expect(t.due).toHaveLength(1);
+  const entry = t.due.shift()!;
+  entry.fire();
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+}
+
+describe("golden mode, S2 re-check", () => {
+  const RECENT = NOW - 120_000; // a sibling that went done two minutes ago: quiet in eight
+
+  function held(over: { busy?: boolean } = {}) {
+    const a = acts();
+    a.others = [
+      member({ address: "t9", status: { state: "done", app: "claude-code" } }),
+      over.busy
+        ? member({ address: "t4", status: { state: "working", app: "claude-code" } })
+        : {
+            ...member({ address: "t4", status: { state: "done", app: "claude-code" } }),
+            status_ms: RECENT,
+          },
+    ];
+    // list() is the siblings; get() answers for the member too.
+    a.list = async () => [{ address: "t4", cwd: ROOT }];
+    return a;
+  }
+
+  it("asks again when the sibling goes quiet, acts, and says so in a note", async () => {
+    const a = held();
+    const t = timers();
+    const notes: { terminal: string; handled?: string }[] = [];
+    const g = golden(a, { timer: t });
+    g.attach((terminal, what) => notes.push({ terminal, handled: what.handled }));
+    const n = await g.next(member(), CLEAN_SCREEN);
+    expect(n).toMatchObject({ action: "hold", rule: "sibling-active" });
+    // Due when t4's ten quiet minutes end: eight minutes from now, and a second.
+    expect(t.due.map((d) => d.ms)).toEqual([480_000 + 1_000]);
+    expect(g.rechecking()).toEqual(["t9"]);
+
+    a.list = async () => []; // t4 has gone quiet (here: gone)
+    await fire(t);
+    expect(a.calls).toEqual(["command t9 /clear", "command t9 /gsd-progress --next"]);
+    expect(notes).toEqual([
+      { terminal: "t9", handled: "advanced: /clear, then /gsd-progress --next" },
+    ]);
+    expect(t.due).toEqual([]);
+  });
+
+  it("polls a busy sibling every minute and stays quiet while the hold holds", async () => {
+    const a = held({ busy: true });
+    const t = timers();
+    const notes: unknown[] = [];
+    const g = golden(a, { timer: t });
+    g.attach((_t, what) => notes.push(what));
+    await g.next(member(), CLEAN_SCREEN);
+    expect(t.due.map((d) => d.ms)).toEqual([RECHECK_POLL_MS]);
+    await fire(t);
+    expect(notes).toEqual([]);
+    expect(a.calls).toEqual([]);
+    expect(t.due.map((d) => d.ms)).toEqual([RECHECK_POLL_MS]);
+  });
+
+  it("presses nothing while halted, keeps asking, and drops it when closing", async () => {
+    let paused = false;
+    let closing = false;
+    const a = held({ busy: true });
+    const t = timers();
+    const g = golden(a, { timer: t, halted: () => paused || closing, closing: () => closing });
+    await g.next(member(), CLEAN_SCREEN);
+    a.list = async () => []; // the sibling went quiet, but the shepherd is paused
+    paused = true;
+    await fire(t);
+    expect(a.calls).toEqual([]);
+    expect(t.due.map((d) => d.ms)).toEqual([RECHECK_POLL_MS]);
+    closing = true;
+    await fire(t);
+    expect(a.calls).toEqual([]);
+    expect(t.due).toEqual([]);
+  });
+
+  it("ends when the member moved on or is gone, on forget and on a new answer", async () => {
+    const t = timers();
+    let a = held({ busy: true });
+    let g = golden(a, { timer: t });
+    await g.next(member(), CLEAN_SCREEN);
+    a.others[0] = member({ address: "t9", status: { state: "working", app: "claude-code" } });
+    await fire(t);
+    expect(t.due).toEqual([]);
+
+    a = held({ busy: true });
+    g = golden(a, { timer: t });
+    await g.next(member(), CLEAN_SCREEN);
+    a.others.shift(); // t9 gone: get() throws
+    await fire(t);
+    expect(t.due).toEqual([]);
+
+    a = held({ busy: true });
+    g = golden(a, { timer: t });
+    await g.next(member(), CLEAN_SCREEN);
+    g.forget("t9");
+    expect(t.due).toEqual([]);
+
+    await g.next(member(), CLEAN_SCREEN);
+    expect(t.due).toHaveLength(1);
+    a.list = async () => [];
+    await g.next(member(), CLEAN_SCREEN); // its own done came first: that answer replaces it
+    expect(t.due).toEqual([]);
+  });
+
+  it("an answer that is no longer the hold goes out without handled, to wake the agent", async () => {
+    const a = held({ busy: true });
+    const t = timers();
+    const notes: { handled?: string; rule?: string }[] = [];
+    const branch = { name: "main" };
+    const g = golden(a, { timer: t, d: project(branch) });
+    g.attach((_t, what) => notes.push({ handled: what.handled, rule: what.next?.rule }));
+    await g.next(member(), CLEAN_SCREEN);
+    branch.name = "feature"; // S4 now: the checkout moved
+    a.list = async () => [];
+    await fire(t);
+    expect(a.calls).toEqual([]);
+    expect(notes).toEqual([{ handled: undefined, rule: "branch-moved" }]);
+    expect(t.due).toEqual([]);
+  });
+
+  it("a new answer for the member stops a re-check under way: no more keys, no note", async () => {
+    const a = held({ busy: true });
+    const t = timers();
+    const notes: unknown[] = [];
+    // The re-check's /clear hangs until we let it go: a new done arrives meanwhile.
+    let letGo: () => void = () => undefined;
+    let clearing = false;
+    a.command = async (term, text) => {
+      a.calls.push(`command ${term} ${text}`);
+      if (text === "/clear" && !clearing) {
+        clearing = true;
+        await new Promise<void>((r) => (letGo = r));
+        return { started: false };
+      }
+      return { started: true };
+    };
+    const g = golden(a, { timer: t });
+    g.attach((_t, what) => notes.push(what));
+    await g.next(member(), CLEAN_SCREEN);
+    a.list = async () => [];
+    const due = t.due.shift()!;
+    due.fire();
+    for (let i = 0; i < 50 && !clearing; i++) await new Promise((r) => setImmediate(r));
+    expect(clearing).toBe(true);
+    // The member's own done: its answer replaces the re-check (here it is still mid-/clear).
+    const fresh = g.next(member(), CLEAN_SCREEN);
+    letGo();
+    await fresh;
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    // One /clear from the re-check, then the new answer's own /clear and command; the re-check
+    // pressed nothing after its /clear, and said nothing.
+    expect(a.calls.filter((c) => c === "command t9 /gsd-progress --next")).toHaveLength(1);
+    expect(notes).toEqual([]);
   });
 });

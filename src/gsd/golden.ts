@@ -22,6 +22,15 @@
  * it). Shepherd's triage veto (an LLM classifier) is not ported: the
  * never-auto words are the only content gate.
  *
+ * S2 re-check (#41): a member held by the sibling guard is asked again on its
+ * own, once the sibling's quiet window ends (`Activity.quietAt`) or, for a
+ * sibling busy now, every `RECHECK_POLL_MS`. The re-check is the full path
+ * (`next`): the guards, the caps, the branch pin, Stop. Whatever it finds
+ * other than the same hold goes out as a `note` event of the member
+ * (`GsdAdvisor.attach`), acted on or not, and the timer ends. A member
+ * that is gone or no longer `done`, a new answer for it, `forget` and a
+ * closing shepherd end it too; a paused one keeps it and asks after resume.
+ *
  * Stop is the killswitch: once the shepherd is paused, stopped or closing,
  * or the watcher gave up waiting (its `AbortSignal`), no further key is
  * pressed. That is checked before each act, between `/clear` and the
@@ -44,6 +53,32 @@ import { Caps, nextFor, type GoldenGuards, type GsdNext } from "./next.ts";
 import { splitScreen } from "./policy.ts";
 import { cachedRootOf, checkoutBranch, Workspace } from "./space.ts";
 import { defaultGsdConfig, viewOf, type GsdConfig, type TerminalView } from "./types.ts";
+
+/** S2 re-check: how often a member held by a busy sibling is asked again. */
+export const RECHECK_POLL_MS = 60_000;
+/** One re-check, its act included (the bridge's own limit for an answer). */
+const RECHECK_TIMEOUT_MS = 180_000;
+/** Past the sibling's quiet time, so it reads as quiet. */
+const RECHECK_MARGIN_MS = 1_000;
+
+/**
+ * What a re-check found, for the member's `note` event: `handled` when it acted (a note that
+ * starts no turn), `next` alone when it did not (the agent is woken, as for a `done` with the
+ * same answer), `nextError` when the re-check failed.
+ */
+export type GoldenNote = (
+  terminal: string,
+  what: { handled?: string; next?: GsdNext; nextError?: string },
+) => void;
+
+/** Run `fn` after `ms`; the answer cancels it. */
+export type Timer = (fn: () => void, ms: number) => () => void;
+
+const realTimer: Timer = (fn, ms) => {
+  const handle = setTimeout(fn, ms);
+  handle.unref?.();
+  return () => clearTimeout(handle);
+};
 
 /** How long golden mode waits for a member to settle after `/clear`. */
 const CLEAR_SETTLE_MS = 5_000;
@@ -77,6 +112,11 @@ export interface GoldenOptions {
   acts: GoldenActs;
   /** The shepherd is paused, stopped or closing: suggest, never act, and stop an act under way. */
   halted?: () => boolean;
+  /** The shepherd is closing: a re-check due then is dropped, not kept for later. */
+  closing?: () => boolean;
+  /** Tests replace the re-check's timers and its poll. */
+  timer?: Timer;
+  recheckPollMs?: number;
   /** Terminals that are never siblings: the shepherd's own. */
   self?: string | null;
   cfg?: GsdConfig;
@@ -92,6 +132,13 @@ export class Golden {
   private readonly rootOf: (cwd: string) => Promise<string | null>;
   /** S4: the branch each member's checkout was on when golden mode first saw it. */
   private readonly pins = new Map<string, string>();
+  /** S2: when the sibling the last check found goes quiet; null for one busy now. */
+  private readonly quietAt = new Map<string, number | null>();
+  /** S2 re-check: one timer per held member, by address; the value cancels it. */
+  private readonly timers = new Map<string, () => void>();
+  /** S2 re-checks under way, by address: aborted when a new answer for the member comes. */
+  private readonly inflight = new Map<string, AbortController>();
+  private notify: GoldenNote | null = null;
 
   constructor(opts: GoldenOptions) {
     this.opts = opts;
@@ -100,9 +147,21 @@ export class Golden {
     this.rootOf = cachedRootOf(this.deps);
   }
 
-  /** The member left the shepherd: a later adoption pins its branch afresh. */
+  /** Where a re-check's findings go: the watcher's `note` (`GsdAdvisor.attach`). */
+  attach(note: GoldenNote): void {
+    this.notify = note;
+  }
+
+  /** The member left the shepherd: a later adoption pins its branch afresh, and no re-check is due. */
   forget(terminal: string): void {
     this.pins.delete(terminal);
+    this.quietAt.delete(terminal);
+    this.cancel(terminal);
+  }
+
+  /** The members waiting on a re-check, for tests and the curious. */
+  rechecking(): string[] {
+    return [...this.timers.keys()];
   }
 
   /**
@@ -110,6 +169,18 @@ export class Golden {
    * `signal`, the watcher's, aborts when it stops waiting for the answer.
    */
   async next(
+    info: HcTerminal,
+    screenText: string | null,
+    signal?: AbortSignal,
+  ): Promise<GsdNext | null> {
+    // A new answer for the member replaces any re-check, due or under way: two acts never
+    // type into one terminal at once.
+    this.cancel(info.address);
+    return this.decideAndAct(info, screenText, signal);
+  }
+
+  /** `next` without the cancel: a re-check's own answer must not abort itself. */
+  private async decideAndAct(
     info: HcTerminal,
     screenText: string | null,
     signal?: AbortSignal,
@@ -123,8 +194,12 @@ export class Golden {
       golden: this.guards(),
     });
     const stopped = (): boolean => this.opts.halted?.() === true || signal?.aborted === true;
-    if (!next || stopped()) return next;
     const terminal = info.address;
+    if (next && isSiblingHold(next) && this.opts.closing?.() !== true) {
+      const quiet = this.quietAt.get(terminal) ?? null;
+      this.arm(terminal, quiet === null ? this.poll() : quiet - this.now() + RECHECK_MARGIN_MS);
+    }
+    if (!next || stopped()) return next;
     try {
       if (next.action === "advance") await this.advance(terminal, next, stopped);
       else if (next.action === "answer") await this.answer(terminal, next, stopped);
@@ -133,6 +208,80 @@ export class Golden {
       next.goldenError = err instanceof Error ? err.message : String(err);
     }
     return next;
+  }
+
+  private poll(): number {
+    return this.opts.recheckPollMs ?? RECHECK_POLL_MS;
+  }
+
+  private arm(terminal: string, ms: number): void {
+    // The timer only: the re-check that arms the next look must not abort itself.
+    this.timers.get(terminal)?.();
+    const timer = this.opts.timer ?? realTimer;
+    this.timers.set(
+      terminal,
+      timer(() => void this.recheck(terminal), Math.max(ms, RECHECK_MARGIN_MS)),
+    );
+  }
+
+  private cancel(terminal: string): void {
+    this.timers.get(terminal)?.();
+    this.timers.delete(terminal);
+    this.inflight.get(terminal)?.abort();
+    this.inflight.delete(terminal);
+  }
+
+  /** S2: ask about a held member again, the full path; tell the watcher what changed. */
+  private async recheck(terminal: string): Promise<void> {
+    this.timers.delete(terminal);
+    if (this.opts.closing?.()) return;
+    if (this.opts.halted?.()) {
+      // Paused or stopped: keep asking, so the hold clears after a resume.
+      this.arm(terminal, this.poll());
+      return;
+    }
+    // Aborted by `cancel`: a new answer for the member came while this one ran.
+    const mine = new AbortController();
+    this.inflight.set(terminal, mine);
+    try {
+      await this.recheckOnce(terminal, mine.signal);
+    } finally {
+      if (this.inflight.get(terminal) === mine) this.inflight.delete(terminal);
+    }
+  }
+
+  private async recheckOnce(terminal: string, cancelled: AbortSignal): Promise<void> {
+    let info: HcTerminal;
+    try {
+      info = { ...(await this.opts.acts.get(terminal)), address: terminal };
+    } catch {
+      return; // gone
+    }
+    if (info.status?.state !== "done" || cancelled.aborted) return; // it moved on
+    let screen: string | null = null;
+    try {
+      screen = await this.opts.acts.screen(terminal);
+    } catch {
+      /* the rules read a missing screen as such */
+    }
+    if (cancelled.aborted) return;
+    const signal = AbortSignal.any([cancelled, AbortSignal.timeout(RECHECK_TIMEOUT_MS)]);
+    let next: GsdNext | null;
+    try {
+      next = await this.decideAndAct(info, screen, signal);
+    } catch (err) {
+      if (!cancelled.aborted) {
+        this.notify?.(terminal, {
+          nextError: `re-check after a sibling hold failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+      return;
+    }
+    // Replaced by a new answer: that one speaks for the member.
+    if (cancelled.aborted) return;
+    if (!next || isSiblingHold(next)) return; // still held: the next look is armed
+    // Acted: a note. Did not: the answer alone, which wakes the agent as a `done` would.
+    this.notify?.(terminal, next.handled ? { handled: next.handled, next } : { next });
   }
 
   private async advance(terminal: string, next: GsdNext, stopped: () => boolean): Promise<void> {
@@ -234,6 +383,7 @@ export class Golden {
       now: this.now(),
       quietMs: this.cfg.siblingQuietMs,
     });
+    this.quietAt.set(view.address, hit?.quietAt ?? null);
     return hit?.why ?? null;
   }
 
@@ -255,6 +405,10 @@ export class Golden {
   private now(): number {
     return this.opts.now?.() ?? Date.now();
   }
+}
+
+function isSiblingHold(next: GsdNext): boolean {
+  return next.action === "hold" && next.rule === "sibling-active";
 }
 
 /**

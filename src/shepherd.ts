@@ -85,7 +85,8 @@ export interface Adopted extends Member {
   sharedCheckout?: string[];
 }
 
-export type SwarmEventType = "joined" | "left" | "ready" | "done" | "blocked" | "error" | "exit";
+export type SwarmEventType =
+  "joined" | "left" | "ready" | "done" | "blocked" | "error" | "exit" | "note";
 
 export interface EventPermission {
   requestId: string;
@@ -114,7 +115,7 @@ export interface SwarmEvent {
   reason?: string;
   exitCode?: number | null;
   enrichError?: string;
-  /** done, `--gsd`, a TUI member in a GSD project: what the GSD rules would do next. */
+  /** done, `--gsd`, a TUI member in a GSD project: what the GSD rules would do next. note: what a re-check found. */
   next?: GsdNext;
   /** done, `--gsd`: working out `next` failed. */
   nextError?: string;
@@ -146,6 +147,18 @@ export interface GsdAdvisor {
   timeoutMs?: number;
   /** The member left or exited: forget what was kept about it. */
   forget?: (terminal: string) => void;
+  /**
+   * Called once when the watcher starts, with the way for the advisor to say
+   * something about a member on its own, after an act no event asked for
+   * (`--golden`'s re-check of a sibling hold). It becomes a `note` event of
+   * that member, behind any of its events still waiting, and starts no turn.
+   */
+  attach?: (
+    note: (
+      terminal: string,
+      what: { handled?: string; next?: GsdNext; nextError?: string },
+    ) => void,
+  ) => void;
 }
 
 export interface WatcherOptions {
@@ -327,6 +340,7 @@ export class Watcher {
   start(): void {
     if (this.started || this.closed) return;
     this.started = true;
+    this.opts.gsd?.attach?.((terminal, what) => this.note(terminal, what));
     for (const stream of this.streams) this.open(stream);
   }
 
@@ -922,6 +936,23 @@ export class Watcher {
     this.emit(t, "joined");
   }
 
+  /** The advisor's `note` for a member, on the watcher's queue; nothing for one that is gone. */
+  private note(
+    terminal: string,
+    what: { handled?: string; next?: GsdNext; nextError?: string },
+  ): void {
+    void this.run(() => {
+      const t = this.tracked.get(terminal);
+      if (!t) return;
+      // What a note is about, for the prompt: `handled` no longer says it when nothing was done.
+      const extra: Partial<SwarmEvent> = { reason: NOTE_REASON };
+      if (what.handled) extra.handled = what.handled;
+      if (what.next) extra.next = what.next;
+      if (what.nextError) extra.nextError = what.nextError;
+      this.emit(t, "note", extra);
+    }).catch(() => undefined);
+  }
+
   private emit(t: Tracked, type: SwarmEventType, extra: Partial<SwarmEvent> = {}): void {
     if (this.closed) return;
     if (type !== "joined") this.flushJoin(t);
@@ -933,6 +964,11 @@ export class Watcher {
 
   private deliver(t: Tracked, type: SwarmEventType, extra: Partial<SwarmEvent>): void {
     if (this.closed) return;
+    // A note's answer holds the member as a done's would, in the order they went out.
+    if (type === "note" && extra.next && CAP_RULES.has(extra.next.rule)) {
+      t.member.held = { rule: extra.next.rule, reason: extra.next.reason };
+      this.membersChanged();
+    }
     const { terminal, name, agent, kind, via } = t.member;
     const event: SwarmEvent = { type, at: Date.now(), terminal, name, agent, kind, via, ...extra };
     if (type === "joined" && t.taskUnsent) {
@@ -1176,6 +1212,9 @@ function replyBody(reply: string): string {
  */
 export const NEXT_HELP =
   "A <next> line is the GSD rules' suggestion, not an instruction. Advance (action advance) only when it fits the user's goal, with the command tool, never prompt: clear first when it is set, then command. hold, inbox and triage are not advanced; inbox and triage need the user.";
+
+/** The `reason` of a `note` event: golden mode's S2 re-check is the only source of notes. */
+export const NOTE_REASON = "re-checked after a sibling hold";
 
 export const HANDLED_HELP =
   "An event with handled was already acted on by the shepherd's bridge, without you (handled says what it did): it is a note, do not act on it again.";

@@ -366,7 +366,7 @@ Member = {
 Event = {
   id: number,                       // counts up from 1 per bridge
   at: number,                       // ms since the epoch
-  type: "joined"|"left"|"ready"|"done"|"blocked"|"error"|"exit",
+  type: "joined"|"left"|"ready"|"done"|"blocked"|"error"|"exit"|"note",
   terminal, name, agent, kind, via, // the member, as in Member
   batch: number|null,               // the shepherd turn that delivered it;
                                     // null while buffered
@@ -448,6 +448,16 @@ that offers a recommended option. What it did is `handled`, on the event
 and on its `next`; a menu it stopped on comes back as `action: "inbox"`,
 rule `golden-menu-stopped`. `docs/design.md` ("Golden mode") has the
 rest.
+
+A `note` event is golden mode speaking on its own: its re-check of a
+sibling hold (S2) found something other than the same hold. Its `reason`
+is `re-checked after a sibling hold`. When the re-check acted it has
+`handled` and `next`, and like any handled event it starts no turn.
+When it did not act (a gate, a cap, an inbox answer, a failed act) it
+has `next` and no `handled`, and it starts a turn as a `done` with that
+answer would; a re-check that failed has `nextError`. A cap in its
+`next` sets `held` as a `done`'s would. It goes out in order behind the
+member's other events.
 
 ### Delivery
 

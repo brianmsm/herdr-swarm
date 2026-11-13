@@ -128,6 +128,7 @@ function summary(e) {
   if (e.type === "done") return firstLine(e.reply) || e.msg || e.enrichError || "";
   if (e.type === "blocked") return [e.blocked, e.msg].filter(Boolean).join(": ");
   if (e.type === "error") return e.msg ?? "";
+  if (e.type === "note") return e.handled ?? e.next?.reason ?? e.nextError ?? e.reason ?? "";
   return `${e.reason ?? "ended"}${e.exitCode != null ? ` (${e.exitCode})` : ""}`;
 }
 
