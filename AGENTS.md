@@ -26,6 +26,9 @@ the swarm, and bridges it to A2A agents outside Herdr. One bundle:
 
 - `prek install` once: the hooks run `script/lint` and require
   conventional-commit messages.
+- CI (`.github/workflows/ci.yaml`) runs `script/lint`, `script/build` and
+  `script/test` on every pull request and on `main`, on Linux. Merge on
+  green: the suite takes about a minute locally, eight there.
 - `docs/design.md` and `docs/bridge-protocol.md` change in the same commit
   as the behaviour they describe. A protocol change also touches
   `src/state.ts`, each `mods/*/bridge.js` and `tools/mock-bridge.mjs`.
