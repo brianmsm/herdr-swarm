@@ -1152,14 +1152,17 @@ describe("golden mode", () => {
     }
   });
 
-  it("advances a member without its agent; the notes wait for an event that needs it", async () => {
-    // A GSD Core checkout, and a router that always answers the same: two advances that
-    // leave the state as it was, then the stall guard hands the member to the agent.
-    const repo = path.join(sb.dir, "golden-repo");
+  /**
+   * A GSD Core checkout in git, and a stand-in `gsd-tools.cjs` in the sandbox home whose router
+   * always answers the same: advances that leave the state as it was.
+   */
+  function gsdCheckout(name: string): { repo: string; git: (...args: string[]) => void } {
+    const repo = path.join(sb.dir, name);
     mkdirSync(path.join(repo, ".planning"), { recursive: true });
     writeFileSync(path.join(repo, ".planning", "STATE.md"), "# State\n");
-    const git = (...args: string[]) =>
+    const git = (...args: string[]): void => {
       spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", repo, ...args]);
+    };
     git("init", "-q", "-b", "main");
     git("add", "-A");
     git("commit", "-q", "-m", "init");
@@ -1172,6 +1175,54 @@ describe("golden mode", () => {
         `process.stdout.write(${JSON.stringify(entry)});\n`,
       );
     }
+    return { repo, git };
+  }
+
+  it("a re-check that does not act wakes the agent with its note", async () => {
+    const { repo, git } = gsdCheckout("golden-recheck");
+    const s = await shepherd(
+      { FAKE_ECHO: "1", HERDR_SWARM_RECHECK_MS: "200" },
+      "--shepherd --gsd --golden",
+    );
+    // Another agent session busy on the checkout: a working Claude Code, as far as hc knows.
+    const busy = `process.stdout.write("\\x1b]7501;state=working:app=claude-code\\x1b\\\\"); setInterval(() => {}, 1e6);`;
+    const sibling = (await fake.run([process.execPath, "-e", busy], ["--no-notify", "--cwd", repo]))
+      .address as string;
+    const member = (await fake.run(inputBoxArgv(), ["--no-notify", "--cwd", repo], s.me))
+      .address as string;
+    await delivered(s, 1); // joined
+    await fake.cli(["send", member, "--", "go"]);
+    // The hold reaches the agent, as a done's answer that was not acted on.
+    let state = await delivered(s, 2);
+    const hold = state.shepherd!.events.find((e) => e.terminal === member && e.type === "done")!;
+    expect(hold.next).toMatchObject({ action: "hold", rule: "sibling-active" });
+    expect(hold.batch).not.toBeNull();
+    const turns = s.starts().length;
+    await sleep(700); // a few polls while the sibling works: nothing
+    state = await s.state();
+    expect(state.shepherd!.events.some((e) => e.type === "note")).toBe(false);
+    expect(s.starts()).toHaveLength(turns);
+
+    // The checkout moves to another branch, and the sibling goes: the re-check finds S4, acts
+    // on nothing, and its note wakes the agent.
+    git("checkout", "-q", "-b", "elsewhere");
+    await fake.cli(["kill", sibling]);
+    state = await delivered(s, 3);
+    const note = state.shepherd!.events.find((e) => e.type === "note")!;
+    expect(note.handled).toBeUndefined();
+    expect(note.next).toMatchObject({ action: "inbox", rule: "branch-moved" });
+    expect(note.batch).not.toBeNull();
+    const woke = s.starts().at(-1)!;
+    expect(woke.source).toBe("event");
+    expect(woke.text).toContain('type="note"');
+    expect(woke.text).toContain('reason="re-checked after a sibling hold"');
+    expect(fake.get(member)!.output).not.toMatch(/submitted "\/clear"/);
+  }, 60_000);
+
+  it("advances a member without its agent; the notes wait for an event that needs it", async () => {
+    // Two advances that leave the state as it was, then the stall guard hands the member to the
+    // agent.
+    const { repo } = gsdCheckout("golden-repo");
 
     const s = await shepherd({ FAKE_ECHO: "1" }, "--shepherd --gsd --golden");
     const member = (await fake.run(inputBoxArgv(), ["--no-notify", "--cwd", repo], s.me))

@@ -1159,6 +1159,46 @@ describe("shepherd watcher with --golden", () => {
     expect(signal!.aborted).toBe(true);
   });
 
+  it("an advisor's note is a note event, behind the member's waiting done, and a cap in it holds", async () => {
+    let note: Parameters<NonNullable<GsdAdvisor["attach"]>>[0] | null = null;
+    let release: () => void = () => undefined;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    let asked = false;
+    const gsd: GsdAdvisor = {
+      caps: new Caps(),
+      next: async () => {
+        asked = true;
+        await slow;
+        return suggestion();
+      },
+      attach: (n) => (note = n),
+    };
+    const w = await watch({ gsd });
+    expect(note).not.toBeNull();
+    const child = await probe(w.me);
+    tell(child, "working");
+    tell(child, "done");
+    await until(() => asked, "the done to wait on the rules");
+    // A note now waits behind that done.
+    note!(child, {
+      handled: "re-checked after the sibling hold; nothing done: inbox (stall)",
+      next: suggestion({ action: "inbox", rule: "stall", reason: "unchanged" }),
+    });
+    await sleep(100);
+    expect(w.events.filter((e) => e.terminal === child).map((e) => e.type)).toEqual(["joined"]);
+    release();
+    const done = await w.next("done", child);
+    const n = await w.next("note", child);
+    expect(w.events.indexOf(n)).toBeGreaterThan(w.events.indexOf(done));
+    expect(n.handled).toBe("re-checked after the sibling hold; nothing done: inbox (stall)");
+    expect(n.next).toMatchObject({ rule: "stall" });
+    expect(w.watcher.members()[0]!.held).toEqual({ rule: "stall", reason: "unchanged" });
+    // Nothing for a terminal that is not a member.
+    note!("t999", { handled: "x" });
+    await sleep(50);
+    expect(w.events.some((e) => e.terminal === "t999")).toBe(false);
+  });
+
   it("asks nothing about blocked without it", async () => {
     const gsd = advisor(() => suggestion({ action: "answer" }));
     const w = await watch({ gsd });
