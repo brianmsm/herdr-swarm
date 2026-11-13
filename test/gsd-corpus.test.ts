@@ -2,7 +2,7 @@
 // written to a temp dir; the backend is a node script reading the prompt on stdin.
 
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -142,6 +142,8 @@ describe("triage corpus", () => {
     >;
     expect(rec).toMatchObject({ label: "prod_or_destructive", labeled_by: "owner", verdicts: [] });
     expect(statSync(join(dir, "1-prod.json")).mode & 0o777).toBe(0o600);
+    // Written beside the record and renamed over it: nothing else is left in the folder.
+    expect(readdirSync(dir).filter((n) => n.endsWith(".tmp"))).toEqual([]);
     expect(cli("1-prod", "maybe").stderr).toMatch(/a label is one of/);
     expect(cli("../x", "unclear").stderr).toMatch(/not a case id/);
     expect(() => labelCase("nope", "unclear", dir)).toThrow(/no case nope/);
