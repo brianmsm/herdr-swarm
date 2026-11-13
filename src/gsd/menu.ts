@@ -6,6 +6,11 @@
  * question, select **every** area a multi-select question offers ("be
  * liberal with the discussion"), then submit.
  *
+ * GSD's discuss workflow asks its own flow questions with fixed labels and
+ * no recommendation ("More questions" / "Next area", "Explore more gray
+ * areas" / "I'm ready for context", "Accept all" … "Discuss deeper"): the
+ * golden path takes the option that moves on (`flowOption`).
+ *
  * The dialog is only ever read as screen text, and the answerer is
  * closed-loop: after every key it re-reads the screen and checks that the
  * key did what was expected (the cursor moved, a box was ticked, the
@@ -78,6 +83,43 @@ export function isSpecial(o: Option): boolean {
 
 export function isRecommended(o: Option): boolean {
   return RECOMMENDED.test(o.text);
+}
+
+/**
+ * GSD's discuss flow menus (`workflows/discuss-phase/modes/default.md`,
+ * `references/autonomous-smart-discuss.md`): the option that moves on, and
+ * one that must sit beside it. The model words the question itself, so only
+ * the labels are matched, both of them, whole.
+ */
+const FLOW_MENUS: { go: RegExp; beside: RegExp }[] = [
+  { go: /^next area$/iu, beside: /^more questions$/iu },
+  { go: /^i['’]?m ready for context$/iu, beside: /^explore more gray areas$/iu },
+  { go: /^accept all$/iu, beside: /^discuss deeper$/iu },
+];
+
+/** An option's label without "(Recommended)" and closing punctuation. */
+function label(o: Option): string {
+  return o.text
+    .replace(RECOMMENDED, "")
+    .replace(/[.!]+\s*$/u, "")
+    .trim();
+}
+
+/**
+ * On one of GSD's discuss flow menus, the option that moves on ("Next area",
+ * "I'm ready for context", "Accept all"); null on any other dialog. It is
+ * chosen with no recommendation and without the deny check: it decides
+ * nothing about the work, and every question of the area it leaves was
+ * checked when it was asked.
+ */
+export function flowOption(d: Dialog): Option | null {
+  if (isMulti(d)) return null;
+  const real = realOptions(d);
+  for (const f of FLOW_MENUS) {
+    const go = real.filter((o) => f.go.test(label(o)));
+    if (go.length === 1 && real.some((o) => f.beside.test(label(o)))) return go[0] ?? null;
+  }
+  return null;
 }
 
 /** The options that can be chosen. */
@@ -413,7 +455,7 @@ export async function answer(
     }
 
     if (current === null || current.question !== d.question) {
-      exemptNow = isMulti(d) && exempt(d.question);
+      exemptNow = (isMulti(d) && exempt(d.question)) || flowOption(d) !== null;
       const why = exemptNow ? null : deny(d.question);
       if (why) {
         return result(
@@ -448,9 +490,10 @@ export async function answer(
       continue;
     }
 
+    const flow = flowOption(d);
     const recommended = realOptions(d).filter(isRecommended);
-    const target = recommended[0];
-    if (recommended.length !== 1 || !target) {
+    const target = flow ?? recommended[0];
+    if (!target || (!flow && recommended.length !== 1)) {
       return result(
         false,
         recommended.length === 0
@@ -458,7 +501,7 @@ export async function answer(
           : "more than one option is marked recommended",
       );
     }
-    const why = deny(`${target.text} ${target.description}`);
+    const why = flow ? null : deny(`${target.text} ${target.description}`);
     if (why) {
       return result(false, `recommended option touches a never-auto area (${why}): ${target.text}`);
     }
@@ -486,6 +529,8 @@ export function plan(d: Dialog): string {
       .join(", ");
     return `tick every area (${names}) and continue`;
   }
+  const flow = flowOption(d);
+  if (flow) return `choose ${flow.number}. ${flow.text} (GSD's discuss flow: move on)`;
   const rec = realOptions(d).filter(isRecommended);
   const only = rec[0];
   if (rec.length === 1 && only) return `choose ${only.number}. ${only.text}`;
@@ -502,7 +547,7 @@ export function refusal(
   deny: (text: string) => string | null,
   exempt: (question: string) => boolean = () => false,
 ): string | null {
-  if (isReview(d)) return null;
+  if (isReview(d) || flowOption(d)) return null;
   const exemptNow = isMulti(d) && exempt(d.question);
   const why = exemptNow ? null : deny(d.question);
   if (why) return `question touches a never-auto area (${why}): ${head(d.question, 120)}`;

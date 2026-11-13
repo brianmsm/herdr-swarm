@@ -632,7 +632,9 @@ refuses, before pressing anything, a question or a chosen option that
 touches a never-auto area (prod, deploy, migrations, delete, force,
 secrets and the like; a menu choosing which areas to discuss is exempt),
 and a menu with no recommended option or several: the agent asks the
-user then. `picks` is each question with what was chosen, `trace` the
+user then. GSD's discuss flow menus have no recommendation and get the
+option that moves on: "Next area", "I'm ready for context", "Accept
+all". `picks` is each question with what was chosen, `trace` the
 keys pressed (empty: untouched); `dryRun` returns `plan` and presses
 nothing.
 

@@ -906,7 +906,44 @@ recommended: that is the user's call, and the tool says so. A
 multi-select question that picks which areas to discuss
 (`isDiscussionMenu`, shepherd's D13b) is exempt from the deny check,
 since its options are topics, not actions; the questions asked inside
-the discussion keep it. A refusal is a result (`stopped`, `reason`),
+the discussion keep it.
+
+GSD's discuss workflow also asks its own flow questions, with fixed
+option labels and no recommendation (#27): "More questions" / "Next
+area" after each area, "Explore more gray areas" / "I'm ready for
+context" at the end (`workflows/discuss-phase/modes/default.md`), and
+"Accept all" … "Discuss deeper" in smart discuss
+(`references/autonomous-smart-discuss.md`). On those the answerer takes
+the option that moves on (`flowOption`), without the recommendation rule
+or the deny check. Why:
+
+- The golden path already means "take what GSD proposes and keep
+  going"; the option that loops ("More questions", "Explore more gray
+  areas") would only ask the model to invent more questions, and
+  "Accept all" records the recommended answers the golden path would
+  have picked one by one.
+- The choice decides nothing about the work. The questions of the area
+  it leaves were each deny-checked when they were asked, so a "More
+  questions about Deploy pipeline, or move on?" is not itself a
+  never-auto question.
+- Only the labels are matched, and both of the pair must be on the menu:
+  the model words the question itself ("Is anything still unclear?" in
+  place of the workflow's "Which gray areas remain unclear?"), but kept
+  the labels in every live run. A single select only.
+- A recommendation does not override it: "More questions
+  (Recommended)" still gets "Next area", so a discussion cannot loop on
+  the answerer.
+
+Without it, a whole discussion could not run on the golden path: the
+answerer stopped after the first area and, in a tabbed dialog, before
+its Submit tab, and the shepherd agent fell back to pressing Enter with
+`keys`. Shepherd's `menu.py` has no such rule. On 2026-11-12 (Claude
+Code 2.1.323, a throwaway GSD Core project) `/gsd-discuss-phase 3` ran
+to its CONTEXT.md with the answerer alone: an area multi-select, 17
+single questions, three "Next area" and the closing "I'm ready for
+context". The two flow screens are fixtures in `test/gsd-menu.test.ts`.
+
+A refusal is a result (`stopped`, `reason`),
 not an error; `trace` lists every key pressed, so an empty trace means
 the dialog was not touched. `dryRun` returns `plan` and the refusal a
 real run would hit on this screen, and presses nothing.
