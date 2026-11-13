@@ -28,7 +28,7 @@ import {
   type AnswerMenuResult,
   type WaitResult,
 } from "./swarm.ts";
-import { printJson as print } from "./util.ts";
+import { positiveNumber as positive, printJson as print } from "./util.ts";
 
 export const OPS = [
   "prompt",
@@ -64,14 +64,6 @@ export const OPS_USAGE = `usage:
 
 export function isOp(command: string | undefined): command is Op {
   return (OPS as readonly string[]).includes(command ?? "");
-}
-
-function positive(flag: string, value: string | undefined, fallback: number): number {
-  if (value === undefined) return fallback;
-  const n = Number(value);
-  if (!Number.isFinite(n) || n <= 0)
-    throw new Error(`--${flag} must be a positive number, not ${value}`);
-  return n;
 }
 
 /** `reply`, then a `-- reason --` line like a bridge's turn end. */

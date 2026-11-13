@@ -44,9 +44,10 @@
  *     ❯ 1. Submit answers
  *       2. Cancel
  *
- * Pure apart from the injected `MenuIo` and sleep.
+ * Pure apart from the injected `MenuIo` and the pauses between its reads.
  */
 
+import { sleep } from "../util.ts";
 import { head, pyRepr, pyStr, splitlines } from "./py.ts";
 
 const FOOTER = /Esc to cancel/iu;
@@ -203,11 +204,6 @@ function onlySpecials(lines: string[]): boolean {
   return texts.length > 0 && texts.every((t) => SPECIAL.test(t));
 }
 
-/** `text[:n]` in code points, as Python slices. */
-function cut(text: string, n: number): string {
-  return Array.from(text).slice(0, n).join("");
-}
-
 /**
  * The preview layout draws a box to the right of the options
  * (`❯ 1. Bool? = nil (Recommended)    ┌────┐`). Cut every line from the first
@@ -236,7 +232,7 @@ function stripPreview(lines: string[], foot: number): string[] {
   if (first === null) return lines;
   return [
     ...lines.slice(0, first),
-    ...lines.slice(first, foot).map((x) => cut(x, col).trimEnd()),
+    ...lines.slice(first, foot).map((x) => head(x, col).trimEnd()),
     ...lines.slice(foot),
   ];
 }
@@ -361,8 +357,6 @@ export interface MenuIo {
 }
 
 export type Sleep = (ms: number) => Promise<void>;
-
-const realSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface Loop {
   io: MenuIo;
@@ -494,7 +488,7 @@ export async function answer(
       },
     };
   }
-  const lp: Loop = { io, sleep: opts.sleep ?? realSleep };
+  const lp: Loop = { io, sleep: opts.sleep ?? sleep };
   const trace: string[] = [];
   const answers: Answer[] = [];
   const result = (ok: boolean, detail: string): Result => ({

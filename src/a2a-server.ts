@@ -5,7 +5,7 @@
  * mapped onto child terminals through swarm.ts: a contextId is one child,
  * a task is one of its turns.
  */
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -43,7 +43,7 @@ import { a2aTokenFile } from "./paths.ts";
 import { resolveAgent } from "./registry.ts";
 import { cancel, kill, lastAgentText, prompt, spawnChild, wait, whoami } from "./swarm.ts";
 import { stateName } from "./a2a-client.ts";
-import { errorMessage, sleep, writePrivateFile } from "./util.ts";
+import { errorMessage, sleep, tokenMatches, writePrivateFile } from "./util.ts";
 import { VERSION } from "./version.ts";
 
 export const A2A_DEFAULTS = {
@@ -157,13 +157,6 @@ export function requestToken(headers: http.IncomingHttpHeaders): string | null {
   const key = headers["x-api-key"];
   const value = Array.isArray(key) ? key[0] : key;
   return value?.trim() || null;
-}
-
-function tokenMatches(given: string | null, token: string): boolean {
-  if (given === null) return false;
-  const a = Buffer.from(given, "utf8");
-  const b = Buffer.from(token, "utf8");
-  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /** Every authenticated request is this user: one scope in the task store. */

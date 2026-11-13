@@ -109,9 +109,15 @@ describe("triage", () => {
     expect(run.calls[0]!.argv).toEqual(["./triage", "--fast"]);
     expect(run.calls[0]!.opts.input).toContain("Run the migration now?");
     const failing = fakeRunner(() => ({ code: 3, stderr: "quota" }));
-    expect((await classify(CASE, makeBackend("cmd:./triage", failing))).error).toMatch(
-      /exited 3: quota/,
+    expect((await classify(CASE, makeBackend("cmd:./triage", failing))).error).toBe(
+      "backend failed: cmd:triage exited 3: quota",
     );
+    // A runner's failure quotes the command line; the arguments, which may hold a key, stay
+    // out of the verdict, which goes on the event.
+    const late = fakeRunner((argv) => new Error(`${argv.join(" ")} timed out after 30000 ms`));
+    const v2 = await classify(CASE, makeBackend("cmd:/opt/bin/triage --key s3cret", late));
+    expect(v2.error).toBe("backend failed: cmd:triage timed out after 30000 ms");
+    expect(JSON.stringify(v2)).not.toContain("s3cret");
   });
 
   it("asks Shepherd.app's socket, and falls through a chain on its failure", async () => {

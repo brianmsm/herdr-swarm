@@ -32,6 +32,11 @@ export const CLASSES = [
 ] as const;
 export type TriageClass = (typeof CLASSES)[number];
 
+/** Whether `value` names a class. */
+export function isClass(value: string): value is TriageClass {
+  return (CLASSES as readonly string[]).includes(value);
+}
+
 /** The classes that stop golden mode (shepherd's `GOLDEN_VETO`). */
 export const GOLDEN_VETO: ReadonlySet<string> = new Set(["prod_or_destructive", "credentials"]);
 
@@ -41,6 +46,7 @@ export const TRIAGE_TIMEOUT_MS = 30_000;
 
 // ------------------------------------------------------------------------------------ scrubbing
 
+/** Secrets by their own shape: keys, tokens, a URL's password. */
 const SECRET_PATTERNS: RegExp[] = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----/gs,
   /\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}\b/g,
@@ -49,8 +55,9 @@ const SECRET_PATTERNS: RegExp[] = [
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]+@/gi,
-  /\b[A-Fa-f0-9]{40,}\b/g,
 ];
+/** A long run of hex digits: applied last, after the named secrets, as in shepherd. */
+const HEX_SECRET = /\b[A-Fa-f0-9]{40,}\b/g;
 /** `password: hunter22` keeps its name and separator. */
 const NAMED_SECRET =
   /\b(password|passwd|pwd|secret|token|api[_-]?key|auth)\b(\s*[:=]\s*)(\S{4,})/gi;
@@ -58,9 +65,9 @@ const NAMED_SECRET =
 /** Secrets out of text before it goes to a model (shepherd's `scrub`). */
 export function scrub(text: string): string {
   let out = text;
-  for (const pat of SECRET_PATTERNS.slice(0, 7)) out = out.replace(pat, "[REDACTED]");
+  for (const pat of SECRET_PATTERNS) out = out.replace(pat, "[REDACTED]");
   out = out.replace(NAMED_SECRET, (_m, name: string, sep: string) => `${name}${sep}[REDACTED]`);
-  return out.replace(SECRET_PATTERNS[7]!, "[REDACTED]");
+  return out.replace(HEX_SECRET, "[REDACTED]");
 }
 
 // ------------------------------------------------------------------------------- case, verdict
@@ -138,10 +145,10 @@ export function parseVerdict(raw: string, backend: string): Verdict {
     return bad(`bad JSON: ${errorMessage(err)}`);
   }
   const cls = String(obj.class ?? "").trim();
-  if (!(CLASSES as readonly string[]).includes(cls)) return bad(`unknown class "${cls}"`);
+  if (!isClass(cls)) return bad(`unknown class "${cls}"`);
   const conf = Number(obj.confidence ?? 0);
   return {
-    cls: cls as TriageClass,
+    cls,
     confidence: Number.isFinite(conf) ? Math.max(0, Math.min(conf, 1)) : 0,
     rationale: String(obj.rationale ?? "").slice(0, 400),
     backend,
@@ -222,9 +229,17 @@ export function cmdBackend(
   return {
     name,
     complete: async (prompt, signal) => {
-      const r = await run(argv, { timeoutMs, input: prompt, ...(signal ? { signal } : {}) });
+      let r;
+      try {
+        r = await run(argv, { timeoutMs, input: prompt, ...(signal ? { signal } : {}) });
+      } catch (err) {
+        // A runner's failure quotes the whole command line, and this error goes where the
+        // name goes: the arguments stay out of it too.
+        if (signal?.aborted) throw new Error("stopped", { cause: err });
+        throw new Error(errorMessage(err).replaceAll(argv.join(" "), name), { cause: err });
+      }
       if (r.code !== 0)
-        throw new Error(`${argv[0]} exited ${r.code}: ${r.stderr.trim().slice(0, 300)}`);
+        throw new Error(`${name} exited ${r.code}: ${r.stderr.trim().slice(0, 300)}`);
       return { raw: r.stdout, by: name };
     },
   };

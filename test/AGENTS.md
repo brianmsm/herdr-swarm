@@ -73,11 +73,15 @@
   drives the answerer against an in-process fake TUI. `gsd-next.test.ts`
   covers `next.ts`: `nextFor` on faked projects, the caps, `wantsClear`.
   `gsd-corpus.test.ts` covers `corpus.ts` and `triage-eval` against case files in a temp dir.
+  `gsd-io.test.ts` is the exception: it runs the real runner (`nodeRunner`) on `node`.
   `gsd-golden.test.ts` covers `golden.ts`: each act and guard against
   fake `GoldenActs`. `bridge-shepherd.test.ts` runs a `--golden` bridge
   end to end: a git checkout with the GSD marker, a stand-in
   `gsd-tools.cjs` in the sandbox home, `inputBoxArgv` as the member.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`, `util`: unit suites.
+- `mods.test.ts`: the code the mods copy from each other (`Connection`,
+  `call`, `configOption`, `spinner.svg`) is the same in every copy. Also:
+  `tools/mock-bridge.mjs` answers every method `src/bridge.ts` does.
 
 ## Conventions
 

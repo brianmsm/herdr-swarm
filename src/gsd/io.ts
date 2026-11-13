@@ -65,6 +65,11 @@ export const nodeRunner: Runner = (argv, opts) =>
       (err, stdout, stderr) => {
         if (err) {
           const e = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string | null };
+          // The caller ended it: not the timeout's doing, though it is killed the same way.
+          if (opts.signal?.aborted) {
+            reject(new Error(`${argv.join(" ")} was stopped`));
+            return;
+          }
           if (e.killed) {
             reject(new Error(`${argv.join(" ")} timed out after ${opts.timeoutMs} ms`));
             return;

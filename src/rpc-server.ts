@@ -1,6 +1,5 @@
 import net from "node:net";
-import { timingSafeEqual } from "node:crypto";
-import { errorMessage } from "./util.ts";
+import { errorMessage, tokenMatches } from "./util.ts";
 
 /** JSON-RPC error codes used by the bridge protocol. */
 export const ERR = {
@@ -245,10 +244,4 @@ function isRequest(msg: unknown): msg is Request {
   const m = msg as Record<string, unknown>;
   if (m.jsonrpc !== "2.0" || typeof m.method !== "string") return false;
   return typeof m.id === "string" || typeof m.id === "number";
-}
-
-function tokenMatches(given: string, expected: string): boolean {
-  const a = Buffer.from(given);
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
 }
