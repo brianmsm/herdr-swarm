@@ -847,7 +847,8 @@ as parent, `bypass` permissions, name `<role>-<contextId prefix>`); the
 next messages `prompt` it. The task goes `SUBMITTED`, `WORKING`, then one
 text artifact (the agent text of the turn) and `COMPLETED`. A child that
 exits or reports an error, asks for a permission, or outlasts
-`--task-timeout` makes it `FAILED` with the reason as the status message.
+`--task-timeout` makes it `FAILED` with the reason as the status message;
+a turn that outlasted the timeout is cancelled.
 `CancelTask` cancels the child's turn (`CANCELED`). `SendStreamingMessage`
 sends the same events as they happen; `GetTask` and `ListTasks` read the
 in-memory store, which dies with the daemon, as do its children. A child
