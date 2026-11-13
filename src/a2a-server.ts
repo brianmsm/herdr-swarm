@@ -1149,5 +1149,8 @@ export async function runA2aServe(opts: A2aServeOptions): Promise<number> {
   });
   await server.close();
   if (process.stdout.writable) process.stdout.write(oscClear());
+  // Still being read, stdin would keep the process alive after its work is done.
+  process.stdin.pause();
+  process.stdin.destroy();
   return 0;
 }

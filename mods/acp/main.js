@@ -169,6 +169,16 @@ export default class Acp extends View {
       cx.notify();
       return;
     }
+    // Closed while the bridge was being started: Close had nothing to end then. It is ended
+    // now, and remembered as closed, so the pane does not sit beside a bridge it gave up.
+    if (this.closing) {
+      const address = this.address;
+      const mine = this.mine();
+      if (mine?.tab) this.remember({ ...mine, address, closed: true });
+      if (address) await hc(["kill", address]);
+      this.phase = "ended";
+      return cx.notify();
+    }
     if (this.phase === "ended") return cx.notify();
     this.phase = "waiting";
     cx.notify();

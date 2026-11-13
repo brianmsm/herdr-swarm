@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -118,6 +118,38 @@ describe("a2a start", () => {
       "serve",
     ]);
   });
+});
+
+describe("a2a serve, as a process", () => {
+  it("ends on its first SIGTERM while its stdin stays open", async () => {
+    const sb = makeSandbox();
+    const fake = await startFakeHc(sb.dir, { env: sb.env });
+    const child = spawn(process.execPath, [CLI, "a2a", "serve", "--port", "0", "--agent", "fake"], {
+      env: {
+        ...sb.env,
+        PATH: `${fake.binDir}${path.delimiter}${sb.env.PATH ?? ""}`,
+        HOME: fake.home,
+        HC_TERMINAL_SOCKET: fake.socketPath,
+        HC_SCOPE: "fake",
+      },
+      cwd: sb.work,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    try {
+      let out = "";
+      child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+      for (let i = 0; i < 100 && !out.includes(" · a2a · "); i++) await sleep(100);
+      expect(out).toContain(" · a2a · ");
+      const exited = new Promise<number | null>((resolve) => child.once("exit", resolve));
+      child.kill("SIGTERM");
+      const code = await Promise.race([exited, sleep(5000).then(() => "still running")]);
+      expect(code).toBe(0);
+    } finally {
+      child.kill("SIGKILL");
+      await fake.close();
+      sb.cleanup();
+    }
+  }, 30_000);
 });
 
 describe("a2a send", () => {
