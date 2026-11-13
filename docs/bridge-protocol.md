@@ -383,8 +383,11 @@ Event = {
   exitCode?: number|null,           // exit
   enrichError?: string,             // fetching reply or permissions failed
   next?: Next,                      // done, --gsd, a TUI member of this machine
-                                    // in a GSD project: see below
-  nextError?: string                // done, --gsd: working out next failed
+                                    // in a GSD project: see below; with --golden
+                                    // a blocked on a question menu too
+  nextError?: string,               // done, --gsd: working out next failed
+  handled?: string                  // --golden: what the bridge did about it
+                                    // without its agent; the event is a note
 }
 Next = {
   workflow: "core"|"path",
@@ -392,7 +395,8 @@ Next = {
   phase: string|null,
   situation: string,                // core: smart-entry's situation;
                                     // path: "<phase>/<status>"
-  action: "advance"|"hold"|"inbox"|"triage",
+  action: "advance"|"hold"|"inbox"|"triage"|"answer"|"reply",
+                                    // answer, reply: --golden only
   rule: string,                     // the policy rule that decided: "advance",
                                     // "gate-human", "stall", "rate-repo", ...
   reason: string,
@@ -400,7 +404,10 @@ Next = {
   clear?: string,                   // advance: send this first ("/clear", "/new")
   input?: string,                   // advance: the input box's text (a suggested
                                     // prompt or the person's draft); probe it first
-  fingerprint?: string              // the router's state fingerprint
+  fingerprint?: string,             // the router's state fingerprint
+  reply?: string,                   // reply: the text ("Go with the recommended option.")
+  handled?: string,                 // --golden: what it did ("advanced: /clear, then ...")
+  goldenError?: string              // --golden: it tried and failed; nothing more typed
 }
 ```
 
@@ -430,11 +437,22 @@ gets none either. When the answer is a cap (`rule` `stall`, `rate-repo`
 or `rate-global`), the member carries `held` until a later `done` whose
 answer is not a cap. `docs/design.md` ("GSD suggestions") has the rest.
 
+With `--golden` as well, the bridge acts on the suggestion itself: it
+advances (`/clear`, then the command), answers a question menu (a
+`blocked` TUI member is asked about too), or replies to a prose question
+that offers a recommended option. What it did is `handled`, on the event
+and on its `next`; a menu it stopped on comes back as `action: "inbox"`,
+rule `golden-menu-stopped`. `docs/design.md` ("Golden mode") has the
+rest.
+
 ### Delivery
 
 Events buffer apart from the turn queue. The buffer flushes when no turn
-is running, no turn is queued, `paused` is false and the buffer is not
-empty: every buffered event goes into one turn with source `event`.
+is running, no turn is queued, `paused` is false and the buffer holds an
+event without `handled`: every buffered event goes into one turn with
+source `event`. A handled event is a note: it starts no turn, waits in the
+buffer for one that does, and counts in `Shepherd.pending`; the status
+rule treats a buffer of notes alone as empty.
 Prompts from `stdin`, `socket` and `task` therefore always run first.
 `State.queued` and the `queue` notification do not count buffered events;
 `Shepherd.pending` does.
@@ -476,22 +494,35 @@ A `--gsd` shepherd's `done` of a member in a GSD Core project:
 </event>
 ```
 
+A `--golden` shepherd's note, delivered with the event that woke the agent:
+
+```
+<event type="blocked" terminal="t20" name="exec" agent="claude" kind="tui" via="child" blocked="question" msg="Which fruit?" handled="answered the menu: Which fruit? → Banana (Recommended)">
+<next action="answer" rule="golden-menu" reason="golden path: Which fruit?" workflow="core" phase="04"/>
+</event>
+```
+
 Rules:
 
 - One `<swarm-events count="N">` block, N the number of events, events in
   buffer order (`id` ascending). Lines end with `\n`; no indentation; no
-  trailing newline after `</swarm-events>`.
+  trailing newline after the last line. After `</swarm-events>`, one line
+  of the rule for `<next>` when an event without `handled` has one
+  (`NEXT_HELP`), and one for notes when an event has `handled`
+  (`HANDLED_HELP`), in that order.
 - Every `<event>` has `type`, `terminal`, `agent`, `kind` and `via`, in
   that order with `name` after `terminal` when the member has one. Then,
   when present, in this order: `turn`, `blocked`, `msg`, `task`, `reason`, `code`
   (`exitCode`; left out when null), `truncated="true"`, `enrich-error`,
-  `next-error` (`nextError`).
+  `next-error` (`nextError`), `handled`.
   On a `done` event `msg` is left out.
 - An event with no body is self-closing, with no space before `/>`. The
   body of `done` is the reply, on its own lines; an empty reply gives a
-  self-closing element. A `done` with `next` starts its body with one
+  self-closing element. An event with `next` (a `done`, or under
+  `--golden` a `blocked`) starts its body with one
   self-closing `<next>` line, before the reply: `action`, `rule`, `reason`,
-  `command`, `clear` and `input` when present, `workflow`, and `phase` unless it is
+  `command`, `clear`, `input`, `reply` and `golden-error` (`goldenError`)
+  when present, `workflow`, and `phase` unless it is
   null; `root`, `situation` and `fingerprint` stay out of the prompt. An
   event with `next` and no reply has a body of that line alone.
   The body of `blocked` is one `<permission>` element per pending request, each

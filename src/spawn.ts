@@ -31,6 +31,8 @@ export interface SpawnOptions extends HcRunOptions {
   shepherd?: boolean;
   /** `--gsd`, with `shepherd`: its TUI members' `done` events carry the GSD rules' suggestion. */
   gsd?: boolean;
+  /** `--golden`, with `gsd`: the shepherd's bridge acts on the suggestions itself. */
+  golden?: boolean;
 }
 
 export interface TemplateSpawnOptions extends HcRunOptions {
@@ -75,6 +77,7 @@ export function buildSpawnArgs(opts: SpawnOptions): string[] {
   if (opts.effort) args.push(`--effort=${opts.effort}`);
   if (opts.shepherd) args.push("--shepherd");
   if (opts.shepherd && opts.gsd) args.push("--gsd");
+  if (opts.shepherd && opts.gsd && opts.golden) args.push("--golden");
   if (opts.task) args.push(`--task=${opts.task}`);
   return args;
 }

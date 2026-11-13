@@ -227,6 +227,7 @@ herdr-core terminal. What it does is under How it works.
 | `--no-swarm-tools`             | Do not inject the `herdr-swarm` MCP server                |
 | `--shepherd`                   | Shepherd mode, see below                                  |
 | `--gsd`                        | With `--shepherd`: GSD suggestions, see below             |
+| `--golden`                     | With `--gsd`: act on them without the agent, see below    |
 
 With `--shepherd` the bridge watches its members: the terminals started
 under it, plus those labelled `herdr.swarm.shepherd=<its address>`. What
@@ -275,6 +276,24 @@ repo or 20 for the shepherd, hold the member: it shows under "Needs you"
 in the console and gets no suggestion to advance until a later turn is
 free of the cap. Bridge members get no suggestions. `docs/design.md`
 ("GSD suggestions") has the details and what is not wired yet.
+
+`--golden` (only with `--gsd`) drives the GSD golden path without a turn
+of the shepherd's agent: the bridge advances a done member (`/clear`,
+then the command), answers a blocked member's question menu as
+`answer_menu` does, and replies "Go with the recommended option." to a
+prose question that offers one. It stops for the never-auto areas, the
+caps, another agent active on the same checkout, a checkout that changed
+branch, and while the shepherd is paused. An event it handled reaches the
+agent only as a note (`handled="..."`) with the next event that needs it;
+everything else, such as a gate or a menu it stopped on, reaches the
+agent as with `--gsd`. Stop halts it at once: no key goes in after a
+Stop, not even the command after a `/clear` already sent.
+`docs/design.md` ("Golden mode") has the details.
+
+Adopting a terminal into a `--golden` shepherd hands it over: after
+any turn of that terminal, yours included, golden mode may clear its
+conversation (`/clear`) and type the next GSD command. Adopt a terminal
+you are also typing in only if you want that.
 
 ### `herdr-swarm agents [--json]`
 
@@ -326,6 +345,7 @@ print hc's JSON (the new terminal address).
 | `--effort VALUE`         | The agent's effort (thought level)             |
 | `--shepherd`             | Start the bridge in shepherd mode (see `run`)  |
 | `--gsd`                  | With `--shepherd`: GSD suggestions (see `run`) |
+| `--golden`               | With `--gsd`: golden mode (see `run`)          |
 
 ### `herdr-swarm ls [--json] [--all]`
 
@@ -594,6 +614,10 @@ mode, which the bridge switches on with `HERDR_SWARM_SHEPHERD=1`:
   `command`, both with the `command` tool) only when it fits the goal; hold, inbox and triage are
   not advanced, inbox and triage go to the user; a held member waits for
   the user.
+- With `--golden` as well, `HERDR_SWARM_GOLDEN=1`, and the instructions
+  say the bridge acts itself: an event with `handled` is a note, not to
+  be acted on again, and one with a `<next>` and no `handled` goes to the
+  user.
 
 The tools that drive or read a terminal (`prompt`, `wait`, `read`,
 `cancel`, `kill`, `answer_permission`, `set_config`, `keys`, `answer_menu`,

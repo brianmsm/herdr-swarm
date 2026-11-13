@@ -19,6 +19,7 @@ import {
 } from "@agentclientprotocol/sdk";
 
 import { writeAgentCache } from "./agents.ts";
+import { Golden, liveGoldenActs } from "./gsd/golden.ts";
 import { Caps, nextFor } from "./gsd/next.ts";
 import { TerminalManager, readTextFile, writeTextFile } from "./handlers.ts";
 import { hcLabel, hcPath } from "./hc.ts";
@@ -34,6 +35,7 @@ import {
   ROLE_LABEL,
   SHEPHERD_ROLE,
   Watcher,
+  type GsdAdvisor,
   type InterruptResult,
   type Member,
   type SwarmEvent,
@@ -69,6 +71,8 @@ export interface RunOptions {
   shepherd?: boolean;
   /** With `shepherd`: a TUI member's `done` event carries the GSD rules' suggestion. */
   gsd?: boolean;
+  /** With `gsd`: the bridge acts on the suggestion itself, on the golden path (`src/gsd/golden.ts`). */
+  golden?: boolean;
 }
 
 /** The environment the swarm MCP server needs; Codex passes the child nothing else. */
@@ -87,7 +91,8 @@ const MCP_ENV_KEYS = [
  * `toolTimeoutSeconds` (the registry's `mcpToolTimeout`) tells the server how
  * long the agent lets a tool call run, so its `wait` answers before that.
  * `shepherd` gives the server its shepherd mode (`HERDR_SWARM_SHEPHERD=1`),
- * `gsd` the lines about the GSD rules' suggestions (`HERDR_SWARM_GSD=1`).
+ * `gsd` the lines about the GSD rules' suggestions (`HERDR_SWARM_GSD=1`),
+ * `golden` those about golden mode (`HERDR_SWARM_GOLDEN=1`).
  */
 export function swarmMcpServer(
   port: number,
@@ -95,6 +100,7 @@ export function swarmMcpServer(
   toolTimeoutSeconds?: number,
   shepherd = false,
   gsd = false,
+  golden = false,
 ): McpServerStdio {
   const vars: { name: string; value: string }[] = [];
   for (const name of MCP_ENV_KEYS) {
@@ -107,6 +113,7 @@ export function swarmMcpServer(
   }
   if (shepherd) vars.push({ name: "HERDR_SWARM_SHEPHERD", value: "1" });
   if (shepherd && gsd) vars.push({ name: "HERDR_SWARM_GSD", value: "1" });
+  if (shepherd && gsd && golden) vars.push({ name: "HERDR_SWARM_GOLDEN", value: "1" });
   return {
     name: "herdr-swarm",
     command: process.execPath,
@@ -135,6 +142,11 @@ interface PromptParams {
 }
 
 const CLOSE_GRACE_MS = 3000;
+/**
+ * `--golden`: one suggestion and the acts on it (a router of up to 20 s, then
+ * `/clear` and a command, or a menu of several questions, a key at a time).
+ */
+const GOLDEN_TIMEOUT_MS = 180_000;
 /** What a shepherd reports after `shepherd.stop`, until its next turn starts. */
 const STOPPED: Status = { state: "idle", msg: "stopped" };
 const STDERR_CAP = 64 * 1024;
@@ -195,6 +207,7 @@ export class Bridge {
     this.terminalId = process.env.HC_TERMINAL_ID || null;
     this.shepherd = opts.shepherd === true;
     if (opts.gsd && !this.shepherd) throw new Error("--gsd needs --shepherd");
+    if (opts.golden && !opts.gsd) throw new Error("--golden needs --gsd");
     if (this.shepherd && !this.terminalId) {
       throw new Error(
         "--shepherd needs a herdr-core terminal (HC_TERMINAL_ID is not set): " +
@@ -328,6 +341,7 @@ export class Bridge {
               this.entry.mcpToolTimeout,
               this.shepherd,
               this.opts.gsd === true,
+              this.opts.golden === true,
             ),
           ]
         : [],
@@ -529,7 +543,13 @@ export class Bridge {
   private withRules(blocks: ContentBlock[]): ContentBlock[] {
     if (!this.shepherd || this.rulesSent) return blocks;
     this.rulesSent = true;
-    return [{ type: "text", text: `${shepherdRules(this.opts.gsd === true)}\n\n` }, ...blocks];
+    return [
+      {
+        type: "text",
+        text: `${shepherdRules(this.opts.gsd === true, this.opts.golden === true)}\n\n`,
+      },
+      ...blocks,
+    ];
   }
 
   private async runTurn(turn: QueuedTurn): Promise<void> {
@@ -609,11 +629,38 @@ export class Bridge {
     this.watcher = new Watcher(this.terminalId, {
       onEvent: (event) => this.onSwarmEvent(event),
       onMembers: (members) => this.onMembers(members),
-      ...(this.opts.gsd
-        ? { gsd: { caps, next: (info, screenText) => nextFor(info, { screenText, caps }) } }
-        : {}),
+      ...(this.opts.gsd ? { gsd: this.gsdAdvisor(caps) } : {}),
     });
     this.watcher.start();
+  }
+
+  /** `--gsd`: the rules' suggestion; with `--golden` they act on it too. */
+  private gsdAdvisor(caps: Caps): GsdAdvisor {
+    if (!this.opts.golden) {
+      return { caps, next: (info, screenText) => nextFor(info, { screenText, caps }) };
+    }
+    const golden = new Golden({
+      caps,
+      acts: liveGoldenActs(),
+      // Stop pauses; a closing bridge releases its adopted members: no key goes in after either.
+      halted: () => this.closing || this.store.state.shepherd?.paused === true,
+      self: this.terminalId,
+    });
+    return {
+      caps,
+      blocked: true,
+      timeoutMs: GOLDEN_TIMEOUT_MS,
+      next: (info, screenText, signal) => golden.next(info, screenText, signal),
+      forget: (terminal) => golden.forget(terminal),
+    };
+  }
+
+  /**
+   * Buffered events that need the agent. A handled one (`SwarmEvent.handled`)
+   * is a note: it waits in the buffer for one of these and goes with it.
+   */
+  private due(): boolean {
+    return this.buffer.some((event) => !event.handled);
   }
 
   /** An event goes into the buffer, never the turn queue; a flush takes the whole buffer. */
@@ -655,7 +702,7 @@ export class Bridge {
   /** Every buffered event as one turn, when delivery is not paused. */
   private flushEvents(): QueuedTurn | undefined {
     const shepherd = this.store.state.shepherd;
-    if (!shepherd || shepherd.paused || this.buffer.length === 0) return undefined;
+    if (!shepherd || shepherd.paused || !this.due()) return undefined;
     const events = this.buffer;
     this.buffer = [];
     const turn = this.nextTurn++;
@@ -667,7 +714,7 @@ export class Bridge {
 
   /** No member works, and no event is buffered or on its way. */
   private quiet(): boolean {
-    if (this.buffer.length > 0) return false;
+    if (this.due()) return false;
     return !this.watcher || (this.watcher.working() === 0 && !this.watcher.settling());
   }
 
@@ -683,7 +730,7 @@ export class Bridge {
    */
   private reportShepherdTurnEnd(end: Status): void {
     this.endReport = end;
-    if (this.buffer.length > 0 && !this.store.state.shepherd?.paused) {
+    if (this.due() && !this.store.state.shepherd?.paused) {
       // Events to deliver: the flush that follows starts a turn, which reports
       // `working`. A failure is said first, as it is with prompts queued behind it.
       if (end.state === "error") this.report(end);

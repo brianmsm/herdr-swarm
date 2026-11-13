@@ -1121,9 +1121,9 @@ advance.
 
 Not wired in this step:
 
-- golden mode (answering menus and replying without an agent turn);
-- the sibling guard (S2: another session busy on the same checkout) and
-  the branch pin (S4): `decide` gets neither input;
+- golden mode (answering menus and replying without an agent turn), and
+  with it the sibling guard (S2: another session busy on the same
+  checkout) and the branch pin (S4): see "Golden mode (`--golden`)";
 - bridge members: whether an ACP agent takes GSD's slash commands
   through `session/prompt` is unverified, so a bridge member's `done`
   has no `next`;
@@ -1150,6 +1150,130 @@ Claude Code's own suggestion. No cap tripped and no `clear` came up (one
 phase). That run sent the commands with `prompt`, and the member's model
 invoked the GSD skills from the wrapped text; the same check showed a
 wrapped `/clear` does not run, which is why `command` exists.
+
+### Golden mode (`--golden`)
+
+`--shepherd --gsd --golden` (#19 step 2; `--golden` without `--gsd` is an
+error) lets the bridge act on the rules' suggestion itself, without a
+turn of the shepherd agent: shepherd's D13 golden path. The owner's
+procedure was "drive the recommended path, be liberal with the
+discussion, `/clear` between commands" (shepherd DESIGN §7k). shakefu's
+lines for it on #19: an explicit opt-in on top of `--gsd`, never what a
+plain `--shepherd` or `--gsd` does, with the never-auto gates kept.
+
+What it does, for a TUI member of this machine in a GSD project
+(`src/gsd/golden.ts`, `Golden.next`):
+
+| The rules say | Golden mode |
+|---|---|
+| advance (a `done`) | `/clear` (before every command, D13), wait for `idle`, then the command, both through `sendCommand` |
+| a question menu (a `blocked` with kind `question`) | `answerMenu`: the recommended option, every discussion area, GSD's "move on" flow options, Submit |
+| a prose question at turn end offering a "(Recommended)" option | `Go with the recommended option.` as a message, only into an empty input box |
+| hold, inbox, triage, a gate, a cap | nothing: the event reaches the agent as with `--gsd` |
+
+What it did goes on the suggestion as `handled` and from there on the
+event (`SwarmEvent.handled`). Such an event is a note: the bridge keeps
+it in the buffer but starts no turn for it, and hands it over with the
+next event that needs the agent (`due()` in `src/bridge.ts`; the status
+rule ignores notes too). When golden mode does not act, or tries and
+fails, the event reaches the agent as a plain `--gsd` one does: a menu it
+stopped on becomes `action: "inbox"`, rule `golden-menu-stopped`, with
+what it answered so far (D13a: say so when it won't answer), and a
+failure is `goldenError`. The agent's rules (`goldenLines`) say to tell
+the user then, and to act itself only when the user asks.
+
+Safeguards, all decided before a key is pressed:
+
+- Never-auto areas: `decide` sends a menu whose question matches the
+  deny pattern to the inbox, and the answerer checks each option it
+  would pick (the discussion-area and flow-menu exemptions of "The menu
+  answerer" apply).
+- The caps: a golden advance is recorded by golden mode itself, confirmed
+  when its turn started, so the stall guard and the rate limits see it.
+  The watcher does not count the next turn of a handled `done` again.
+- S2, the sibling guard: another agent session on the same checkout that
+  is working, blocked, or changed in the last ten minutes holds the
+  member (`Workspace.activeSibling` over `hc ls` and `hc get` of the
+  terminals on that checkout; the shepherd's own terminal is not a
+  sibling).
+- S4, the branch pin: the branch the checkout was on when golden mode
+  first saw the member; a later answer on another branch goes to the
+  inbox. The pin is kept in memory and forgotten when the member leaves
+  or exits (`GsdAdvisor.forget`), so release and adopt again accepts a
+  new branch.
+- Stop, pause, close: while the shepherd is paused (Stop pauses) or
+  closing, golden mode only suggests, and an act under way stops at its
+  next key: between `/clear` and the command (`goldenError` "stopped
+  before the command"), and before every key of a menu (`answerMenu`'s
+  `shouldStop`). Stop is the killswitch, and before golden mode only the
+  agent typed, which Stop cancels. The watcher's timeout trips the same
+  check: it hands the advisor an `AbortSignal` and aborts it when it
+  stops waiting, so a late act cannot race the agent that got the event
+  without an answer.
+- Scope: it types through `sendCommand` and `answerMenu` as the bridge's
+  own terminal, so their checks hold: members only, never a terminal
+  `shepherd=auto` marks.
+
+The hooks it needed in the core, all workflow-neutral:
+`GsdAdvisor.blocked` (ask about a TUI member's `blocked` too, off the
+queue like a `done`), `GsdAdvisor.timeoutMs` (180 s under golden mode,
+since the answer now includes acting: a router of up to 20 s, then
+`/clear` and a command, or a menu a key at a time), `GsdAdvisor.forget`,
+and `SwarmEvent.handled` with the bridge's notes. The event prompt shows
+`<next>` on any event that has one, and a block with a handled event
+ends with `HANDLED_HELP`.
+
+Why these choices:
+
+- Notes, not silence. Dropping a handled event would leave the agent
+  with a stale picture of its members; delivering it as an event would
+  spend the turn golden mode exists to save. A note costs nothing until
+  the agent wakes for something else, and then it reads what happened.
+- Golden mode is per shepherd, as `--gsd` is: membership is the opt-in
+  (shepherd's daemon used a per-terminal `shepherd=auto` label, which
+  herdr-swarm's `adopt` already stands for).
+- The prose reply goes only into an empty box, read again right before
+  sending (the `done` screen is as old as the router and the guards);
+  `sendCommand`'s probe takes only slash commands, and a reply appended
+  to a draft would send the draft. It runs `requireKeysTarget` first, as
+  `command` and `answer_menu` do.
+- Adopting into a golden shepherd hands the terminal over: after any of
+  its turns, a person's included, golden mode may `/clear` and type the
+  next command. That is the opt-in; the README and the `adopt` tool of a
+  golden shepherd say so plainly, since `adopt` did not mean it before.
+- Not ported: shepherd's triage veto (an LLM classifier of the question,
+  `prod_or_destructive` and `credentials` to the inbox). The never-auto
+  words are the only content gate; a triage answer (a question with no
+  recommendation) goes to the agent. A sibling hold is not retried when
+  the sibling goes quiet: the agent gets the hold and the user decides.
+  shepherd's daemon re-evaluated on a timer; nothing here does yet.
+
+Verified by `test/gsd-golden.test.ts` (each action and guard against
+fakes) and, end to end, by `test/bridge-shepherd.test.ts`: a real
+`--golden` bridge under the fake hc, a GSD Core checkout in git, a
+stand-in `gsd-tools.cjs`, and the input-box program as the member. The
+member is advanced twice (`/clear`, `/gsd-progress --next` each time)
+with no agent turn, and the stall guard's `done` then reaches the agent
+in one turn with the two notes.
+
+Live run (2026-11-13, Claude Code 2.1.323, a throwaway GSD Core project
+of two phases, a `--golden` shepherd on the scripted test agent, which
+logs every prompt it gets): from one turn the person started, golden
+mode took phase 1 from "needs a plan" to its UAT gate with no agent
+turn. It advanced three times (discuss, plan, execute, each `/clear`
+first), answered the area multi-select (all three areas), a
+four-question dialog, the "I'm ready for context" flow menu, "Skip
+research (Recommended)" and "Continue anyway (Recommended)". The UAT
+gate (`inbox`, `gate-human`) was the first event that needed the agent:
+it got one turn holding the nine notes and the gate. The run also found
+#37: `command` could not find the input box of a session started with
+`--name`.
+
+Not seen live yet: a prose reply, a sibling hold, a moved branch.
+Smart discuss (`/gsd-autonomous`) drew its "Accept all" menu with no
+"Discuss deeper" and no table, its proposals in the question; since #39
+the answerer takes "Accept all" there when the question and the option
+pass the deny check, so a golden run gets through it.
 
 ### Nested shepherds
 

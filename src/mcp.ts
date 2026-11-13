@@ -70,6 +70,11 @@ export function gsdMode(env: NodeJS.ProcessEnv = process.env): boolean {
   return shepherdMode(env) && env.HERDR_SWARM_GSD === "1";
 }
 
+/** Whether that `--gsd` shepherd runs with `--golden` (`HERDR_SWARM_GOLDEN=1`): its bridge acts on them. */
+export function goldenMode(env: NodeJS.ProcessEnv = process.env): boolean {
+  return gsdMode(env) && env.HERDR_SWARM_GOLDEN === "1";
+}
+
 type ToolResult = CallToolResult;
 
 /** The JSON of `value` as text, plus `structuredContent` when it is an object. */
@@ -264,7 +269,11 @@ export function buildInstructions(shepherd = shepherdMode()): string {
 }
 
 /** The whole text, for the `guide` tool: the rules, then the agents, templates, machines and remotes. */
-export async function buildGuide(shepherd = shepherdMode(), gsd = gsdMode()): Promise<string> {
+export async function buildGuide(
+  shepherd = shepherdMode(),
+  gsd = gsdMode(),
+  golden = goldenMode(),
+): Promise<string> {
   const me = whoami();
   const agents = agentLines();
   const templates = await templateLines();
@@ -282,7 +291,7 @@ export async function buildGuide(shepherd = shepherdMode(), gsd = gsdMode()): Pr
     `prompt, wait, read, cancel, kill, answer_permission, set_config, keys, answer_menu and command reach only your own swarm: the terminals you spawned${shepherd ? ", what was started under them and the members you adopted" : " and what was started under them"}. Any other terminal is refused; list still shows them all.`,
     "A terminal another supervisor drives is refused by prompt, cancel, answer_permission, keys, answer_menu and command, even one you spawned; read, wait and kill still work. Tell the user when that holds up your work.",
     "A plain terminal agent (a template whose command is the agent itself) has no permission requests: it shows dialogs on its screen. read gives the screen, and keys presses keys there to answer one. For a Claude Code question menu (AskUserQuestion), answer_menu picks the recommended option, or every area of a multi-select, and submits, checking the screen after every key; when it refuses or stops, ask the user.",
-    ...(shepherd ? shepherdLines(gsd) : []),
+    ...(shepherd ? shepherdLines(gsd, golden) : []),
     "",
     agents.length
       ? `Installed agents (spawn with agent):\n${agents.join("\n")}`
@@ -587,7 +596,10 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       {
         title: "Adopt a running agent",
         description:
-          "Make a running terminal your member, so what happens to it reaches you as events like a child's. Returns its member record {terminal, name, agent, kind, via, status, msg, turn}. Refused for your own terminal, a finished terminal, a terminal on another machine and one that already has another live shepherd. It is not killed when you end: it is interrupted and released.",
+          "Make a running terminal your member, so what happens to it reaches you as events like a child's. Returns its member record {terminal, name, agent, kind, via, status, msg, turn}. Refused for your own terminal, a finished terminal, a terminal on another machine and one that already has another live shepherd. It is not killed when you end: it is interrupted and released." +
+          (goldenMode()
+            ? " This shepherd runs golden mode: once adopted, a Claude Code or Codex member in a GSD project is driven without you, and after any of its turns, the user's own included, its conversation may be cleared (/clear) and the next GSD command typed into it. Adopt a terminal the user is also using only when they asked for that."
+            : ""),
         inputSchema: z.object({ terminal: terminalArg }),
       },
       tool((args) => adopt(self(), args.terminal)),

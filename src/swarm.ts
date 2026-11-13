@@ -1020,7 +1020,7 @@ function hcMenuIo(terminal: string): MenuIo {
  */
 export async function answerMenu(
   terminal: string,
-  opts: { dryRun?: boolean } = {},
+  opts: { dryRun?: boolean; shouldStop?: () => boolean } = {},
   caller: string | null = whoami(),
 ): Promise<AnswerMenuResult> {
   await requireKeysTarget(terminal, caller, "answer_menu");
@@ -1052,7 +1052,10 @@ export async function answerMenu(
       screen: tail(before),
     };
   }
-  const res = await answer(io, denyReason, { exempt: isDiscussionMenu });
+  const res = await answer(io, denyReason, {
+    exempt: isDiscussionMenu,
+    ...(opts.shouldStop ? { shouldStop: opts.shouldStop } : {}),
+  });
   const result: AnswerMenuResult = {
     terminal,
     answered: res.ok,

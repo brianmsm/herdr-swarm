@@ -461,7 +461,15 @@ export interface AnswerOptions {
    */
   exempt?: (question: string) => boolean;
   sleep?: Sleep;
+  /**
+   * Asked before every key: true stops the answerer there (the shepherd was
+   * stopped, paused or is closing), with the dialog as it is.
+   */
+  shouldStop?: () => boolean;
 }
+
+/** `shouldStop` said so before a key. */
+class Halted extends Error {}
 
 /**
  * Walk the dialog on the golden path. `deny(text)` returns a reason when
@@ -475,6 +483,17 @@ export async function answer(
 ): Promise<Result> {
   const maxSteps = opts.maxSteps ?? 60;
   const exempt = opts.exempt ?? (() => false);
+  const stop = opts.shouldStop;
+  if (stop) {
+    const inner = io;
+    io = {
+      ...inner,
+      press: async (key) => {
+        if (stop()) throw new Halted(`stopped before pressing ${key}`);
+        return inner.press(key);
+      },
+    };
+  }
   const lp: Loop = { io, sleep: opts.sleep ?? realSleep };
   const trace: string[] = [];
   const answers: Answer[] = [];
@@ -487,91 +506,99 @@ export async function answer(
   let current: Answer | null = null;
   let submitted = false;
   let exemptNow = false;
-  for (let step = 0; step < maxSteps; step++) {
-    const d = parse(await io.screen());
-    if (d === null) {
-      const state = await io.state();
-      if (submitted || state !== "blocked") {
-        return result(true, `dialog closed (agent ${pyStr(state)})`);
+  try {
+    for (let step = 0; step < maxSteps; step++) {
+      const d = parse(await io.screen());
+      if (d === null) {
+        const state = await io.state();
+        if (submitted || state !== "blocked") {
+          return result(true, `dialog closed (agent ${pyStr(state)})`);
+        }
+        return result(false, "no recognizable dialog on screen");
       }
-      return result(false, "no recognizable dialog on screen");
-    }
 
-    if (isReview(d)) {
-      const target = d.options.find((o) => SUBMIT.test(o.text.trim()));
-      const nd = target ? await moveTo(lp, d, target, trace) : null;
-      if (nd === null) return result(false, "could not reach Submit");
-      await io.press("enter");
-      trace.push("enter:submit");
-      submitted = true;
-      await lp.sleep(SUBMIT_PAUSE_MS);
-      continue;
-    }
+      if (isReview(d)) {
+        const target = d.options.find((o) => SUBMIT.test(o.text.trim()));
+        const nd = target ? await moveTo(lp, d, target, trace) : null;
+        if (nd === null) return result(false, "could not reach Submit");
+        await io.press("enter");
+        trace.push("enter:submit");
+        submitted = true;
+        await lp.sleep(SUBMIT_PAUSE_MS);
+        continue;
+      }
 
-    if (current === null || current.question !== d.question) {
-      exemptNow = (isMulti(d) && exempt(d.question)) || flowOption(d) !== null;
-      const why = exemptNow ? null : deny(d.question);
+      if (current === null || current.question !== d.question) {
+        exemptNow = (isMulti(d) && exempt(d.question)) || flowOption(d) !== null;
+        const why = exemptNow ? null : deny(d.question);
+        if (why) {
+          return result(
+            false,
+            `question touches a never-auto area (${why}): ${head(d.question, 120)}`,
+          );
+        }
+        const proposals = proposalsRefusal(d, deny);
+        if (proposals) return result(false, proposals);
+        current = { question: d.question, chosen: [] };
+        answers.push(current);
+      }
+
+      if (isMulti(d)) {
+        const pending = realOptions(d).filter((o) => !o.checked);
+        const target = pending[0];
+        if (target) {
+          const why = exemptNow ? null : deny(`${target.text} ${target.description}`);
+          if (why) {
+            return result(false, `option touches a never-auto area (${why}): ${target.text}`);
+          }
+          const nd = await moveTo(lp, d, target, trace);
+          if (nd === null) return result(false, `could not reach option ${pyRepr(target.text)}`);
+          if (!(await toggle(lp, nd, target, trace))) {
+            return result(false, `could not tick ${pyRepr(target.text)}`);
+          }
+          current.chosen.push(target.text);
+          continue;
+        }
+        // Everything ticked: move on to the next question / the Submit tab.
+        if (!(await nextTab(lp, d, trace))) {
+          return result(false, "all areas ticked but could not move to the next step");
+        }
+        continue;
+      }
+
+      const flow = flowOption(d);
+      const recommended = realOptions(d).filter(isRecommended);
+      const target = flow ?? recommended[0];
+      if (!target || (!flow && recommended.length !== 1)) {
+        return result(
+          false,
+          recommended.length === 0
+            ? "no single recommended option; the owner decides"
+            : "more than one option is marked recommended",
+        );
+      }
+      const why = flow ? null : deny(`${target.text} ${target.description}`);
       if (why) {
         return result(
           false,
-          `question touches a never-auto area (${why}): ${head(d.question, 120)}`,
+          `recommended option touches a never-auto area (${why}): ${target.text}`,
         );
       }
-      const proposals = proposalsRefusal(d, deny);
-      if (proposals) return result(false, proposals);
-      current = { question: d.question, chosen: [] };
-      answers.push(current);
-    }
-
-    if (isMulti(d)) {
-      const pending = realOptions(d).filter((o) => !o.checked);
-      const target = pending[0];
-      if (target) {
-        const why = exemptNow ? null : deny(`${target.text} ${target.description}`);
-        if (why) {
-          return result(false, `option touches a never-auto area (${why}): ${target.text}`);
-        }
-        const nd = await moveTo(lp, d, target, trace);
-        if (nd === null) return result(false, `could not reach option ${pyRepr(target.text)}`);
-        if (!(await toggle(lp, nd, target, trace))) {
-          return result(false, `could not tick ${pyRepr(target.text)}`);
-        }
-        current.chosen.push(target.text);
-        continue;
+      const nd = await moveTo(lp, d, target, trace);
+      if (nd === null) return result(false, `could not reach ${pyRepr(target.text)}`);
+      const pressed = await io.press("enter");
+      trace.push(`enter:${target.number}`);
+      current.chosen.push(target.text);
+      const after = await waitChange(lp, signature(nd), pressed);
+      if (after !== null && after.question === nd.question && signature(after) === signature(nd)) {
+        return result(false, `Enter on ${pyRepr(target.text)} changed nothing`);
       }
-      // Everything ticked: move on to the next question / the Submit tab.
-      if (!(await nextTab(lp, d, trace))) {
-        return result(false, "all areas ticked but could not move to the next step");
-      }
-      continue;
+      // A single-question dialog submits on Enter.
+      if (after === null && !d.tabs.length) submitted = true;
     }
-
-    const flow = flowOption(d);
-    const recommended = realOptions(d).filter(isRecommended);
-    const target = flow ?? recommended[0];
-    if (!target || (!flow && recommended.length !== 1)) {
-      return result(
-        false,
-        recommended.length === 0
-          ? "no single recommended option; the owner decides"
-          : "more than one option is marked recommended",
-      );
-    }
-    const why = flow ? null : deny(`${target.text} ${target.description}`);
-    if (why) {
-      return result(false, `recommended option touches a never-auto area (${why}): ${target.text}`);
-    }
-    const nd = await moveTo(lp, d, target, trace);
-    if (nd === null) return result(false, `could not reach ${pyRepr(target.text)}`);
-    const pressed = await io.press("enter");
-    trace.push(`enter:${target.number}`);
-    current.chosen.push(target.text);
-    const after = await waitChange(lp, signature(nd), pressed);
-    if (after !== null && after.question === nd.question && signature(after) === signature(nd)) {
-      return result(false, `Enter on ${pyRepr(target.text)} changed nothing`);
-    }
-    // A single-question dialog submits on Enter.
-    if (after === null && !d.tabs.length) submitted = true;
+  } catch (err) {
+    if (err instanceof Halted) return result(false, err.message);
+    throw err;
   }
   return result(false, `gave up after ${maxSteps} steps`);
 }
