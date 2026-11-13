@@ -87,12 +87,19 @@ const statusOf = (t) => (t.status === "error" ? "blocked" : /** @type {string | 
  * writes `t5@<origin>`; a bare address there is a terminal of that machine.
  * @param {string | undefined} label
  * @param {string} address the labelled terminal
+ * @param {(address: string) => string | undefined} originOf a local terminal's `herdr.swarm.origin`
  * @returns {string | null}
  */
-function labelShepherd(label, address) {
+function labelShepherd(label, address, originOf) {
   if (!label) return null;
   const at = label.lastIndexOf("@");
-  if (at > 0) return label.slice(0, at);
+  if (at > 0) {
+    // Another machine's `t5@theirs` is not this machine's t5. A shepherd started before it
+    // wrote its origin has none to compare: taken as this machine's, as before.
+    const local = label.slice(0, at);
+    const origin = originOf(local);
+    return origin === undefined || origin === label.slice(at + 1) ? local : null;
+  }
   const slash = address.indexOf("/");
   return slash < 0 ? label : `${address.slice(0, slash)}/${label}`;
 }
@@ -114,7 +121,7 @@ function treeOf(all) {
   /** @type {Set<string>} */
   const adopted = new Set();
   for (const t of all) {
-    const shepherd = labelShepherd(t.labels?.["herdr.swarm.shepherd"], t.address);
+    const shepherd = labelShepherd(t.labels?.["herdr.swarm.shepherd"], t.address, (a) => byAddress.get(a)?.labels?.["herdr.swarm.origin"]);
     // A finished terminal keeps its labels; its shepherd dropped it when it ended.
     if (!shepherd || t.state !== "live" || shepherd === t.address || shepherd === t.parent || !isShepherd(byAddress.get(shepherd))) continue;
     const trail = new Set();

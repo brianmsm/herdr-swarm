@@ -750,7 +750,7 @@ server.listen(0, "127.0.0.1", () => {
   if (terminal) {
     spawnSync(
       "hc",
-      ["label", terminal, "herdr.swarm=acp", `herdr.swarm.agent=${agent}`, `herdr.swarm.port=${port}`, `herdr.swarm.permissions=${permissions}`, `herdr.swarm.session=${state.sessionId}`, ...(shepherd ? ["herdr.swarm.role=shepherd"] : [])],
+      ["label", terminal, "herdr.swarm=acp", `herdr.swarm.agent=${agent}`, `herdr.swarm.port=${port}`, `herdr.swarm.permissions=${permissions}`, `herdr.swarm.session=${state.sessionId}`, ...(shepherd ? ["herdr.swarm.role=shepherd", "herdr.swarm.origin=mock"] : [])],
       { stdio: "ignore" },
     );
   }

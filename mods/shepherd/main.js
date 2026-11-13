@@ -138,12 +138,19 @@ function summary(e) {
  * writes `t5@<origin>`; a bare address there is a terminal of that machine.
  * @param {string | undefined} label
  * @param {string} address the labelled terminal
+ * @param {(address: string) => string | undefined} originOf a local terminal's `herdr.swarm.origin`
  * @returns {string | null}
  */
-function labelShepherd(label, address) {
+function labelShepherd(label, address, originOf) {
   if (!label) return null;
   const at = label.lastIndexOf("@");
-  if (at > 0) return label.slice(0, at);
+  if (at > 0) {
+    // Another machine's `t5@theirs` is not this machine's t5. A shepherd started before it
+    // wrote its origin has none to compare: taken as this machine's, as before.
+    const local = label.slice(0, at);
+    const origin = originOf(local);
+    return origin === undefined || origin === label.slice(at + 1) ? local : null;
+  }
   const slash = address.indexOf("/");
   return slash < 0 ? label : `${address.slice(0, slash)}/${label}`;
 }
@@ -1205,9 +1212,11 @@ export default class Shepherd extends View {
     const live = all().filter((k) => k.state === "live");
     const shepherds = new Set(live.filter(isShepherd).map((k) => k.address));
     const q = this.filter;
+    /** @param {string} a */
+    const originOf = (a) => live.find((k) => k.address === a)?.labels?.["herdr.swarm.origin"];
     return live
       .filter((k) => k.address !== this.adopting && !shepherds.has(k.address) && (isBridge(k) || Boolean(k.status)))
-      .map((k) => ({ t: k, label: labelShepherd(k.labels?.["herdr.swarm.shepherd"], k.address) }))
+      .map((k) => ({ t: k, label: labelShepherd(k.labels?.["herdr.swarm.shepherd"], k.address, originOf) }))
       .map(({ t, label }) => ({ t, with: label && shepherds.has(label) ? label : t.parent && shepherds.has(t.parent) ? t.parent : null }))
       .filter(({ t, with: owner }) => t.parent !== this.adopting && owner !== this.adopting)
       .filter(({ t }) => !q || `${agentOf(t)} ${nameOf(t)} ${t.address}`.toLowerCase().includes(q));

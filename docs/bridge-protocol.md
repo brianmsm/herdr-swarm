@@ -40,6 +40,7 @@ that answers `config.set` with `-32601` as one that has none.
 | `herdr.swarm.session`     | the ACP `sessionId`, once known                |
 | `herdr.swarm.permissions` | `bypass` or `parent`                           |
 | `herdr.swarm.role`        | `shepherd`, on a shepherd bridge only          |
+| `herdr.swarm.origin`      | on a shepherd bridge only: its `<origin>`      |
 
 A shepherd also sets one label on other terminals:
 
@@ -50,7 +51,10 @@ A shepherd also sets one label on other terminals:
 `herdr.swarm.shepherd` is stale when the terminal it names is not live or
 does not carry `herdr.swarm.role=shepherd` (a shepherd that was killed
 with SIGKILL could not remove it). Every reader treats a stale label as
-absent. A shepherd bridge removes `herdr.swarm.role` from its own
+absent. `t7@<origin>` names the local `t7` only where `<origin>` is this
+machine's; a reader without the host name (a mod) compares it with `t7`'s
+`herdr.swarm.origin`. A shepherd bridge removes `herdr.swarm.role` and
+`herdr.swarm.origin` from its own
 terminal when it exits, so a terminal that outlives its bridge (a shell
 that ran it) is not taken for a shepherd.
 

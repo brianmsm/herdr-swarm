@@ -14,6 +14,8 @@ export const SHEPHERD_LABEL = "herdr.swarm.shepherd";
 /** On a shepherd's own terminal: `shepherd`. */
 export const ROLE_LABEL = "herdr.swarm.role";
 export const SHEPHERD_ROLE = "shepherd";
+/** On a shepherd's own terminal: `originName()`, the name its `t5@<origin>` labels carry. */
+export const ORIGIN_LABEL = "herdr.swarm.origin";
 
 /** Whether this record is of a live terminal running a shepherd: what makes a member's label current. */
 export function isShepherd(info: HcTerminal | null | undefined): boolean {

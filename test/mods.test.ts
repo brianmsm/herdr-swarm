@@ -46,6 +46,24 @@ describe("the code the mods share", () => {
     );
   });
 
+  it("takes another machine's t5@origin for no local shepherd", () => {
+    const src = block("swarm", "main.js", "function labelShepherd");
+    const read = new Function(`${src}; return labelShepherd;`)() as (
+      label: string | undefined,
+      address: string,
+      originOf: (a: string) => string | undefined,
+    ) => string | null;
+    const origins: Record<string, string | undefined> = { t5: "mine", t6: undefined };
+    const originOf = (a: string) => origins[a];
+    expect(read("t5@mine", "lab/t2", originOf)).toBe("t5");
+    expect(read("t5@theirs", "lab/t2", originOf)).toBeNull();
+    // A shepherd from before the origin label: as it was read then.
+    expect(read("t6@any", "lab/t2", originOf)).toBe("t6");
+    expect(read("t3", "lab/t2", originOf)).toBe("lab/t3");
+    expect(read("t3", "t2", originOf)).toBe("t3");
+    expect(read(undefined, "t2", originOf)).toBeNull();
+  });
+
   it("has one spinner", () => {
     const spinner = (mod: string): string =>
       readFileSync(path.join(MODS, mod, "spinner.svg"), "utf8");

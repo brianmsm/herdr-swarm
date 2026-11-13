@@ -31,6 +31,7 @@ import { findCommand, resolveAgent, type AgentEntry } from "./registry.ts";
 import { ERASE_LINE, MarkdownStream, STYLE, styled } from "./render.ts";
 import { RingBuffer } from "./ring.ts";
 import { ERR, RpcError, RpcServer } from "./rpc-server.ts";
+import { ORIGIN_LABEL, originName } from "./membership.ts";
 import { shepherdRules } from "./rules.ts";
 import {
   AdoptRefused,
@@ -283,7 +284,7 @@ export class Bridge {
       "herdr.swarm.agent": this.app,
       "herdr.swarm.port": String(this.port),
       "herdr.swarm.permissions": this.opts.permissions,
-      ...(this.shepherd ? { [ROLE_LABEL]: SHEPHERD_ROLE } : {}),
+      ...(this.shepherd ? { [ROLE_LABEL]: SHEPHERD_ROLE, [ORIGIN_LABEL]: originName() } : {}),
     });
 
     this.readStdin();
@@ -879,7 +880,7 @@ export class Bridge {
     await Promise.allSettled([
       watcher?.interruptAll("adopted"),
       watcher?.releaseAll(true),
-      this.label({ [ROLE_LABEL]: "" }),
+      this.label({ [ROLE_LABEL]: "", [ORIGIN_LABEL]: "" }),
     ]);
   }
 

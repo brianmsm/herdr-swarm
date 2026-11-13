@@ -498,7 +498,9 @@ A member is a bridge (`kind: "bridge"`, its terminal carries
 the label `herdr.swarm.agent`, else the status `app`, else the template,
 else the program name, else `unknown`.
 
-A shepherd bridge sets `herdr.swarm.role=shepherd` on its own terminal.
+A shepherd bridge sets `herdr.swarm.role=shepherd` on its own terminal,
+and `herdr.swarm.origin=<origin>`, which a mod (it has no host name)
+compares with the origin in a `t5@<origin>` label.
 A `herdr.swarm.shepherd` label is stale when the terminal it names is not
 live or does not carry `herdr.swarm.role=shepherd`; every reader (adopt,
 the mods) treats a stale label as no shepherd.
