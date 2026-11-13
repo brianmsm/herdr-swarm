@@ -1,7 +1,8 @@
 /**
  * A shepherd's view of its members: the terminals hc started under it
  * (children) and those labelled `herdr.swarm.shepherd=<its address>`
- * (adopted). The `Watcher` follows both through two `hc events` processes,
+ * (adopted). The `Watcher` follows both through three `hc events` processes
+ * (its children, its label, and its label as another machine's terminals carry it),
  * keeps one member map, and turns what happens into `SwarmEvent`s, with the
  * details (a reply, the pending permissions) fetched through the swarm
  * library before an event is handed on. It opens no sockets of its own.
@@ -20,7 +21,14 @@ import {
   type HcTerminal,
 } from "./hc.ts";
 import { CAP_RULES, type Caps, type GsdNext } from "./gsd/next.ts";
-import { labelledShepherd, SHEPHERD_LABEL, shepherdLabelValue } from "./membership.ts";
+import {
+  isShepherd,
+  labelledShepherd,
+  ROLE_LABEL,
+  SHEPHERD_LABEL,
+  SHEPHERD_ROLE,
+  shepherdLabelValue,
+} from "./membership.ts";
 import type { OscKind } from "./osc.ts";
 import {
   cancel,
@@ -30,13 +38,10 @@ import {
   lastAgentText,
   pendingPermissions,
 } from "./swarm.ts";
-import { errorMessage, gitToplevel } from "./util.ts";
+import { errorMessage, gitToplevel, tailChars, withTimeout } from "./util.ts";
 
-/** On a shepherd's own terminal: `shepherd`. */
-export const ROLE_LABEL = "herdr.swarm.role";
-export const SHEPHERD_ROLE = "shepherd";
-/** On an adopted member: the address of its shepherd. */
-export { SHEPHERD_LABEL };
+/** The labels: `membership.ts` holds them, for `swarm.ts` too. */
+export { ROLE_LABEL, SHEPHERD_LABEL, SHEPHERD_ROLE };
 /** A `done` event keeps this many characters of the reply, the last ones. */
 export const EVENT_REPLY_CAP = 4000;
 /** Waits between restarts of an `hc events` process; the last one repeats. */
@@ -229,7 +234,7 @@ interface Tracked {
   blocked: string | null;
   /** The turn of the last `done` event, so a reconnect does not repeat it. */
   doneTurn: number;
-  /** The newest hc event sequence applied: both streams carry a member that is child and adopted. */
+  /** The newest hc event sequence applied: two streams carry a member that is child and adopted. */
   seq: number;
   /** `joined` is still to go out. */
   joinTimer: NodeJS.Timeout | null;
@@ -275,28 +280,7 @@ export class AdoptRefused extends Error {
 
 /** Whether `address` is a live terminal running a shepherd: what makes a `herdr.swarm.shepherd` label current. */
 export async function isLiveShepherd(address: string): Promise<boolean> {
-  try {
-    const info = await hcGet(address);
-    return info.state !== "finished" && info.labels?.[ROLE_LABEL] === SHEPHERD_ROLE;
-  } catch {
-    return false;
-  }
-}
-
-function within<T>(work: Promise<T>, ms: number): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`no answer within ${ms / 1000} s`)), ms);
-    work.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (err: unknown) => {
-        clearTimeout(timer);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      },
-    );
-  });
+  return isShepherd(await hcGet(address).catch(() => null));
 }
 
 export class Watcher {
@@ -336,7 +320,7 @@ export class Watcher {
     }));
   }
 
-  /** Start both `hc events` processes; they are restarted when they end, until `close`. */
+  /** Start the `hc events` processes; they are restarted when they end, until `close`. */
   start(): void {
     if (this.started || this.closed) return;
     this.started = true;
@@ -344,7 +328,7 @@ export class Watcher {
     for (const stream of this.streams) this.open(stream);
   }
 
-  /** Resolves once both streams delivered their first snapshot. */
+  /** Resolves once every stream delivered its first snapshot. */
   ready(): Promise<void> {
     if (this.streams.every((s) => s.synced)) return Promise.resolve();
     return new Promise((resolve) => this.readyWaiters.push(resolve));
@@ -410,7 +394,7 @@ export class Watcher {
       return others.filter((_, i) => roots[i] === root);
     })();
     try {
-      return await within(work, this.enrichTimeout());
+      return await withTimeout(work, this.enrichTimeout());
     } catch {
       return [];
     }
@@ -993,23 +977,15 @@ export class Watcher {
     try {
       let screen: string | null = null;
       try {
-        const text = await within(lastAgentText(t.member.terminal), this.enrichTimeout());
+        const text = await withTimeout(lastAgentText(t.member.terminal), this.enrichTimeout());
         screen = text;
-        if (text.length > EVENT_REPLY_CAP) {
-          extra.reply = text.slice(text.length - EVENT_REPLY_CAP);
-          extra.truncated = true;
-        } else extra.reply = text;
+        extra.reply = tailChars(text, EVENT_REPLY_CAP);
+        if (extra.reply.length < text.length) extra.truncated = true;
       } catch (err) {
         extra.enrichError = errorMessage(err);
       }
       if (this.suggests(t)) {
-        // The rules may take most of a minute: not on the queue every member's events
-        // share. `fetching` stays up until the `done` is delivered (see `drain`).
-        this.fetching++;
-        const idle = t.deferred === null;
-        t.deferred ??= [];
-        t.deferred.push({ suggest: true, type: "done", screen, extra });
-        if (idle) void this.drain(t);
+        this.deferSuggestion(t, "done", screen, extra);
         return;
       }
     } finally {
@@ -1025,6 +1001,25 @@ export class Watcher {
       t.member.kind === "tui" &&
       splitAddress(t.member.terminal).machine === null
     );
+  }
+
+  /**
+   * Hold a `done` or `blocked` for its suggestion. The rules may take most of
+   * a minute: they are asked off the queue every member's events share, with
+   * the member's later events behind this one. `fetching` stays up until it
+   * is delivered (see `drain`).
+   */
+  private deferSuggestion(
+    t: Tracked,
+    type: "done" | "blocked",
+    screen: string | null,
+    extra: Partial<SwarmEvent>,
+  ): void {
+    this.fetching++;
+    const idle = t.deferred === null;
+    t.deferred ??= [];
+    t.deferred.push({ suggest: true, type, screen, extra });
+    if (idle) void this.drain(t);
   }
 
   /**
@@ -1062,7 +1057,7 @@ export class Watcher {
         return gsd.next(info, screen, abort.signal);
       })();
       const ms = this.opts.gsdTimeoutMs ?? gsd.timeoutMs ?? GSD_TIMEOUT_MS;
-      return { next: await within(work, ms) };
+      return { next: await withTimeout(work, ms) };
     } catch (err) {
       // The event goes out without an answer: whatever the advisor still does must stop.
       abort.abort();
@@ -1137,7 +1132,10 @@ export class Watcher {
     if (t.blocked === "permission" && t.member.kind === "bridge") {
       this.fetching++;
       try {
-        const pending = await within(pendingPermissions(t.member.terminal), this.enrichTimeout());
+        const pending = await withTimeout(
+          pendingPermissions(t.member.terminal),
+          this.enrichTimeout(),
+        );
         extra.permissions = pending.map((request) => ({
           requestId: request.requestId,
           title: request.toolCall.title ?? "",
@@ -1153,13 +1151,8 @@ export class Watcher {
         this.fetching--;
       }
     }
-    if (this.suggests(t) && this.opts.gsd?.blocked && t.member.kind === "tui") {
-      // As a `done`'s suggestion: off the queue, the member's later events behind it.
-      this.fetching++;
-      const idle = t.deferred === null;
-      t.deferred ??= [];
-      t.deferred.push({ suggest: true, type: "blocked", screen: null, extra });
-      if (idle) void this.drain(t);
+    if (this.suggests(t) && this.opts.gsd?.blocked) {
+      this.deferSuggestion(t, "blocked", null, extra);
       return;
     }
     this.emit(t, "blocked", extra);

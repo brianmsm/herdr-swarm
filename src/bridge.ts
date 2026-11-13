@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { unlinkSync } from "node:fs";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import {
@@ -26,7 +26,7 @@ import { Caps, nextFor } from "./gsd/next.ts";
 import { TerminalManager, readTextFile, writeTextFile } from "./handlers.ts";
 import { hcLabel, hcPath } from "./hc.ts";
 import { oscClear, oscReport, ptySafe, type Status } from "./osc.ts";
-import { tokenDir, tokenFile } from "./paths.ts";
+import { tokenFile } from "./paths.ts";
 import { findCommand, resolveAgent, type AgentEntry } from "./registry.ts";
 import { ERASE_LINE, MarkdownStream, STYLE, styled } from "./render.ts";
 import { RingBuffer } from "./ring.ts";
@@ -54,7 +54,7 @@ import {
 } from "./state.ts";
 import { LineEditor, PASTE_OFF, PASTE_ON, PromptReader } from "./stdin.ts";
 import { VERSION } from "./version.ts";
-import { errorMessage } from "./util.ts";
+import { errorMessage, withTimeout, writePrivateFile } from "./util.ts";
 
 export type Permissions = "bypass" | "parent";
 
@@ -1163,9 +1163,7 @@ export class Bridge {
   // ---- lifecycle ----------------------------------------------------------
 
   private writeToken(): void {
-    mkdirSync(tokenDir(), { recursive: true, mode: 0o700 });
-    writeFileSync(this.tokenPath, this.token, { mode: 0o600 });
-    chmodSync(this.tokenPath, 0o600);
+    writePrivateFile(this.tokenPath, this.token);
   }
 
   private removeToken(): void {
@@ -1340,22 +1338,6 @@ function isImageList(value: unknown): boolean {
         typeof (v as { data?: unknown }).data === "string",
     )
   );
-}
-
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error("timeout")), ms);
-    p.then(
-      (v) => {
-        clearTimeout(t);
-        resolve(v);
-      },
-      (e) => {
-        clearTimeout(t);
-        reject(e);
-      },
-    );
-  });
 }
 
 /** Poll until `done()` or the time runs out. */

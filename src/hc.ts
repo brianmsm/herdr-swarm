@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
 import { findCommand } from "./registry.ts";
+import { toError } from "./util.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -241,7 +242,7 @@ export async function hcLabel(
     await hc(["label", terminal, ...pairs]);
     return null;
   } catch (err) {
-    return err instanceof Error ? err : new Error(String(err));
+    return toError(err);
   }
 }
 

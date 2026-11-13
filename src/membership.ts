@@ -1,15 +1,24 @@
 /**
- * The label that makes a running terminal a member of a shepherd, and how
- * its value is read. On a terminal of the shepherd's own machine the value
+ * The labels of a shepherd and its members: the role label on the shepherd's
+ * own terminal, and the label that makes a running terminal a member of a
+ * shepherd, with how its value is read. On a terminal of the shepherd's own machine the value
  * is the shepherd's address (`t5`). On a terminal of another machine that
  * address would name a terminal there, so the value carries where the
  * shepherd runs: `t5@<origin>`.
  */
 import os from "node:os";
 
-import { splitAddress } from "./hc.ts";
+import { splitAddress, type HcTerminal } from "./hc.ts";
 
 export const SHEPHERD_LABEL = "herdr.swarm.shepherd";
+/** On a shepherd's own terminal: `shepherd`. */
+export const ROLE_LABEL = "herdr.swarm.role";
+export const SHEPHERD_ROLE = "shepherd";
+
+/** Whether this record is of a live terminal running a shepherd: what makes a member's label current. */
+export function isShepherd(info: HcTerminal | null | undefined): boolean {
+  return info != null && info.state !== "finished" && info.labels?.[ROLE_LABEL] === SHEPHERD_ROLE;
+}
 
 /** This machine as a shepherd here names it on another machine's terminals: its host name. */
 export function originName(): string {

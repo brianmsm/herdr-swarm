@@ -11,6 +11,8 @@ import {
   answerMenu,
   answerPermission,
   cancel,
+  DEFAULT_READ_CHARS,
+  DEFAULT_WAIT_SECONDS,
   formatConfig,
   getConfig,
   kill,
@@ -59,9 +61,6 @@ export const OPS_USAGE = `usage:
   herdr-swarm stop <shepherd> [--json]
   herdr-swarm adopt <shepherd> <terminal> [--json]
   herdr-swarm release <shepherd> <terminal> [--json]`;
-
-const DEFAULT_WAIT_SECONDS = 600;
-const DEFAULT_READ_CHARS = 16_000;
 
 export function isOp(command: string | undefined): command is Op {
   return (OPS as readonly string[]).includes(command ?? "");

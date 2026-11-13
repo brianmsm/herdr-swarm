@@ -14,10 +14,11 @@
  * the false vetoes, which only cost a turn of the user's, reported.
  */
 
-import { chmodSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { writePrivateFile } from "../util.ts";
 import { CLASSES, classify, GOLDEN_VETO, type TriageBackend, type TriageCase } from "./triage.ts";
 
 export const CASES_DIR = join(homedir(), ".local", "state", "shepherd", "cases");
@@ -180,14 +181,5 @@ export function labelCase(id: string, label: string, dir: string = CASES_DIR, by
   }
   rec.label = label;
   rec.labeled_by = by;
-  // Beside it, then renamed over it: a write cut short leaves the record as it was.
-  const tmp = `${path}.${process.pid}.tmp`;
-  try {
-    writeFileSync(tmp, `${JSON.stringify(rec, null, 1)}\n`, { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, path);
-  } catch (err) {
-    rmSync(tmp, { force: true });
-    throw err;
-  }
+  writePrivateFile(path, `${JSON.stringify(rec, null, 1)}\n`);
 }

@@ -6,10 +6,9 @@
  * a task is one of its turns.
  */
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
-import path from "node:path";
 import {
   AgentCard,
   formatSSEErrorEvent,
@@ -44,7 +43,7 @@ import { a2aTokenFile } from "./paths.ts";
 import { resolveAgent } from "./registry.ts";
 import { cancel, kill, lastAgentText, prompt, spawnChild, wait, whoami } from "./swarm.ts";
 import { stateName } from "./a2a-client.ts";
-import { errorMessage, sleep } from "./util.ts";
+import { errorMessage, sleep, writePrivateFile } from "./util.ts";
 import { VERSION } from "./version.ts";
 
 export const A2A_DEFAULTS = {
@@ -146,9 +145,7 @@ export function loadOrCreateToken(file: string): string {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
   const token = randomBytes(24).toString("hex");
-  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  writeFileSync(file, `${token}\n`, { mode: 0o600 });
-  chmodSync(file, 0o600);
+  writePrivateFile(file, `${token}\n`);
   return token;
 }
 
