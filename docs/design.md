@@ -1001,6 +1001,14 @@ a turn began (hc's answer, then up to 5 s of `hc get`): an untagged
 `/clear` starts none, the terminal goes `idle` with its turn count
 unchanged (seen live on 2.1.322).
 
+The box is found between two rules (`splitScreen` in
+`src/gsd/policy.ts`). A session started with `--name`, as the
+`claude-tui` template starts `swarm-worker`, has its name drawn into the
+top rule (`──── swarm-worker ─`); a rule that ends in such a label counts
+as one. Without that, `command` found "no input box" on every template
+member (found in the golden-mode live run, Claude Code 2.1.323), and the
+GSD rules read the box as absent, so `input` never came with an advance.
+
 ### GSD suggestions (`--gsd`)
 
 `herdr-swarm run <agent> --shepherd --gsd` (and `spawn ... --shepherd

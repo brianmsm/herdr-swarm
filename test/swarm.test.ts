@@ -653,6 +653,21 @@ describe("command", () => {
     await fake.cli(["kill", t]);
   });
 
+  it("finds the box of a session started with --name (the claude-tui template's)", async () => {
+    const t = (
+      await fake.run(
+        inputBoxArgv("/gsd-progress --next", true, "swarm-worker"),
+        ["--no-notify"],
+        "t1",
+      )
+    ).address as string;
+    await sleep(200);
+    const res = await sendCommand(t, "/gsd-progress --next");
+    expect(res).toMatchObject({ started: true, suggestion: "/gsd-progress --next" });
+    expect(await submitted(t)).toEqual(["/gsd-progress --next"]);
+    await fake.cli(["kill", t]);
+  });
+
   it("types over Claude Code's suggestion after probing it, and /clear starts no turn", async () => {
     const t = (await fake.run(inputBoxArgv("/gsd-progress --next", true), ["--no-notify"], "t1"))
       .address as string;

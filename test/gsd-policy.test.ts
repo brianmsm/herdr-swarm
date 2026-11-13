@@ -165,6 +165,18 @@ describe("input box", () => {
     expect(decide(view(), step(), { screenText: QUESTION_BOX_SCREEN }).rule).toBe("prose-question");
   });
 
+  it("finds the box under a rule that carries the session's name (claude --name)", () => {
+    // Live, Claude Code 2.1.323, `claude --name goldlive`: the name sits in the top rule.
+    const named = `${SEP} goldlive ─`;
+    expect(splitScreen(`done.\n${named}\n❯ /gsd-progress --next\n${SEP}\n${FOOTER}`)).toEqual({
+      output: "done.",
+      input: "/gsd-progress --next",
+    });
+    expect(splitScreen(`done.\n${named}\n❯ \n${SEP}\n${FOOTER}`).input).toBe("");
+    // Prose after a rule, or a rule that does not end as one, is no box.
+    expect(splitScreen(`${SEP} and then some text\n❯ hi\n${SEP}\n`).input).toBeNull();
+  });
+
   it("an unknown TUI has no input", () => {
     expect(splitScreen("plain output\nno box here\n").input).toBeNull();
   });

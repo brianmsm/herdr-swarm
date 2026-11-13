@@ -74,7 +74,12 @@ function decision(action: Action, rule: string, reason: string, command: string 
   return { action, rule, reason, command } satisfies Decision;
 }
 
-const SEPARATOR = /^\s*[─━]{10,}\s*$/u;
+/**
+ * A rule of Claude Code's input box. A session started with `--name` (the
+ * `claude-tui` template's `swarm-worker`) has its name drawn into the rule
+ * above the box, near the right end: `──────── swarm-worker ─`.
+ */
+const SEPARATOR = /^\s*[─━]{10,}(?:\s+\S(?:.*\S)?\s+[─━]+)?\s*$/u;
 const PROMPT = /^\s*[❯>]\s?(.*)$/u;
 
 export interface SplitScreen {
