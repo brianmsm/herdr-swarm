@@ -297,12 +297,14 @@ export class Bridge {
   // ---- agent process and ACP session -------------------------------------
 
   private async startAgent(): Promise<void> {
-    // PATH, then the usual install directories: under hc (and on a machine) the
-    // login-session PATH may not reach the adapter.
-    const command = findCommand(this.entry.command) ?? this.entry.command;
+    // The PATH the agent itself gets (the entry's `env` may set one), then the usual
+    // install directories: under hc (and on a machine) the login-session PATH may not
+    // reach the adapter.
+    const env = { ...process.env, ...(this.entry.env ?? {}) };
+    const command = findCommand(this.entry.command, env) ?? this.entry.command;
     const child = spawn(command, this.entry.args ?? [], {
       cwd: this.opts.cwd,
-      env: { ...process.env, ...(this.entry.env ?? {}) },
+      env,
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.child = child;

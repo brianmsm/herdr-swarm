@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { ENV_MASK, listAgents } from "../src/agents.ts";
 import { configFile } from "../src/paths.ts";
 import {
   BUILTIN,
@@ -118,6 +119,40 @@ describe("registry", () => {
       expect(nodes.at(-1)).toBe(path.join(path.dirname(process.execPath), "node"));
       expect(findCommand("node", env)).toBe(nodes.find(isExec));
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("lists an entry's env by name only, and finds its command on the entry's own PATH", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "herdr-swarm-listing-"));
+    const saved = process.env.HERDR_SWARM_CONFIG;
+    try {
+      const bin = path.join(dir, "bin");
+      mkdirSync(bin);
+      writeFileSync(path.join(bin, "plan-agent-xyz"), "#!/bin/sh\n", { mode: 0o755 });
+      const config = path.join(dir, "agents.json");
+      writeFileSync(
+        config,
+        JSON.stringify({
+          agents: {
+            plan: { command: "plan-agent-xyz", env: { PLAN_KEY: "sk-secret", PATH: bin } },
+            other: { command: "plan-agent-xyz" },
+          },
+        }),
+      );
+      process.env.HERDR_SWARM_CONFIG = config;
+      const agents = listAgents();
+      const plan = agents.find((a) => a.name === "plan")!;
+      expect(plan.env).toEqual({ PLAN_KEY: ENV_MASK, PATH: ENV_MASK });
+      expect(JSON.stringify(agents)).not.toContain("sk-secret");
+      expect(plan.installed).toBe(true);
+      expect(plan.path).toBe(path.join(bin, "plan-agent-xyz"));
+      // Without that PATH the same command is not found.
+      expect(agents.find((a) => a.name === "other")!.installed).toBe(false);
+      expect("env" in agents.find((a) => a.name === "claude-acp")!).toBe(false);
+    } finally {
+      if (saved === undefined) delete process.env.HERDR_SWARM_CONFIG;
+      else process.env.HERDR_SWARM_CONFIG = saved;
       rmSync(dir, { recursive: true, force: true });
     }
   });
