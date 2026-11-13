@@ -106,3 +106,121 @@ function lineEnd(text: string): number {
   if (r < 0) return n;
   return Math.min(n, r);
 }
+
+/** What `LineEditor.feed` asks of its caller. */
+export interface Edited {
+  /** What to write to the terminal: the echo of what was typed or pasted. */
+  echo: string;
+  /** What to hand to a `PromptReader`: finished lines and pastes, edits applied. */
+  cooked: string;
+  /** Ctrl-C was pressed. */
+  interrupt: boolean;
+}
+
+const CTRL_C = "\x03";
+const CTRL_U = "\x15";
+const ERASE_CHAR = "\b \b";
+/** A control sequence from the keyboard (an arrow, a function key): `ESC [ params final` or `ESC O x`. */
+// eslint-disable-next-line no-control-regex -- control characters are what this reads
+const CSI = /^\x1b(\[[0-?]*[ -/]*[@-~]|O.)/u;
+/** The start of one that has not all arrived. */
+// eslint-disable-next-line no-control-regex -- control characters are what this reads
+const CSI_PART = /^\x1b(\[[0-?]*[ -/]*|O)?$/u;
+
+/**
+ * The line discipline of a bridge that holds its terminal in raw mode, so
+ * that it, not the tty, decides what is echoed: typed text as typed, a
+ * paste as its text without the paste marks, and no other control
+ * sequence at all. Backspace and Ctrl-U edit the line under way; arrows
+ * and other keys that send a sequence do nothing.
+ */
+export class LineEditor {
+  private readonly decoder = new StringDecoder("utf8");
+  /** Input not yet looked at: a sequence that may be incomplete. */
+  private pending = "";
+  /** The line under way, by code point. */
+  private line: string[] = [];
+  private pasting = false;
+  /** The last character was `\r`: a `\n` right after it is the same Enter. */
+  private afterCr = false;
+
+  feed(chunk: Buffer | string): Edited {
+    this.pending += typeof chunk === "string" ? chunk : this.decoder.write(chunk);
+    const res: Edited = { echo: "", cooked: "", interrupt: false };
+    for (;;) {
+      if (this.pasting) {
+        const end = this.pending.indexOf(PASTE_END);
+        // Without the end mark, everything goes on but a tail that may be its start.
+        const upto = end >= 0 ? end : this.pending.length - heldTail(this.pending, PASTE_END);
+        const text = this.pending.slice(0, upto);
+        res.cooked += text;
+        res.echo += pasteEcho(text);
+        this.pending = this.pending.slice(upto);
+        if (end < 0) return res;
+        this.pending = this.pending.slice(PASTE_END.length);
+        res.cooked += PASTE_END;
+        res.echo += "\n";
+        this.pasting = false;
+        continue;
+      }
+      if (this.pending === "") return res;
+      if (this.pending.startsWith(PASTE_START)) {
+        this.pending = this.pending.slice(PASTE_START.length);
+        // What was typed before the paste begins its prompt, as `PromptReader` has it.
+        res.cooked += this.line.join("") + PASTE_START;
+        this.line = [];
+        this.pasting = true;
+        continue;
+      }
+      if (this.pending.startsWith("\x1b")) {
+        const seq = CSI.exec(this.pending);
+        if (seq) {
+          this.pending = this.pending.slice(seq[0].length);
+          continue;
+        }
+        if (CSI_PART.test(this.pending)) return res;
+        // A lone Escape, or a sequence of another kind: the Escape is dropped.
+        this.pending = this.pending.slice(1);
+        continue;
+      }
+      const ch = String.fromCodePoint(this.pending.codePointAt(0)!);
+      this.pending = this.pending.slice(ch.length);
+      const wasCr = this.afterCr;
+      this.afterCr = ch === "\r";
+      if (ch === "\r" || ch === "\n") {
+        if (ch === "\n" && wasCr) continue;
+        res.echo += "\n";
+        res.cooked += `${this.line.join("")}\n`;
+        this.line = [];
+      } else if (ch === CTRL_C) {
+        res.interrupt = true;
+      } else if (ch === "\x7f" || ch === "\b") {
+        if (this.line.pop() !== undefined) res.echo += ERASE_CHAR;
+      } else if (ch === CTRL_U) {
+        res.echo += ERASE_CHAR.repeat(this.line.length);
+        this.line = [];
+      } else if (ch === "\t") {
+        // A tab is typed as a space: its width on screen is not one column, and erasing needs that.
+        this.line.push(" ");
+        res.echo += " ";
+      } else if (ch >= " " && !(ch >= "\x80" && ch <= "\x9f")) {
+        this.line.push(ch);
+        res.echo += ch;
+      }
+    }
+  }
+}
+
+/** How many characters at the end of `text` are a proper start of `mark`. */
+function heldTail(text: string, mark: string): number {
+  for (let n = Math.min(mark.length - 1, text.length); n > 0; n--) {
+    if (mark.startsWith(text.slice(-n))) return n;
+  }
+  return 0;
+}
+
+/** Pasted text as it is shown: its lines and tabs, no other control character. */
+function pasteEcho(text: string): string {
+  // eslint-disable-next-line no-control-regex -- control characters are what this reads
+  return text.replace(/\r\n?/gu, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/gu, "");
+}
