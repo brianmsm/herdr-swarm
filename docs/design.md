@@ -1257,7 +1257,31 @@ Why these choices:
   words are the only content gate; a triage answer (a question with no
   recommendation) goes to the agent. A sibling hold is not retried when
   the sibling goes quiet: the agent gets the hold and the user decides.
-  shepherd's daemon re-evaluated on a timer; nothing here does yet.
+  shepherd's daemon re-evaluated on a timer; see "The S2 re-check".
+
+The S2 re-check (#41, shakefu's option (a)). A member the sibling guard
+holds is asked again on its own: at the sibling's quiet time
+(`Activity.quietAt`, its last status change plus ten minutes) and a
+second, or every minute (`RECHECK_POLL_MS`) while the sibling is busy,
+since a sibling that is not a member sends the watcher nothing. One
+timer per held member, in `Golden`. The re-check is the full path: the
+same `next` a `done` gets, so the guards, the caps, the branch pin,
+Stop and a time limit all apply. When it finds the same hold, nothing is
+said and the next look is armed. Anything else goes out as a `note`
+event of the member through `GsdAdvisor.attach`, the watcher's one new
+hook: `advanced: ...` when it acted, or `re-checked after the sibling
+hold; nothing done: <action> (<rule>)` for a gate, a cap or a moved
+branch, and the timer ends. A note goes through the member's own queue,
+behind a `done` still waiting on the rules, and a cap in it holds the
+member as a `done`'s would. The timer also ends when the member is gone
+or no longer `done` (its own events take over), on `forget`, and when a
+new answer for the member comes first. While the shepherd is paused it
+presses nothing and keeps looking every minute, so the hold clears after
+a resume; a closing shepherd drops it. Why a `note` event and not a
+second `done` or silence (shakefu, #41): `done` means the member
+finished a turn, and every reader counts on that; silence would hide the
+hold and the advance from the console, where a hold on a checkout the
+user works in is exactly what they should see.
 
 Verified by `test/gsd-golden.test.ts` (each action and guard against
 fakes) and, end to end, by `test/bridge-shepherd.test.ts`: a real
@@ -1347,14 +1371,13 @@ were the agents' calls.
 | D13b | A multi-select that picks which areas to discuss is exempt from the never-auto check (owner). | Ported: `isDiscussionMenu`. Extended by #27: GSD discuss's own flow menus get the option that moves on ("The menu answerer"). |
 | D14 | One supervisor per terminal with herdr-swarm; `optin` refuses what herdr-swarm holds, `t5@<origin>` labels included. | The other half lives here: "One supervisor per terminal". |
 | S1 | The checkout (git toplevel) is the unit of coordination; the herdr space the unit of display. | Ported: `Workspace` (`src/gsd/space.ts`) groups by checkout. |
-| S2 | Sibling guard: hold while another agent session on the checkout is working, blocked, or changed in the last 10 minutes; re-checked when the sibling changes and when its window ends. | Applied under `--golden`. Not re-checked: the hold reaches the agent, and the user decides. |
-| S3 | `optin` shows the checkout and its sessions, and refuses a second driver on one checkout, or an active sibling without `--shared-checkout`. | Not ported: `adopt` checks scope and the other supervisor only. A shepherd with two members on one checkout is held by S2 under `--golden`; without it the agent decides. |
+| S2 | Sibling guard: hold while another agent session on the checkout is working, blocked, or changed in the last 10 minutes; re-checked when the sibling changes and when its window ends. | Applied under `--golden`, with the re-check: at the sibling's quiet time, or every minute while it is busy; what it finds goes out as a `note` event (#41). |
+| S3 | `optin` shows the checkout and its sessions, and refuses a second driver on one checkout, or an active sibling without `--shared-checkout`. | Warns: `adopt` answers `sharedCheckout` when other members of the shepherd work in the same checkout (#42); it never refuses. Under `--golden` S2 holds them. |
 | S4 | Branch pin: `optin` records `shepherd.branch`; a later branch goes to the inbox until `optin` again. | Under `--golden`: the branch golden mode first saw, in memory, forgotten when the member leaves (release and adopt accepts a new one). No label, since the daemon reads `shepherd.branch` as its own pin. |
 | S5 | Watched spaces: a question in a non-opted agent of a space with an opted-in terminal is reported, never answered. | Not ported: a shepherd sees its members only. |
 | S6 | `shepherd spaces`: every space tab by tab, with checkout, branch and holds. | Not ported; the console shows the members, their holds (`held`) and status. |
 
-Still open from this log: a triage backend (D4–D10, step 3), the S2
-re-check, S3's one-driver-per-checkout check on `adopt`, and S5. None of
+Still open from this log: a triage backend (D4–D10, step 3) and S5. None of
 them blocks retiring the daemon for a user who drives GSD sessions
 through a shepherd; S3 and S5 matter to one who opted terminals in one
 by one and relied on the daemon to watch the rest of the space.

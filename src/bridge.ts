@@ -669,6 +669,7 @@ export class Bridge {
       acts: liveGoldenActs(),
       // Stop pauses; a closing bridge releases its adopted members: no key goes in after either.
       halted: () => this.closing || this.store.state.shepherd?.paused === true,
+      closing: () => this.closing,
       self: this.terminalId,
     });
     return {
@@ -677,6 +678,7 @@ export class Bridge {
       timeoutMs: GOLDEN_TIMEOUT_MS,
       next: (info, screenText, signal) => golden.next(info, screenText, signal),
       forget: (terminal) => golden.forget(terminal),
+      attach: (note) => golden.attach(note),
     };
   }
 

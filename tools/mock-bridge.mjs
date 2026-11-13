@@ -417,10 +417,12 @@ function addEvent(type, address, extra = {}) {
 }
 
 const held = () => sh.events.filter((e) => e.batch === null && !e.dropped);
+// A handled event (--golden) is a note: it starts no turn and goes with the next one that does.
+const due = () => held().some((e) => !e.handled);
 
 // Starts an event turn when there is something to deliver and nothing in its way.
 function flush() {
-  if (!sh || exiting || sh.paused || state.running || queue.length || !held().length) return false;
+  if (!sh || exiting || sh.paused || state.running || queue.length || !due()) return false;
   enqueue(null, "event");
   return true;
 }
@@ -455,6 +457,7 @@ function takeEvents(turn) {
       ["truncated", e.truncated ? "true" : null],
       ["enrich-error", e.enrichError],
       ["next-error", e.nextError],
+      ["handled", e.handled],
     ];
     const open = `<event ${attrs
       .filter(([, v]) => v !== undefined && v !== null)
@@ -468,6 +471,8 @@ function takeEvents(turn) {
           ["command", e.next.command],
           ["clear", e.next.clear],
           ["input", e.next.input],
+          ["reply", e.next.reply],
+          ["golden-error", e.next.goldenError],
           ["workflow", e.next.workflow],
           ["phase", e.next.phase],
         ]
@@ -475,17 +480,15 @@ function takeEvents(turn) {
           .map(([k, v]) => `${k}="${esc(v)}"`)
           .join(" ")}/>`
       : null;
-    const body =
-      e.type === "done"
-        ? [
-            ...(next ? [next] : []),
-            ...(e.reply ? [e.reply.replace(/<\/(event|swarm-events)/g, "&lt;/$1").replace(/<next\b/g, "&lt;next")] : []),
-          ]
-        : (e.permissions ?? []).flatMap((p) => [
+    const body = [
+      ...(next ? [next] : []),
+      ...(e.type === "done" && e.reply ? [e.reply.replace(/<\/(event|swarm-events)/g, "&lt;/$1").replace(/<next\b/g, "&lt;next")] : []),
+      ...(e.permissions ?? []).flatMap((p) => [
             `<permission requestId="${esc(p.requestId)}" title="${esc(p.title)}">`,
             ...p.options.map((o) => `<option id="${esc(o.optionId)}" kind="${esc(o.kind)}">${esc(o.name)}</option>`),
             "</permission>",
-          ]);
+          ]),
+    ];
     if (body.length) lines.push(`${open}>`, ...body, "</event>");
     else lines.push(`${open}/>`);
   }
@@ -501,7 +504,7 @@ function settle(turnEnded) {
   if (!sh || exiting || stopped || state.running || queue.length) return;
   const n = sh.members.filter((m) => m.status === "working").length;
   const msg = `waiting on ${n} agent${n === 1 ? "" : "s"}`;
-  if (n || held().length) {
+  if (n || due()) {
     if (turnEnded || (state.status.state === "working" && state.status.msg !== msg)) report("working", null, msg);
   } else if (turnEnded || state.status.state === "working") report("done");
 }
@@ -545,6 +548,14 @@ const ROUND = [
     () => {
       setMember("mock-2", { status: "error", msg: "session/prompt rejected: overloaded" });
       addEvent("error", "mock-2", { msg: "session/prompt rejected: overloaded" });
+    },
+  ],
+  [
+    2000,
+    () => {
+      // As a --golden shepherd's S2 re-check reports it: the sibling went quiet, mock-3 was advanced.
+      const next = { workflow: "core", root: "/home/me/demo", phase: "04", situation: "executing", action: "advance", rule: "advance", reason: "Phase 4 of 7 · executing", command: "/gsd-progress --next", clear: "/clear", handled: "advanced: /clear, then /gsd-progress --next" };
+      addEvent("note", "mock-3", { handled: next.handled, next });
     },
   ],
   [3000, () => removeMember("mock-3", "exit", { reason: "killed", exitCode: 1 })],
