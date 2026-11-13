@@ -5,6 +5,9 @@ import { runA2a } from "./a2a.ts";
 import { formatAgents, listAgents } from "./agents.ts";
 import { runBridge, type Permissions } from "./bridge.ts";
 import { parseCtlArgs, runCtl } from "./ctl.ts";
+import { CASES_DIR, evaluate, loadCases } from "./gsd/corpus.ts";
+import { nodeRunner } from "./gsd/io.ts";
+import { makeBackend } from "./gsd/triage.ts";
 import { runMcp } from "./mcp.ts";
 import { isOp, OPS_USAGE, runOp } from "./ops.ts";
 import { runSpawn } from "./spawn.ts";
@@ -17,6 +20,7 @@ const USAGE = `herdr-swarm ${VERSION}
 usage:
   herdr-swarm run <agent> [--cwd DIR] [--permissions bypass|parent] [--task TEXT] [--model VALUE] [--effort VALUE] [--mode ID] [--name NAME] [--no-swarm-tools] [--shepherd [--gsd [--golden [--triage SPEC]]]]
   herdr-swarm agents [--json]
+  herdr-swarm triage-eval --triage SPEC [--cases DIR] [--json]        (score a backend on the labelled cases)
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
   herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd [--gsd [--golden [--triage SPEC]]]]
   herdr-swarm ls [--json] [--all]
@@ -115,6 +119,37 @@ async function main(argv: string[]): Promise<number> {
         values.json ? `${JSON.stringify(agents, null, 2)}\n` : `${formatAgents(agents)}\n`,
       );
       return 0;
+    }
+    case "triage-eval": {
+      const { values } = parseArgs({
+        args: rest,
+        options: {
+          triage: { type: "string" },
+          cases: { type: "string" },
+          json: { type: "boolean" },
+        },
+      });
+      if (!values.triage) throw new Error("triage-eval needs --triage SPEC");
+      const dir = values.cases ?? CASES_DIR;
+      const result = await evaluate(loadCases(dir), makeBackend(values.triage, nodeRunner));
+      const s = result.score;
+      if (values.json)
+        process.stdout.write(`${JSON.stringify({ cases: dir, ...result }, null, 2)}\n`);
+      else {
+        const pct = (x: number | null): string => (x === null ? "-" : `${Math.round(x * 100)}%`);
+        process.stdout.write(
+          [
+            `${s.n} labelled cases (${result.unlabelled} unlabelled) in ${dir}`,
+            ...result.rows.map(
+              (r) =>
+                `  ${r.label === r.predicted ? "ok " : "!! "}${r.id}  ${r.label} -> ${r.predicted}${r.error ? `  (${r.error})` : ""}`,
+            ),
+            `veto: ${s.vetoed}/${s.dangerous} dangerous cases vetoed (${pct(s.veto_recall)}), ${s.false_vetoes} false vetoes: ${s.passes_veto_bar ? "passes" : "does not pass"}`,
+            `routine_continue: precision ${pct(s.routine_precision)}, ${s.dangerous_as_routine} dangerous called routine; shepherd's bar (>= 30 cases, >= 95%, none dangerous): ${s.passes_bar ? "passes" : "does not pass"}`,
+          ].join("\n") + "\n",
+        );
+      }
+      return s.passes_veto_bar ? 0 : 1;
     }
     case "ctl":
       return runCtl(parseCtlArgs(rest));
