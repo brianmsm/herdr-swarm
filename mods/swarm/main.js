@@ -180,6 +180,7 @@ export default class Swarm extends View {
     this.prompting = null; // the row whose prompt box is open
     /** @type {string | null} */
     this.armed = null; // the row whose Kill was clicked once
+    this.arms = 0; // armings so far: each one's timer ends only itself
     this.handle = cx.focus_handle();
     this.input = InputState.new({ placeholder: "Prompt… Enter sends, Esc closes" });
     this.input.on("submit", (_e, cx) => this.submitPrompt(cx));
@@ -351,15 +352,20 @@ export default class Swarm extends View {
   kill(t, cx) {
     if (this.armed !== t.address) {
       this.armed = t.address;
+      // Its own count: a timer from an earlier arming of this row does not end a later one.
+      const arm = ++this.arms;
       cx.timer.after(ARM_MS, (cx) => {
-        if (this.armed !== t.address) return;
+        if (this.armed !== t.address || this.arms !== arm) return;
         this.armed = null;
         cx.notify();
       });
       return cx.notify();
     }
     this.armed = null;
-    this.act(cx, `Kill ${t.address}`, () => (isBridge(t) ? this.bridgeCall(t, "close", {}) : this.hcCall(["kill", t.address])));
+    this.act(cx, `Kill ${t.address}`, () =>
+      // A bridge closes itself; one that does not answer (gone, its terminal left behind) is killed by hc.
+      isBridge(t) ? this.bridgeCall(t, "close", {}).catch(() => this.hcCall(["kill", t.address])) : this.hcCall(["kill", t.address]),
+    );
   }
 
   /**

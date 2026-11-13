@@ -400,10 +400,14 @@ export class Model {
         if (!t.items.some((i) => i.kind === "user")) this.push(s.turn, { kind: "user", text: n.text ?? "", fromStart: true, source: n.source });
         return true;
       }
-      case "turn.end":
+      case "turn.end": {
+        const n = /** @type {TurnEnd} */ (p);
+        // A cancel ends the queued turns first: the running one is still running.
+        if (n.turn != null && n.turn !== s.turn) return false;
         s.running = false;
-        s.lastStopReason = /** @type {TurnEnd} */ (p).stopReason ?? null;
+        s.lastStopReason = n.stopReason ?? null;
         return true;
+      }
       case "status": {
         const n = /** @type {Status} */ (p);
         s.status = { state: n.state ?? "idle", kind: n.kind, msg: n.msg };
@@ -427,6 +431,10 @@ export class Model {
       case "config":
         // The full list, sent whenever an option or its values changed.
         s.config = Array.isArray(p.config) ? /** @type {ConfigOption[]} */ (p.config) : [];
+        // As the bridge's own state does: a `mode` option that names a mode moves the mode.
+        for (const o of s.config) {
+          if (o.category === "mode" && s.modes.available.some((m) => m.id === o.current)) s.modes.current = /** @type {string} */ (o.current);
+        }
         return true;
       case "exit":
         this.ended = true;

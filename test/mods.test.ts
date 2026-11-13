@@ -3,6 +3,7 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
@@ -50,6 +51,45 @@ describe("the code the mods share", () => {
       readFileSync(path.join(MODS, mod, "spinner.svg"), "utf8");
     expect(spinner("shepherd")).toBe(spinner("acp"));
     expect(spinner("swarm")).toBe(spinner("acp"));
+  });
+});
+
+describe("a mod's model", () => {
+  interface Model {
+    state: { running: boolean; turn: number; modes: { current: string | null } };
+    reset(state: unknown): void;
+    apply(method: string, params: unknown): boolean;
+  }
+  const load = async (mod: string): Promise<Model> => {
+    const m = (await import(pathToFileURL(path.join(MODS, mod, "bridge.js")).href)) as {
+      Model: new () => Model;
+    };
+    return new m.Model();
+  };
+
+  it.each(["acp", "shepherd"])("%s: a queued turn's end leaves the running one", async (mod) => {
+    const model = await load(mod);
+    model.reset({});
+    model.apply("turn.start", { turn: 3, text: "go", source: "socket" });
+    // What a cancel sends: the queued turn's end, then the running turn's.
+    model.apply("turn.end", { turn: 4, stopReason: "cancelled" });
+    expect(model.state.running).toBe(true);
+    model.apply("turn.end", { turn: 3, stopReason: "cancelled" });
+    expect(model.state.running).toBe(false);
+  });
+
+  it("acp: a mode set as a config option moves the mode", async () => {
+    const model = await load("acp");
+    model.reset({ modes: { available: [{ id: "plan" }, { id: "code" }], current: "plan" } });
+    const mode = (current: string) => ({
+      config: [
+        { id: "mode", name: "Mode", category: "mode", type: "select", current, options: [] },
+      ],
+    });
+    model.apply("config", mode("code"));
+    expect(model.state.modes.current).toBe("code");
+    model.apply("config", mode("nowhere"));
+    expect(model.state.modes.current).toBe("code");
   });
 });
 

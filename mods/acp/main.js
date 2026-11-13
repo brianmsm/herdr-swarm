@@ -763,8 +763,8 @@ export default class Acp extends View {
                 .hover((h) => h.bg(t.hover))
                 .on_click((_e, cx) => {
                   this.modeOpen = false;
-                  s.modes.current = m.id;
-                  this.send("set_mode", { modeId: m.id }, cx);
+                  // The chip moves when the bridge agrees: a refused mode leaves it where it was.
+                  this.send("set_mode", { modeId: m.id }, cx, () => (s.modes.current = m.id));
                   cx.notify();
                 })
                 .child(
