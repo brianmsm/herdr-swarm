@@ -109,7 +109,7 @@
   offers (`writeAgentCache`, `readAgentCache`, `cachedValues`):
   `~/.herdr/swarm/agents/<agent>.json`. `paths.ts`: config, remotes, token
   and agent-record paths. `version.ts`. `util.ts`: `errorMessage`,
-  `toError`, `printJson`, `formatTable`, `tailChars`, `withTimeout`,
+  `toError`, `tokenMatches`, `positiveNumber`, `printJson`, `formatTable`, `tailChars`, `withTimeout`,
   `writePrivateFile` (every token and record this tool writes), `sleep`.
 
 ## Conventions

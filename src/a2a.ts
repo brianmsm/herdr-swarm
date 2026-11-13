@@ -22,7 +22,7 @@ import {
 import { A2A_DEFAULTS, runA2aServe, type A2aServeOptions, type A2aStatus } from "./a2a-server.ts";
 import { hc, hcGet, hcJson, type HcTerminal } from "./hc.ts";
 import { a2aTokenFile } from "./paths.ts";
-import { sleep } from "./util.ts";
+import { formatTable, positiveNumber, sleep } from "./util.ts";
 
 export const A2A_USAGE = `usage:
   herdr-swarm a2a start [serve options] [--json]
@@ -53,12 +53,7 @@ const SERVE_OPTIONS = {
 } as const;
 
 function seconds(flag: string, value: string | undefined, fallback: number): number {
-  if (value === undefined) return fallback;
-  const n = Number(value);
-  if (!Number.isFinite(n) || n <= 0) {
-    throw new Error(`--${flag} must be a positive number of seconds, not ${value}`);
-  }
-  return n;
+  return positiveNumber(flag, value, fallback, "seconds");
 }
 
 /** The `serve` flags as options; `start` validates them the same way before handing them to hc. */
@@ -273,14 +268,7 @@ export function formatRemotes(list: RemoteSummary[]): string {
         ? `${r.card.name}${r.card.description ? `: ${r.card.description}` : ""}`
         : "",
   ]);
-  const header = ["REMOTE", "URL", "AUTH", "CARD"];
-  const widths = header.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i]!.length)));
-  const line = (cols: string[]): string =>
-    cols
-      .map((c, i) => (i === cols.length - 1 ? c : c.padEnd(widths[i]!)))
-      .join("  ")
-      .trimEnd();
-  return [line(header), ...rows.map(line)].join("\n");
+  return formatTable([["REMOTE", "URL", "AUTH", "CARD"], ...rows]);
 }
 
 function tokenOptions(token: string | undefined): ResolveOptions {

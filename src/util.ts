@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -31,6 +32,29 @@ export function formatTable(rows: string[][]): string {
         .trimEnd(),
     )
     .join("\n");
+}
+
+/** Whether `given` is the token, compared in constant time; no token given never is. */
+export function tokenMatches(given: string | null, token: string): boolean {
+  if (given === null) return false;
+  const a = Buffer.from(given, "utf8");
+  const b = Buffer.from(token, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** The value of `--<flag>`, a positive number (`unit` says of what), or `fallback` when not given. */
+export function positiveNumber(
+  flag: string,
+  value: string | undefined,
+  fallback: number,
+  unit = "",
+): number {
+  if (value === undefined) return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(`--${flag} must be a positive number${unit && ` of ${unit}`}, not ${value}`);
+  }
+  return n;
 }
 
 /** What was thrown, as an Error. */
