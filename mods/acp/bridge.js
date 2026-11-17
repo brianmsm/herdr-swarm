@@ -561,3 +561,18 @@ export function diffLines(oldText, newText) {
   while (j < m) out.push("+" + b[j++]);
   return out.join("\n");
 }
+
+/**
+ * hc's `{"error":{"message","hint"}}` as a sentence; other text as it is.
+ * @param {string} text
+ */
+export const hcTrouble = (text) => {
+  const raw = String(text ?? "").trim();
+  try {
+    const e = /** @type {{ error?: { message?: unknown, hint?: unknown } }} */ (JSON.parse(raw)).error;
+    if (e && typeof e.message === "string") return typeof e.hint === "string" && e.hint ? `${e.message} (${e.hint})` : e.message;
+  } catch {
+    /* plain text */
+  }
+  return raw || "hc run failed";
+};
