@@ -164,8 +164,8 @@ which the bridge does not set. Its `mode` option holds `build` and
 gets the MCP SDK's 60 s (its per-server `timeout` and
 `experimental.mcp_timeout` are unset by default), so `mcpToolTimeout` is
 60. After each completed tool call it re-sends the call's `tool_call`
-and completed update; the bridge merges them by id, so only the
-transcript and the PTY show the title again.
+and completed update; the bridge takes a `tool_call` for an id it knows
+as that same call, with no second transcript entry or PTY line.
 
 | Tool                | Input                                                                                           | Result                                                                                     |
 | ------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |

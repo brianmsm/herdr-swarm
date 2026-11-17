@@ -28,6 +28,25 @@ describe("state merge", () => {
     ]);
   });
 
+  it("takes a tool call sent again as the same call", () => {
+    const s = new StateStore();
+    expect(s.apply({ sessionUpdate: "tool_call", toolCallId: "x", title: "X" }, 2)).not.toBeNull();
+    s.apply({ sessionUpdate: "tool_call_update", toolCallId: "x", status: "completed" }, 2);
+    // MiMo Code re-sends the call once it completes, here during a later turn.
+    expect(
+      s.apply({ sessionUpdate: "tool_call", toolCallId: "x", title: "X", status: "completed" }, 3),
+    ).toBeNull();
+    expect(s.state.transcript.filter((e) => e.toolCallId === "x")).toHaveLength(1);
+    expect(s.state.toolCalls.x).toMatchObject({ status: "completed", turn: 2 });
+    // Sent again as failed: said once.
+    expect(
+      s.apply({ sessionUpdate: "tool_call", toolCallId: "x", title: "X", status: "failed" }, 3),
+    ).not.toBeNull();
+    expect(
+      s.apply({ sessionUpdate: "tool_call", toolCallId: "x", title: "X", status: "failed" }, 3),
+    ).toBeNull();
+  });
+
   it("merges tool call updates with arrays replaced, and replaces plan, commands and mode", () => {
     const s = new StateStore();
     expect(

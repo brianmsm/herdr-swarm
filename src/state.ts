@@ -232,7 +232,14 @@ export class StateStore {
         return null;
       case "tool_call": {
         const { sessionUpdate: _s, ...call } = update;
-        this.state.toolCalls[call.toolCallId] = { ...call, turn };
+        const known = this.state.toolCalls[call.toolCallId];
+        // An agent may send a call again (MiMo Code does, once it completes):
+        // the same call in the turn it began in, not a second transcript entry.
+        this.state.toolCalls[call.toolCallId] = { ...call, turn: known?.turn ?? turn };
+        if (known) {
+          const failedNow = call.status === "failed" && known.status !== "failed";
+          return failedNow ? toolCallLine(call) : null;
+        }
         this.push({ turn, role: "tool", text: call.title, toolCallId: call.toolCallId });
         return toolCallLine(call);
       }
