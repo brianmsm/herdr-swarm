@@ -827,9 +827,13 @@ against the fake machine and not live.
 The bridge passes `HERDR_SWARM_SHEPHERD=1` to the MCP server of a
 shepherd. In that mode:
 
-- `spawn` with `agent` defaults `permissions` to `parent`, so the shepherd
-  answers its children's permission requests; an explicit value still
-  wins. A template's own command sets its permissions, as before.
+- `spawn` with `agent` defaults `permissions` to the shepherd's own mode:
+  `bypass` under a `bypass` shepherd, and `parent` under a shepherd in
+  `parent` mode (the bridge passes `HERDR_SWARM_SUPERVISE=1`), which then
+  answers its children's permission requests. An explicit value still
+  wins. A template's own command sets its permissions, as before. The
+  first version defaulted every shepherd's children to `parent`; a person
+  who started a shepherd on Bypass then watched it answer every `grep`.
 - Two more tools appear, `adopt {terminal}` and `release {terminal}`.
   They call the agent's own bridge with `shepherd.adopt` and
   `shepherd.release`, through the same library call as the commands: the

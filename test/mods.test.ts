@@ -96,6 +96,19 @@ describe("a mod's model", () => {
     expect(model.state.running).toBe(false);
   });
 
+  it("acp: hc's JSON error reads as a sentence", async () => {
+    const { hcTrouble } = (await import(
+      pathToFileURL(path.join(MODS, "acp", "bridge.js")).href
+    )) as { hcTrouble: (text: string) => string };
+    const json =
+      '{"error":{"hint":"check the program name and cwd","kind":"spawn_failed","message":"cannot start \\"x\\": No such file or directory (os error 2)"}}';
+    expect(hcTrouble(json)).toBe(
+      'cannot start "x": No such file or directory (os error 2) (check the program name and cwd)',
+    );
+    expect(hcTrouble("plain trouble\n")).toBe("plain trouble");
+    expect(hcTrouble("")).toBe("hc run failed");
+  });
+
   it("acp: a mode set as a config option moves the mode", async () => {
     const model = await load("acp");
     model.reset({ modes: { available: [{ id: "plan" }, { id: "code" }], current: "plan" } });

@@ -37,7 +37,7 @@ import {
   waitChunkSeconds,
 } from "./remote.ts";
 import type { Adopted } from "./shepherd.ts";
-import { buildSpawnArgs, buildTemplateArgs, type HcRunOptions } from "./spawn.ts";
+import { buildSpawnArgs, buildTemplateArgs, requireFolder, type HcRunOptions } from "./spawn.ts";
 import {
   findConfigOption,
   toolCallLine,
@@ -344,6 +344,7 @@ export async function spawnChild(opts: SpawnChildOptions): Promise<SpawnChildRes
     ...(opts.outlive ? { outlive: true } : {}),
     ...(opts.on ? { on: opts.on } : {}),
   };
+  requireFolder(common);
   if (opts.show) {
     const me = whoami();
     const mine = me ? await hcGet(me).catch(() => null) : null;

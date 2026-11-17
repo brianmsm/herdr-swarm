@@ -205,7 +205,7 @@ the vendor's call.
   true and `--model` and `--effort` when those are given.
 - `mods/acp-new`: the spawn dialog (agent, model, effort, task,
   permissions, folder, and a Shepherd switch that starts the agent with
-  `--shepherd`). Model and Effort list what the chosen agent offered at
+  `--shepherd`). A folder that is not there yet is created. Model and Effort list what the chosen agent offered at
   its last start and default to "agent default", which passes nothing;
   an agent that has not run here yet has no selectors, only a line saying
   they appear after its first run. Open it with
@@ -286,7 +286,7 @@ herdr-core terminal. What it does is under How it works.
 
 | Option                         | Meaning                                                   |
 | ------------------------------ | --------------------------------------------------------- |
-| `--cwd DIR`                    | Session working directory (default: current directory)    |
+| `--cwd DIR`                    | Session working directory, which must exist (default: current directory) |
 | `--permissions bypass\|parent` | Permission policy, see Permissions (default `bypass`)     |
 | `--task TEXT`                  | Queue `TEXT` as the first prompt                          |
 | `--model VALUE`                | Run on this model, see Model and effort                   |
@@ -440,7 +440,7 @@ print hc's JSON (the new terminal address).
 | Option                   | Meaning                                        |
 | ------------------------ | ---------------------------------------------- |
 | `--task TEXT`            | First prompt                                   |
-| `--cwd DIR`              | Working directory                              |
+| `--cwd DIR`              | Working directory; on this machine it must exist |
 | `--permissions MODE`     | `bypass` or `parent`                           |
 | `--space ID`, `--tab ID` | Herdr labels so the window adopts the terminal |
 | `--on MACHINE`           | Run on another hc machine                      |
@@ -694,9 +694,11 @@ names), with `option` and `value` it sets one and returns the full list.
 The agent of a shepherd (`run --shepherd`) gets the server in shepherd
 mode, which the bridge switches on with `HERDR_SWARM_SHEPHERD=1`:
 
-- `spawn` with `agent` defaults `permissions` to `parent`, so the shepherd
-  answers its children's permission requests; an explicit value wins, and
-  a template's own command decides for a template.
+- `spawn` with `agent` defaults `permissions` to the shepherd's own mode.
+  A `bypass` shepherd's children run in `bypass`. A shepherd started with
+  `--permissions parent` (`HERDR_SWARM_SUPERVISE=1`) gets children in
+  `parent`, and answers their permission requests. An explicit value
+  wins, and a template's own command decides for a template.
 - Two more tools:
 
   | Tool      | Input      | Result                                                                                  |

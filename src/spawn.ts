@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { statSync } from "node:fs";
 import path from "node:path";
 
 import { hcPath } from "./hc.ts";
@@ -58,6 +59,23 @@ function resolveCwd(opts: HcRunOptions): string | undefined {
   return opts.cwd ? (opts.on ? opts.cwd : path.resolve(opts.cwd)) : undefined;
 }
 
+/**
+ * hc reports a folder that is not there as the program not found
+ * (`cannot start "herdr-swarm": No such file or directory`), so name the
+ * folder before asking. Local only: with `on`, the path is another machine's.
+ */
+export function requireFolder(opts: Pick<HcRunOptions, "cwd" | "on">): void {
+  if (!opts.cwd || opts.on) return;
+  const dir = path.resolve(opts.cwd);
+  let there = false;
+  try {
+    there = statSync(dir).isDirectory();
+  } catch {
+    /* not there */
+  }
+  if (!there) throw new Error(`no such folder: ${dir} (create it first, or pass another cwd)`);
+}
+
 function herdrLabels(opts: HcRunOptions): string[] {
   const args: string[] = [];
   if (opts.space) args.push("--label", `herdr.space=${opts.space}`);
@@ -99,6 +117,7 @@ export function buildTemplateArgs(opts: TemplateSpawnOptions): string[] {
 export async function runSpawn(opts: SpawnOptions): Promise<number> {
   const bin = hcPath();
   if (!bin) throw new Error("hc is not on PATH");
+  requireFolder(opts);
   const args = buildSpawnArgs(opts);
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { stdio: ["ignore", "inherit", "inherit"], env: process.env });
