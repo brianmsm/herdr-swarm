@@ -32,6 +32,7 @@ npm install -g @agentclientprotocol/claude-agent-acp   # Claude Code
 npm install -g @agentclientprotocol/codex-acp          # Codex
 curl -fsSL https://antigravity.google/cli/install.sh | bash   # Antigravity CLI (agy)
 npm install -g opencode-ai                            # OpenCode
+curl -fsSL https://mimo.xiaomi.com/install | bash     # MiMo Code (mimo)
 
 pnpm install
 script/install
@@ -137,6 +138,20 @@ config option, set with `herdr-swarm config <terminal> mode plan`, and
 none of them is a bypass, so in `--bypass` the bridge answers its
 permission requests. What it asks about is set by its own `permission`
 config.
+
+MiMo Code (`mimo`, 0.1.17 or later), Xiaomi's OpenCode fork, speaks ACP
+itself: the registry runs `mimo acp`. Install it with
+`curl -fsSL https://mimo.xiaomi.com/install | bash` (it lands in
+`~/.mimocode/bin` and adds that to `PATH` in your shell config; with
+`--no-modify-path`, link it into `~/.local/bin` yourself) and log in once with
+`mimo auth login`; a Token Plan key is regional, so pick the provider of
+your region. The pane's model chip lists every model of every provider
+it knows, named `<provider>/<model>` (`xiaomi-token-plan-sgp/mimo-v2.6-flash`);
+it has no effort option. Its mode picker holds its agents (`build`,
+`plan`), neither a bypass, so in `--bypass` the bridge answers its
+permission requests. It reaches the swarm tools through its
+`mcp_tool_search` and `mcp_tool_use` tools, so a transcript shows those
+two names around each swarm call.
 
 ### Coding plans through OpenCode
 
@@ -960,7 +975,7 @@ changes; a template you edited is left as it is.
 
 ## Registry
 
-Built-in agents: `claude-acp`, `codex-acp`, `agy`, `opencode`. Override or add
+Built-in agents: `claude-acp`, `codex-acp`, `agy`, `opencode`, `mimo`. Override or add
 entries in `~/.config/herdr-swarm/agents.json` (or the file named by
 `HERDR_SWARM_CONFIG`; `XDG_CONFIG_HOME` is honoured). Fields merge over the
 built-in entry; `null` removes a field.
@@ -984,14 +999,14 @@ Entry fields: `command`, `args`, `env`, `package`, `install`, `bypassMode`,
 `mcp` (`false` keeps the swarm tools out of that agent's sessions),
 `mcpToolTimeout` (seconds the agent lets one MCP tool call run; the swarm
 `wait` then returns `settled: false` before it, as with the built-in
-`codex-acp` and `opencode` entries' 60).
+`codex-acp`, `opencode` and `mimo` entries' 60).
 
 Any CLI that speaks ACP on stdio can be an entry: give its command and
 the arguments that start its ACP mode (`kimi acp`, `qwen --acp`,
 `gemini --acp`). The command is looked for on the `PATH` the agent gets
 (the entry's `env.PATH` if it sets one), then in Homebrew, `/usr/local/bin`,
 `~/.local/bin` and node's own directory; a CLI installed elsewhere needs
-an absolute `command`. Only the four built-in agents are run against
+an absolute `command`. Only the five built-in agents are run against
 this bridge; check a new entry's permissions and `--bypass` behaviour
 before a shepherd depends on it.
 

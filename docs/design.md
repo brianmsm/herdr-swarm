@@ -83,7 +83,7 @@ Use `parent` when the agent works in a potentially destructive area.
 1. **ACP in Herdr**: `herdr-swarm run`, `agents`, `ctl`, `spawn`; the
    `acp` mod pane and spawn dialog. Targets: Claude Code
    (`claude-agent-acp`), Codex (`codex-acp`), Antigravity CLI (`agy`),
-   OpenCode (`opencode acp`).
+   OpenCode (`opencode acp`), MiMo Code (`mimo acp`).
 2. **Interlink**: `herdr-swarm mcp`; swarm board mod; roles as hc
    templates in `~/.config/herdr-core/templates`.
 3. **Bridge out**: `herdr-swarm a2a` server and client; remote machines
@@ -105,8 +105,8 @@ directory), `HOME`, `HERDR_SWARM_CONFIG`, `HERDR_SWARM_REMOTES`,
 `HERDR_SWARM_ORIGIN` and `XDG_CONFIG_HOME` when set.
 The server identifies its own terminal from `HC_TERMINAL_ID`; children it
 starts with `hc run` get that terminal as `parent` automatically. Tools
-appear to Claude and Codex as `mcp__herdr-swarm__<tool>`, to OpenCode as
-`herdr-swarm_<tool>`.
+appear to Claude and Codex as `mcp__herdr-swarm__<tool>`, to OpenCode and
+MiMo Code as `herdr-swarm_<tool>`.
 
 OpenCode 1.17.13, checked on 2026-11-13 over ACP with the server injected
 as above: it starts the server as its own child at `session/new`, switches
@@ -147,6 +147,25 @@ The endpoints behind the plan providers, from `opencode models
 (pay-as-you-go `/api/paas/v4`) and
 `https://token-plan-<sgp|ams|cn>.xiaomimimo.com/v1` (pay-as-you-go
 `https://api.xiaomimimo.com/v1`).
+
+MiMo Code 0.1.17 (`mimo acp`, Xiaomi's OpenCode fork), checked on
+2026-11-16 the same way: `initialize` answers as `OpenCode` with mimo's
+own version and `loadSession`, `fork`, `list` and `resume` capabilities
+(no `close`); it advertises an `authMethods` entry but `session/new`
+needs no `authenticate` once `mimo auth login` has run. It starts the
+server as its own child at `session/new`, switches model through its
+`model` option (values `<provider>/<model>`; no effort option), and on
+`xiaomi-token-plan-sgp/mimo-v2.6-flash` called `mcp_tool_search`
+(`herdr-swarm guide`), then `mcp_tool_use` with `herdr-swarm_guide`, and
+ended the turn; it asked no permission. Its MCP tools are deferred behind
+those two meta tools unless a server lists them in `alwaysDirectTools`,
+which the bridge does not set. Its `mode` option holds `build` and
+`plan`, neither a bypass, so the entry has no `bypassMode`; a tool call
+gets the MCP SDK's 60 s (its per-server `timeout` and
+`experimental.mcp_timeout` are unset by default), so `mcpToolTimeout` is
+60. After each completed tool call it re-sends the call's `tool_call`
+and completed update; the bridge merges them by id, so only the
+transcript and the PTY show the title again.
 
 | Tool                | Input                                                                                           | Result                                                                                     |
 | ------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
