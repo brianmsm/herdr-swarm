@@ -640,9 +640,11 @@ names), with `option` and `value` it sets one and returns the full list.
 The agent of a shepherd (`run --shepherd`) gets the server in shepherd
 mode, which the bridge switches on with `HERDR_SWARM_SHEPHERD=1`:
 
-- `spawn` with `agent` defaults `permissions` to `parent`, so the shepherd
-  answers its children's permission requests; an explicit value wins, and
-  a template's own command decides for a template.
+- `spawn` with `agent` defaults `permissions` to the shepherd's own mode.
+  A `bypass` shepherd's children run in `bypass`. A shepherd started with
+  `--permissions parent` (`HERDR_SWARM_SUPERVISE=1`) gets children in
+  `parent`, and answers their permission requests. An explicit value
+  wins, and a template's own command decides for a template.
 - Two more tools:
 
   | Tool      | Input      | Result                                                                                  |
