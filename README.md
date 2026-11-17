@@ -142,7 +142,8 @@ config.
 MiMo Code (`mimo`, 0.1.17 or later), Xiaomi's OpenCode fork, speaks ACP
 itself: the registry runs `mimo acp`. Install it with
 `curl -fsSL https://mimo.xiaomi.com/install | bash` (it lands in
-`~/.mimocode/bin` with a link in `~/.local/bin`) and log in once with
+`~/.mimocode/bin` and adds that to `PATH` in your shell config; with
+`--no-modify-path`, link it into `~/.local/bin` yourself) and log in once with
 `mimo auth login`; a Token Plan key is regional, so pick the provider of
 your region. The pane's model chip lists every model of every provider
 it knows, named `<provider>/<model>` (`xiaomi-token-plan-sgp/mimo-v2.6-flash`);
