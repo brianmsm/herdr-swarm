@@ -128,10 +128,50 @@ OpenCode (`opencode`, 1.17 or later) speaks ACP itself: the registry runs
 `opencode acp`. Log in once with `opencode auth login`; any provider it
 knows works, coding plans included (Z.AI, Kimi, MiMo and others). The
 pane's model chip lists every model of every provider you are logged in
-to; it has no effort option. Its mode picker holds OpenCode's agents
-(`build`, `plan`, your own), none of them a bypass, so in `--bypass` the
-bridge answers its permission requests. What it asks about is set by its
-own `permission` config.
+to, plus OpenCode's own free ones, as `provider/model` ids. An effort chip
+appears only while the current model has reasoning variants (GLM-5.3:
+`low`, `high`, `max`, `default`); the record it writes at session start
+is taken on its default model and so lists no effort. OpenCode reports
+no session modes: its agents (`build`, `plan`, your own) are its `mode`
+config option, set with `herdr-swarm config <terminal> mode plan`, and
+none of them is a bypass, so in `--bypass` the bridge answers its
+permission requests. What it asks about is set by its own `permission`
+config.
+
+### Coding plans through OpenCode
+
+A Z.AI GLM Coding Plan or a Xiaomi MiMo Token Plan is an OpenCode
+provider of its own, apart from the vendor's pay-as-you-go one, and the
+provider in the model id is what a session bills:
+
+| Plan                   | Provider id                                                              | Pay-as-you-go | Example                                                              |
+| ---------------------- | ------------------------------------------------------------------------ | ------------- | -------------------------------------------------------------------- |
+| Z.AI GLM Coding Plan   | `zai-coding-plan`                                                        | `zai`         | `herdr-swarm run opencode --model zai-coding-plan/glm-5.3-flash`       |
+| Xiaomi MiMo Token Plan | `xiaomi-token-plan-sgp` (Singapore), `-ams` (Europe), `-cn` (China)      | `xiaomi`      | `herdr-swarm run opencode --model xiaomi-token-plan-sgp/mimo-v2.6-flash` |
+
+Log in once with `opencode auth login`: pick the plan's provider (Z.AI
+Coding Plan; for Xiaomi, the region of the Base URL on your Token Plan
+page) and paste the plan's API key; there is no OAuth. Then
+`opencode models <provider>` lists the plan's models (Z.AI: `glm-5.3`,
+`glm-5.3-flash`, `glm-5.3-highspeed`; Xiaomi: `mimo-v2.6-pro`,
+`mimo-v2.6-flash` and the `mimo-v2.5-tts` models), and so do the pane's
+model chip, the spawn dialog and the `guide` tool, by the same ids. A
+provider you are not logged in to is not listed anywhere.
+
+Telling the plan from pay-as-you-go: OpenCode names every model after
+its provider, so the chip reads `Z.AI Coding Plan/GLM-5.3-Flash` on the
+plan and `Z.AI/GLM-5.3-Flash` on pay-as-you-go (`Xiaomi Token Plan
+(Singapore)/MiMo-V2.6-Flash` against `Xiaomi/MiMo-V2.6-Flash`). The chip
+cuts a long name at its end, so the provider stays in view; hovering
+shows the whole name, and `herdr-swarm config <terminal>` prints the id.
+
+The vendors' terms: Z.AI limits the Coding Plan to its supported tools,
+OpenCode among them, and may restrict the benefits used elsewhere.
+Xiaomi limits the Token Plan's quota to coding tools, OpenCode among
+them, and excludes automated scripts and custom application backends,
+with suspension of the key for a breach. This bridge drives `opencode`
+itself over ACP; whether a vendor counts that as its supported tool is
+the vendor's call.
 
 ## Herdr mods
 
