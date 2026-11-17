@@ -106,7 +106,10 @@ const MCP_ENV_KEYS = [
  * long the agent lets a tool call run, so its `wait` answers before that.
  * `shepherd` gives the server its shepherd mode (`HERDR_SWARM_SHEPHERD=1`),
  * `gsd` the lines about the GSD rules' suggestions (`HERDR_SWARM_GSD=1`),
- * `golden` those about golden mode (`HERDR_SWARM_GOLDEN=1`).
+ * `golden` those about golden mode (`HERDR_SWARM_GOLDEN=1`). `supervise`
+ * says the shepherd itself runs in `parent` mode (`HERDR_SWARM_SUPERVISE=1`),
+ * so the agents it spawns default to `parent` too; a `bypass` shepherd's
+ * default to `bypass`.
  */
 export function swarmMcpServer(
   port: number,
@@ -115,6 +118,7 @@ export function swarmMcpServer(
   shepherd = false,
   gsd = false,
   golden = false,
+  supervise = false,
 ): McpServerStdio {
   const vars: { name: string; value: string }[] = [];
   for (const name of MCP_ENV_KEYS) {
@@ -126,6 +130,7 @@ export function swarmMcpServer(
     vars.push({ name: "HERDR_SWARM_TOOL_TIMEOUT", value: String(toolTimeoutSeconds) });
   }
   if (shepherd) vars.push({ name: "HERDR_SWARM_SHEPHERD", value: "1" });
+  if (shepherd && supervise) vars.push({ name: "HERDR_SWARM_SUPERVISE", value: "1" });
   if (shepherd && gsd) vars.push({ name: "HERDR_SWARM_GSD", value: "1" });
   if (shepherd && gsd && golden) vars.push({ name: "HERDR_SWARM_GOLDEN", value: "1" });
   return {
@@ -380,6 +385,7 @@ export class Bridge {
               this.shepherd,
               this.opts.gsd === true,
               this.opts.golden === true,
+              this.opts.permissions === "parent",
             ),
           ]
         : [],

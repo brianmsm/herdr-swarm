@@ -68,8 +68,8 @@ beforeAll(async () => {
   );
 });
 
-/** What t1's bridge gives its MCP server, in shepherd mode. */
-function serverEnv(): Record<string, string> {
+/** What t1's bridge gives its MCP server, in shepherd mode; `supervise`: the shepherd is in parent mode. */
+function serverEnv(supervise = true): Record<string, string> {
   return {
     PATH: `${fake.binDir}${path.delimiter}${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ""}`,
     HOME: fake.home,
@@ -79,6 +79,7 @@ function serverEnv(): Record<string, string> {
     HC_SCOPE: "fake",
     HERDR_SWARM_REMOTES: path.join(sb.dir, "remotes.json"),
     HERDR_SWARM_SHEPHERD: "1",
+    ...(supervise ? { HERDR_SWARM_SUPERVISE: "1" } : {}),
   };
 }
 
@@ -218,6 +219,35 @@ describe("herdr-swarm mcp in shepherd mode", () => {
     const config = (set.structuredContent as { config: { id: string; current: unknown }[] }).config;
     expect(config.find((o) => o.id === "reasoning")!.current).toBe("low");
     await call("kill", { terminal, graceful: false });
+  }, 20_000);
+
+  it("spawns in bypass when the shepherd itself is in bypass", async () => {
+    const free = new Client({ name: "mcp-shepherd-bypass-test", version: "0.0.0" });
+    await free.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [CLI, "mcp"],
+        cwd: sb.work,
+        env: serverEnv(false),
+        stderr: "pipe",
+      }),
+    );
+    try {
+      const child = await free.callTool({ name: "spawn", arguments: { agent: "fake" } });
+      expect(child.isError).toBeFalsy();
+      const { terminal, permissions } = child.structuredContent as {
+        terminal: string;
+        permissions: string;
+      };
+      expect(permissions).toBe("bypass");
+      expect(fake.get(terminal)!.labels["herdr.swarm.permissions"]).toBe("bypass");
+      // Still a shepherd's server: adopt is there.
+      const { tools } = await free.listTools();
+      expect(tools.map((t) => t.name)).toContain("adopt");
+      await free.callTool({ name: "kill", arguments: { terminal, graceful: false } });
+    } finally {
+      await free.close().catch(() => undefined);
+    }
   }, 20_000);
 
   it("adopts and releases through its own bridge, and list marks the members", async () => {
