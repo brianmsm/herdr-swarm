@@ -13,8 +13,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView, EditorState, Editor, Popover, Scrollbar } from "gpui-base";
-import { terminals, focused, panes, theme, props, hc, home, readTextFile, shared, setShared, nextCommand, settings, run } from "herdr";
-import { Connection, Model, textOf, diffLines, eventSummary, configOption } from "./bridge.js";
+import { terminals, focused, panes, theme, props, hc, exec, home, readTextFile, shared, setShared, nextCommand, settings, run } from "herdr";
+import { Connection, Model, textOf, diffLines, eventSummary, configOption, hcTrouble } from "./bridge.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("gpui-kit").AsyncContext} AsyncContext */
@@ -273,6 +273,12 @@ export default class Acp extends View {
     this.phase = "spawning";
     cx.notify();
     const cwd = expand(spec.cwd || panes().find((p) => p.tab === tab && p.cwd)?.cwd || home());
+    // A folder typed into the dialog that is not there yet is made: hc reports
+    // a missing folder as `cannot start "herdr-swarm"`, which names the wrong thing.
+    if (spec.cwd) {
+      const made = await exec("mkdir", ["-p", cwd]);
+      if (made.code !== 0) throw new Error(`Cannot use folder ${cwd}: ${(made.stderr || "mkdir failed").trim()}`);
+    }
     const mode = spec.permissions === "parent" ? "parent" : "bypass";
     // `--flag=value`: a task that starts with "-" must not look like a flag.
     const task = typeof spec.task === "string" && spec.task.trim() ? [`--task=${spec.task}`] : [];
@@ -287,7 +293,7 @@ export default class Acp extends View {
         ? ["zsh", "-lic", 'exec node "$@"', "zsh", `${repo}/${MOCK}`, `--permissions=${mode}`, ...picked, ...shepherd, ...task]
         : ["herdr-swarm", "run", spec.agent, `--permissions=${mode}`, ...picked, ...shepherd, ...task];
     const r = await hc(["run", "--bg", "--json", "--label", `herdr.space=${space}`, "--label", `herdr.tab=${tab}`, `--cwd=${cwd}`, "--", ...cmd]);
-    if (r.code !== 0) throw new Error((r.stderr || r.stdout || "hc run failed").trim());
+    if (r.code !== 0) throw new Error(hcTrouble(r.stderr || r.stdout));
     const address = /** @type {{ address?: string }} */ (JSON.parse(r.stdout)).address;
     if (!address) throw new Error(`hc run gave no address: ${r.stdout.trim()}`);
     this.remember({ space, tab, address });

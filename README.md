@@ -151,7 +151,7 @@ own `permission` config.
   true and `--model` and `--effort` when those are given.
 - `mods/acp-new`: the spawn dialog (agent, model, effort, task,
   permissions, folder, and a Shepherd switch that starts the agent with
-  `--shepherd`). Model and Effort list what the chosen agent offered at
+  `--shepherd`). A folder that is not there yet is created. Model and Effort list what the chosen agent offered at
   its last start and default to "agent default", which passes nothing;
   an agent that has not run here yet has no selectors, only a line saying
   they appear after its first run. Open it with
@@ -232,7 +232,7 @@ herdr-core terminal. What it does is under How it works.
 
 | Option                         | Meaning                                                   |
 | ------------------------------ | --------------------------------------------------------- |
-| `--cwd DIR`                    | Session working directory (default: current directory)    |
+| `--cwd DIR`                    | Session working directory, which must exist (default: current directory) |
 | `--permissions bypass\|parent` | Permission policy, see Permissions (default `bypass`)     |
 | `--task TEXT`                  | Queue `TEXT` as the first prompt                          |
 | `--model VALUE`                | Run on this model, see Model and effort                   |
@@ -386,7 +386,7 @@ print hc's JSON (the new terminal address).
 | Option                   | Meaning                                        |
 | ------------------------ | ---------------------------------------------- |
 | `--task TEXT`            | First prompt                                   |
-| `--cwd DIR`              | Working directory                              |
+| `--cwd DIR`              | Working directory; on this machine it must exist |
 | `--permissions MODE`     | `bypass` or `parent`                           |
 | `--space ID`, `--tab ID` | Herdr labels so the window adopts the terminal |
 | `--on MACHINE`           | Run on another hc machine                      |

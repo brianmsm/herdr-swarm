@@ -17,7 +17,7 @@ import { nodeRunner } from "./gsd/io.ts";
 import { makeBackend } from "./gsd/triage.ts";
 import { runMcp } from "./mcp.ts";
 import { isOp, OPS_USAGE, runOp } from "./ops.ts";
-import { runSpawn } from "./spawn.ts";
+import { requireFolder, runSpawn } from "./spawn.ts";
 import { formatSwarm, listSwarm } from "./swarm.ts";
 import { ensureNodeOnPath } from "./paths.ts";
 import { VERSION } from "./version.ts";
@@ -115,6 +115,7 @@ async function main(argv: string[]): Promise<number> {
       });
       const agent = positionals[0];
       if (!agent || positionals.length > 1) throw new Error("run takes exactly one agent name");
+      if (values.cwd !== undefined) requireFolder({ cwd: values.cwd });
       const opts = {
         agent,
         cwd: path.resolve(values.cwd ?? process.cwd()),
