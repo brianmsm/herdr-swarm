@@ -63,6 +63,11 @@ describe("registry", () => {
     expect(BUILTIN.opencode?.args).toEqual(["acp"]);
     expect(BUILTIN.opencode?.bypassMode).toBeUndefined();
     expect(BUILTIN.opencode?.mcpToolTimeout).toBe(60);
+    // MiMo Code: `mimo acp`, no bypass mode, the MCP SDK's 60 s per tool call.
+    expect(BUILTIN.mimo?.command).toBe("mimo");
+    expect(BUILTIN.mimo?.args).toEqual(["acp"]);
+    expect(BUILTIN.mimo?.bypassMode).toBeUndefined();
+    expect(BUILTIN.mimo?.mcpToolTimeout).toBe(60);
   });
 
   describe("user file", () => {

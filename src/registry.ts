@@ -68,6 +68,19 @@ export const BUILTIN: Registry = {
     install: "npm install -g opencode-ai",
     mcpToolTimeout: 60,
   },
+  // MiMo Code, Xiaomi's OpenCode fork, speaks ACP itself (`mimo acp`). Its
+  // `mode` option holds its agents (`build`, `plan`), neither a bypass; in
+  // `bypass` the bridge answers its permission requests. Its MCP tools sit
+  // behind `mcp_tool_search` and `mcp_tool_use`, and a call gets the SDK's
+  // 60 s, reset only by progress the swarm server does not send.
+  mimo: {
+    name: "mimo",
+    command: "mimo",
+    args: ["acp"],
+    package: "@mimo-ai/cli",
+    install: "curl -fsSL https://mimo.xiaomi.com/install | bash",
+    mcpToolTimeout: 60,
+  },
 };
 
 /** Merge user entries over the built-in table, field by field. `null` removes a field. */
