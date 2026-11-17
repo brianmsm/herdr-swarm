@@ -120,6 +120,34 @@ does not send; the entry's `mcpToolTimeout` is 60, as Codex's is.
 `cursor-agent acp` is not an entry: it refuses `session/new` until the
 client calls `authenticate`, which the bridge does not.
 
+OpenCode 1.19.5, checked on 2026-11-16 the same way, logged in to the
+Z.AI Coding Plan and the Xiaomi Token Plan (Singapore), one
+`Reply with OK only.` turn each: `--model zai-coding-plan/glm-5.3-flash`
+and `--model xiaomi-token-plan-sgp/mimo-v2.6-flash` each left the
+`model` option's `current` on that id at session start and the turn
+ended with `OK`, no permission asked. Its `model` option lists every
+provider it has credentials for, plus its own `opencode/*` free models,
+as `provider/model` values named `<provider name>/<model name>`
+(`Z.AI Coding Plan/GLM-5.3-Flash`), in no groups; the pay-as-you-go
+providers (`zai`, `xiaomi`) and the other Token Plan regions are absent
+until logged in to, and so is anything `opencode models <provider>`
+does not list. That is why the plan a session bills needs no code: the
+chip's label starts with the provider's name and its tooltip holds the
+whole name, and every id the bridge prints or records carries the
+provider; no built-in agent groups its models or repeats a name, so a
+group-aware chip would serve nothing that exists. What moved since
+1.17.13: an `effort` option (`thought_level`) appears while the current
+model has reasoning variants (GLM-5.3: `low`, `high`, `max`, `default`;
+none on `mimo-v2.6-flash` or on its default `opencode/big-pickle`, so
+the record written at `session/new` has no effort), and `session/new`
+reports no modes: its agents are the `mode` config option (`build`,
+`plan`), reachable through `config`, not through the pane's mode picker.
+The endpoints behind the plan providers, from `opencode models
+--verbose` and models.dev: `https://api.z.ai/api/coding/paas/v4`
+(pay-as-you-go `/api/paas/v4`) and
+`https://token-plan-<sgp|ams|cn>.xiaomimimo.com/v1` (pay-as-you-go
+`https://api.xiaomimimo.com/v1`).
+
 | Tool                | Input                                                                                           | Result                                                                                     |
 | ------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `show?`, `notify?`, `outlive?` | `{terminal, agent, name, parent, cwd, permissions}`                                        |
