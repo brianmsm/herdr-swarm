@@ -1232,11 +1232,28 @@ function nextLine(next: GsdNext): string {
 }
 
 /**
+ * Without each `blocked` on a permission that the same terminal's next event
+ * replaces with another: a member that asks for eight things at once reports
+ * eight times, and the last report holds the whole list to answer. The
+ * events stay in `State.shepherd.events`; only the turn's text leaves them out.
+ */
+export function latestHeld<T extends SwarmEvent>(events: T[]): T[] {
+  const held = (e: SwarmEvent): boolean => e.type === "blocked" && e.blocked === "permission";
+  return events.filter((e, i) => {
+    if (!held(e)) return true;
+    const next = events.slice(i + 1).find((later) => later.terminal === e.terminal);
+    // A report whose list could not be fetched replaces nothing.
+    return !next || !held(next) || next.permissions === undefined;
+  });
+}
+
+/**
  * The text of an event turn: the `<swarm-events>` block that
  * docs/bridge-protocol.md ("Event prompt") defines, one `<event>` per event
  * in the order given.
  */
-export function formatEventPrompt(events: SwarmEvent[]): string {
+export function formatEventPrompt(all: SwarmEvent[]): string {
+  const events = latestHeld(all);
   const lines = [`<swarm-events count="${events.length}">`];
   for (const e of events) {
     const attrs: [string, string][] = [

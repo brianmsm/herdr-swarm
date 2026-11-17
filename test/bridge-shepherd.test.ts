@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   formatEventPrompt,
+  latestHeld,
   HANDLED_HELP,
   NEXT_HELP,
   ROLE_LABEL,
@@ -1005,6 +1006,42 @@ describe("event prompt", () => {
         "</swarm-events>",
       ].join("\n"),
     );
+  });
+
+  it("leaves out a held-permission report that the member's next one replaces", () => {
+    const base = { at: 1, name: "w", agent: "claude-acp", kind: "bridge", via: "child" } as const;
+    const ask = (terminal: string, ids: string[], msg: string): SwarmEvent => ({
+      ...base,
+      type: "blocked",
+      terminal,
+      blocked: "permission",
+      msg,
+      permissions: ids.map((requestId) => ({
+        requestId,
+        title: `Fetch ${requestId}`,
+        options: [],
+      })),
+    });
+    const events: SwarmEvent[] = [
+      ask("t2", ["1"], "Fetch 1"),
+      ask("t3", ["9"], "Fetch 9"),
+      ask("t2", ["1", "2"], "Fetch 1 (+1 more)"),
+      ask("t2", ["1", "2", "3"], "Fetch 1 (+2 more)"),
+      { ...base, type: "done", terminal: "t2", turn: 1 },
+      ask("t2", ["4"], "Fetch 4"),
+      // Its list could not be fetched: it replaces nothing.
+      { ...base, type: "blocked", terminal: "t2", blocked: "permission", msg: "Fetch 4 (+1 more)" },
+    ];
+    expect(latestHeld(events).map((e) => e.msg ?? e.type)).toEqual([
+      "Fetch 9",
+      "Fetch 1 (+2 more)",
+      "done",
+      "Fetch 4",
+      "Fetch 4 (+1 more)",
+    ]);
+    const text = formatEventPrompt(events);
+    expect(text.startsWith('<swarm-events count="5">')).toBe(true);
+    expect(text.match(/requestId="1"/g)).toHaveLength(1);
   });
 
   it("escapes attributes and keeps a reply from closing the block", () => {
