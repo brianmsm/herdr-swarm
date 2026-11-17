@@ -535,7 +535,11 @@ A `--golden` shepherd's note, delivered with the event that woke the agent:
 Rules:
 
 - One `<swarm-events count="N">` block, N the number of events, events in
-  buffer order (`id` ascending). Lines end with `\n`; no indentation; no
+  buffer order (`id` ascending). A `blocked` on a permission is left out
+  when the same terminal's next event in the batch is another one that
+  carries its `<permission>` list: a member that asks for several things
+  at once reports once per request, and the last report lists them all.
+  The events left out are still in `State.shepherd.events`. Lines end with `\n`; no indentation; no
   trailing newline after the last line. After `</swarm-events>`, one line
   of the rule for `<next>` when an event without `handled` has one
   (`NEXT_HELP`), and one for notes when an event has `handled`
