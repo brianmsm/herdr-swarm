@@ -17,6 +17,7 @@ const NOT_THE_SERVERS = new Set([
   "HERDR_SWARM_PARENT_PORT",
   "HERDR_SWARM_TOOL_TIMEOUT",
   "HERDR_SWARM_SHEPHERD",
+  "HERDR_SWARM_SUPERVISE",
   "HERDR_SWARM_GSD",
   "HERDR_SWARM_GOLDEN",
   // The bridge's own terminal and switches.

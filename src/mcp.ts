@@ -66,6 +66,15 @@ export function shepherdMode(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.HERDR_SWARM_SHEPHERD === "1";
 }
 
+/**
+ * Whether that shepherd runs in `parent` mode itself (`HERDR_SWARM_SUPERVISE=1`):
+ * then the agents it spawns default to `parent`, and it answers their
+ * permission requests. A `bypass` shepherd's children default to `bypass`.
+ */
+export function superviseMode(env: NodeJS.ProcessEnv = process.env): boolean {
+  return shepherdMode(env) && env.HERDR_SWARM_SUPERVISE === "1";
+}
+
 /** Whether that shepherd runs with `--gsd` (`HERDR_SWARM_GSD=1`): its events carry GSD suggestions. */
 export function gsdMode(env: NodeJS.ProcessEnv = process.env): boolean {
   return shepherdMode(env) && env.HERDR_SWARM_GSD === "1";
@@ -108,7 +117,7 @@ function tool<A>(fn: (args: A) => Promise<unknown>): (args: A) => Promise<ToolRe
 const terminalArg = z.string().describe("hc terminal address, as returned by spawn or list");
 
 // The return type is zod's inferred shape, so the handler's args stay typed.
-function spawnSchema(shepherd: boolean) {
+function spawnSchema(supervise: boolean) {
   return z.object({
     agent: z
       .string()
@@ -132,7 +141,7 @@ function spawnSchema(shepherd: boolean) {
       .enum(["bypass", "parent"])
       .optional()
       .describe(
-        shepherd
+        supervise
           ? "\"parent\" (default for an agent) holds each of the child's tool calls until you answer it with answer_permission (a blocked event or wait gives the pending requests); bypass auto-allows them. A template's own command decides instead."
           : 'bypass (default) auto-allows the child\'s tool calls; "parent" holds each one until you answer it with answer_permission (wait returns pendingPermissions).',
       ),
@@ -317,8 +326,10 @@ export interface ServerOptions {
   guide?: () => Promise<string>;
   /** Clamp every `wait` to this many seconds; see `waitCapSeconds`. */
   waitCap?: number | null;
-  /** Shepherd mode: `spawn` defaults to parent permissions, and `adopt` and `release` exist. */
+  /** Shepherd mode: `adopt` and `release` exist. */
   shepherd?: boolean;
+  /** With `shepherd`: `spawn` defaults an agent to parent permissions; see `superviseMode`. */
+  supervise?: boolean;
 }
 
 export function createServer(instructions: string, opts: ServerOptions = {}): McpServer {
@@ -327,6 +338,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
   const clampWait = (seconds: number): number => (cap === null ? seconds : Math.min(seconds, cap));
   const defaultWait = clampWait(DEFAULT_WAIT_SECONDS);
   const shepherd = opts.shepherd === true;
+  const supervise = shepherd && opts.supervise === true;
   // The terminals this server started: in the caller's swarm whatever hc says of their parent.
   const own = new Set<string>();
   const mine = (terminal: string, toolName: string): Promise<void> =>
@@ -352,12 +364,12 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       title: "Spawn a sub-agent",
       description:
         "Start an agent (under a herdr-swarm bridge) or an hc template in a new terminal under yours. Returns at once with the terminal; use wait to collect the result. Children end with your terminal unless outlive is true.",
-      inputSchema: spawnSchema(shepherd),
+      inputSchema: spawnSchema(supervise),
     },
     tool(async (args) => {
       const cwd = args.cwd ? path.resolve(process.cwd(), args.cwd) : undefined;
-      // A shepherd answers its children's permissions; a template's command sets its own.
-      const permissions = args.permissions ?? (shepherd && args.agent ? "parent" : undefined);
+      // A shepherd in parent mode answers its children's permissions; a template's command sets its own.
+      const permissions = args.permissions ?? (supervise && args.agent ? "parent" : undefined);
       const child = await spawnChild({
         ...args,
         ...(cwd ? { cwd } : {}),
@@ -712,6 +724,7 @@ export async function runMcp(): Promise<number> {
   const server = createServer(buildInstructions(shepherd), {
     waitCap: waitCapSeconds(),
     shepherd,
+    supervise: superviseMode(),
     guide: () => buildGuide(shepherd),
   });
   const transport = new StdioServerTransport();

@@ -426,6 +426,20 @@ describe("swarm library", () => {
     await expect(spawnChild({ agent: "nope" })).rejects.toThrow(/unknown agent/);
   });
 
+  it("names a folder that is not there, before hc blames the program", async () => {
+    const missing = path.join(sb.work, "not-made-yet");
+    await expect(spawnChild({ agent: "fake", cwd: missing })).rejects.toThrow(
+      `no such folder: ${missing}`,
+    );
+    await expect(spawnChild({ template: "reviewer", cwd: missing })).rejects.toThrow(
+      /no such folder/,
+    );
+    // A file is not a folder either.
+    const file = path.join(sb.work, "a-file");
+    writeFileSync(file, "");
+    await expect(spawnChild({ agent: "fake", cwd: file })).rejects.toThrow(/no such folder/);
+  });
+
   it("spawns an agent on a model and an effort, and says when one was not set", async () => {
     const child = await spawnChild({ agent: "fake", model: "large", effort: "high" });
     expect(child).toMatchObject({ agent: "fake", model: "large", effort: "high" });
