@@ -12,7 +12,7 @@
 // gets its own pane beside this one; its pane closes when the bridge exits.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextView, EditorState, Editor, Popover, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextView, EditorState, Editor, Popover, Scrollbar, ScrollHandle } from "gpui-base";
 import { terminals, focused, panes, theme, props, hc, exec, home, readTextFile, shared, setShared, nextCommand, settings, run } from "herdr";
 import { Connection, Model, textOf, diffLines, eventSummary, configOption, hcTrouble } from "./bridge.js";
 
@@ -78,6 +78,9 @@ export default class Acp extends View {
    */
   init(_props, cx) {
     this.model = new Model();
+    this.scroll = ScrollHandle.new();
+    /** @type {boolean} */
+    this.follow = true; // keep the end of the transcript in view; scrolling back stops it
     /** @type {Connection | null} */
     this.conn = null;
     /** @type {Bridge | null} */
@@ -143,11 +146,12 @@ export default class Acp extends View {
     this.conn?.close("pane closed");
     for (const e of this.editors.values()) e.state.release();
     this.editors.clear();
+    this.scroll.release();
   }
 
   /** @returns {Terminal | null} */
   term() {
-    return this.address ? /** @type {Terminal[]} */ (terminals()).find((k) => k.address === this.address) : null;
+    return this.address ? /** @type {Terminal[]} */ (/** @type {unknown} */ (terminals())).find((k) => k.address === this.address) : null;
   }
 
   // ---- getting to a bridge --------------------------------------------------
@@ -259,7 +263,7 @@ export default class Acp extends View {
       return this.address;
     }
     if (mine?.address) {
-      const t = /** @type {Terminal[]} */ (terminals()).find((k) => k.address === mine.address);
+      const t = /** @type {Terminal[]} */ (/** @type {unknown} */ (terminals())).find((k) => k.address === mine.address);
       if (t?.state === "live") return mine.address;
       // Its bridge is gone: say so; Restart is the only way to spawn again.
       this.address = mine.address;
@@ -461,6 +465,7 @@ export default class Acp extends View {
     this.pick = 0;
     // `queue {queued}` from the bridge keeps the count; nothing to do with the result.
     this.send("prompt", { text }, cx);
+    this.follow = true;
     this.input.focus();
     cx.notify();
   }
@@ -1034,17 +1039,15 @@ export default class Acp extends View {
   }
 
   /**
-   * The rows to draw. Herdr gives a mod no way to scroll a container from
-   * code (track_scroll only drives v_virtual_list), so the newest turn comes
-   * first and stays in view; inside a turn the order is chronological.
+   * The rows to draw, oldest turn first.
    * @param {State} s
    * @returns {Row[]}
    */
   rows(s) {
     /** @type {Row[]} */
     const rows = [];
-    const turns = [...this.model.turns].reverse();
-    const newest = turns[0];
+    const turns = this.model.turns;
+    const newest = turns.at(-1);
     for (const turn of turns) {
       const running = s.running && turn.turn === s.turn;
       const planHere = s.plan?.length && (s.running ? running : turn === newest);
@@ -1087,13 +1090,58 @@ export default class Acp extends View {
       const hint = this.phase === "connected" ? "Say something below." : this.phase === "error" ? (this.error ?? "error") : this.phase === "ended" ? "This agent has ended." : `${this.phase}…`;
       return div().flex_1().min_h(0).p(18).text_color(t.dim).child(hint);
     }
+    // The scroll area's children are the rows as one block, then an end mark to scroll to.
+    if (this.follow) this.scroll.scroll_to_item(1);
     return div()
       .id("acp-scroll")
       .relative()
       .flex_1()
       .min_h(0)
-      .child(v_flex().id("acp-transcript").size_full().overflow_y_scroll().pt(10).children(rows.map((r) => this.row(t, r, s))))
-      .child(Scrollbar.vertical("acp-transcript").absolute().inset_0());
+      .child(
+        v_flex()
+          .id("acp-transcript")
+          .size_full()
+          .overflow_y_scroll()
+          .track_scroll(this.scroll)
+          .child(
+            v_flex()
+              .flex_none()
+              .pt(10)
+              // A child hears the wheel before the scroll area does: scrolling back stops the following.
+              .on_scroll_wheel((e, cx) => {
+                if (!this.follow || e.delta.y <= 0) return;
+                this.follow = false;
+                cx.notify();
+              })
+              .children(rows.map((r) => this.row(t, r, s))),
+          )
+          .child(div().id("acp-end").flex_none().h(1)),
+      )
+      .child(Scrollbar.vertical("acp-transcript").absolute().inset_0())
+      .when(!this.follow, (el) =>
+        el.child(
+          div()
+            .id("acp-latest")
+            .absolute()
+            .bottom(8)
+            .right(18)
+            .px(9)
+            .py(3)
+            .rounded(10)
+            .border(1)
+            .border_color(t.border)
+            .bg(t.background)
+            .text_size(11.5)
+            .text_color(t.dim)
+            .cursor_pointer()
+            .hover((st) => st.text_color(t.foreground))
+            .on_click((_e, cx) => {
+              this.follow = true;
+              cx.notify();
+            })
+            .child("Latest ↓"),
+        ),
+      );
   }
 
   /**

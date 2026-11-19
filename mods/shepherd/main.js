@@ -89,7 +89,7 @@ const agentOf = (t) => t.labels?.["herdr.swarm.agent"] || t.template || t.report
 /** @param {Terminal} t */
 const nameOf = (t) => t.name || t.labels?.where || t.address;
 /** @returns {Terminal[]} */
-const all = () => /** @type {Terminal[]} */ (terminals());
+const all = () => /** @type {Terminal[]} */ (/** @type {unknown} */ (terminals()));
 /** @param {number} n */
 const two = (n) => String(n).padStart(2, "0");
 /** @param {number} at ms since the epoch */
