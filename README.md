@@ -278,6 +278,10 @@ The transcript runs oldest to newest and keeps its end in view. Scrolling
 back stops that, so you can read while the agent writes; **Latest ↓**, or
 sending a prompt, starts it again. This needs Herdr 0.1.16 or later.
 
+The message box of the agent pane and of the shepherd console wraps and
+grows with what you type, up to ten lines. Enter sends; Shift+Enter starts
+a new line.
+
 ## Commands
 
 ### `herdr-swarm run <agent> [options]`

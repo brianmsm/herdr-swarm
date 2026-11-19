@@ -10,7 +10,7 @@
 //   { adopt: "t9" }      the Adopt popup for that shepherd (the console opens it itself)
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { terminals, focused, theme, props, run, hc, home, readTextFile, notify, nextCommand, openOverlay, closeOverlay, settings } from "herdr";
 import { Connection, Model, call, configOption } from "./bridge.js";
 
@@ -155,6 +155,17 @@ function labelShepherd(label, address, originOf) {
   return slash < 0 ? label : `${address.slice(0, slash)}/${label}`;
 }
 
+/**
+ * A text area's Enter writes a line break at the cursor before it says "submit":
+ * take that one back, so Enter sends and only Shift+Enter breaks the line.
+ * @param {import("gpui-base").TextareaState} state
+ */
+function unbreak(state) {
+  const v = state.value();
+  const at = state.selected_range().start;
+  if (v[at - 1] === "\n") state.set_value(v.slice(0, at - 1) + v.slice(at));
+}
+
 export default class Shepherd extends View {
   /**
    * @param {import("gpui-shell").Props | undefined} _props
@@ -195,7 +206,9 @@ export default class Shepherd extends View {
     this.typing = false;
     this.filter = "";
     this.handle = cx.focus_handle();
-    this.input = InputState.new({ placeholder: this.adopting ? "Filter agents…" : "Message the shepherd…" });
+    // The Adopt popup filters on one line; the console's message wraps and grows.
+    this.input = this.adopting ? InputState.new({ placeholder: "Filter agents…" }) : TextareaState.new({ placeholder: "Message the shepherd…  ( Shift+Enter for a new line )", rows: 1 });
+    if (!this.adopting) /** @type {import("gpui-base").TextareaState} */ (this.input).set_auto_grow(1, 10);
     this.input.on("focus", (_e, cx) => {
       this.typing = true;
       cx.notify();
@@ -218,7 +231,11 @@ export default class Shepherd extends View {
       this.input.focus();
       return;
     }
-    this.input.on("submit", (_e, cx) => this.submit(cx));
+    this.input.on("submit", (e, cx) => {
+      if (e.shift) return;
+      unbreak(/** @type {import("gpui-base").TextareaState} */ (this.input));
+      this.submit(cx);
+    });
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -1127,7 +1144,7 @@ export default class Shepherd extends View {
       .flex_none()
       .p(8)
       .gap(8)
-      .items_center()
+      .items_end()
       .border_t(1)
       .border_color(t.border)
       .child(
@@ -1135,8 +1152,9 @@ export default class Shepherd extends View {
           .id("shepherd-input")
           .flex_1()
           .min_w(0)
-          .h(28)
+          .min_h(28)
           .px(10)
+          .py(3)
           .flex()
           .items_center()
           .rounded(7)
@@ -1145,7 +1163,7 @@ export default class Shepherd extends View {
           .bg(t.background)
           .cursor_text()
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .child(Input.new(this.input).h_full().w_full().text_size(12.5).text_color(t.foreground)),
+          .child(Textarea.new(/** @type {import("gpui-base").TextareaState} */ (this.input)).w_full().text_size(12.5).text_color(t.foreground)),
       )
       .child(this.button("shepherd-send", "Send", t, (_e, cx) => this.submit(cx), "primary"));
   }
@@ -1268,7 +1286,7 @@ export default class Shepherd extends View {
           .bg(t.background)
           .cursor_text()
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .child(Input.new(this.input).h_full().w_full().text_size(12).text_color(t.foreground)),
+          .child(Input.new(/** @type {import("gpui-base").InputState} */ (this.input)).h_full().w_full().text_size(12).text_color(t.foreground)),
       )
       .when(Boolean(this.error), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.ansi1).child(this.error)))
       .when(!list.length, (el) => el.child(div().px(4).text_size(11.5).text_color(t.dim).child(this.filter ? "No agent matches." : "No other agent is running.")))

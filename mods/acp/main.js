@@ -12,7 +12,7 @@
 // gets its own pane beside this one; its pane closes when the bridge exits.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextView, EditorState, Editor, Popover, Scrollbar, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, TextareaState, Textarea, TextView, EditorState, Editor, Popover, Scrollbar, ScrollHandle } from "gpui-base";
 import { terminals, focused, panes, theme, props, hc, exec, home, readTextFile, shared, setShared, nextCommand, settings, run } from "herdr";
 import { Connection, Model, textOf, diffLines, eventSummary, configOption, hcTrouble } from "./bridge.js";
 
@@ -71,6 +71,17 @@ const EVENT_LINES = 200;
 /** @param {string | null | undefined} path */
 const expand = (path) => String(path ?? "").replace(/^~(?=\/|$)/, home());
 
+/**
+ * A text area's Enter writes a line break at the cursor before it says "submit":
+ * take that one back, so Enter sends and only Shift+Enter breaks the line.
+ * @param {import("gpui-base").TextareaState} state
+ */
+function unbreak(state) {
+  const v = state.value();
+  const at = state.selected_range().start;
+  if (v[at - 1] === "\n") state.set_value(v.slice(0, at - 1) + v.slice(at));
+}
+
 export default class Acp extends View {
   /**
    * @param {import("gpui-shell").Props | undefined} _props
@@ -111,13 +122,18 @@ export default class Acp extends View {
     this.gen = 0; // bumps on restart and close so an older connect loop stops
     this.size = { width: 0, height: 0 };
     this.handle = cx.focus_handle();
-    this.input = InputState.new({ placeholder: "Message the agent…  ( / for commands )" });
+    this.input = TextareaState.new({ placeholder: "Message the agent…  ( / for commands, Shift+Enter for a new line )", rows: 1 });
+    this.input.set_auto_grow(1, 10);
     this.input.on("change", (_e, cx) => {
       this.text = this.input.value();
       this.pick = 0;
       cx.notify();
     });
-    this.input.on("submit", (_e, cx) => this.submit(cx));
+    this.input.on("submit", (e, cx) => {
+      if (e.shift) return;
+      unbreak(this.input);
+      this.submit(cx);
+    });
     this.input.on("focus", (_e, cx) => {
       this.typing = true;
       cx.notify();
@@ -1199,14 +1215,15 @@ export default class Acp extends View {
         h_flex()
           .p(8)
           .gap(8)
-          .items_center()
+          .items_end()
           .child(
             div()
               .id("acp-input")
               .flex_1()
               .min_w(0)
-              .h(30)
+              .min_h(30)
               .px(10)
+              .py(4)
               .flex()
               .items_center()
               .rounded(7)
@@ -1215,7 +1232,7 @@ export default class Acp extends View {
               .bg(t.background)
               .cursor_text()
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .child(Input.new(this.input).h_full().w_full().text_size(12.5).text_color(t.foreground)),
+              .child(Textarea.new(this.input).w_full().text_size(12.5).text_color(t.foreground)),
           )
           .child(this.button("acp-send", ended ? "Ended" : "Send", t, (cx) => this.submit(cx), ended ? "" : "primary")),
       );
