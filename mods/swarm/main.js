@@ -328,7 +328,7 @@ export default class Swarm extends View {
   /** @param {Context} cx */
   submitPrompt(cx) {
     const text = this.input.value().trim();
-    const t = /** @type {Terminal[]} */ (terminals()).find((k) => k.address === this.prompting);
+    const t = /** @type {Terminal[]} */ (/** @type {unknown} */ (terminals())).find((k) => k.address === this.prompting);
     if (!text || !t) return;
     this.act(cx, `Prompt ${t.address}`, async () => {
       if (isBridge(t)) await this.bridgeCall(t, "prompt", { text });
@@ -590,7 +590,7 @@ export default class Swarm extends View {
   /** @param {Context} cx */
   render(cx) {
     const t = /** @type {Theme} */ (theme());
-    const live = /** @type {Terminal[]} */ (terminals());
+    const live = /** @type {Terminal[]} */ (/** @type {unknown} */ (terminals()));
     if (this.showFinished) {
       const key = live.map((k) => k.address).join(" ");
       if (this.fetched !== key && !this.fetching && Date.now() - this.failedAt >= RETRY_MS) this.refreshFinished(cx, key);

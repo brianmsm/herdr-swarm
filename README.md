@@ -274,9 +274,9 @@ the vendor's call.
   and `--effort`, answers `config.set` and records what it offers, so the
   chips and the dialog's selectors can be tried on it.
 
-The transcript shows the newest turn first. Herdr has no API yet to scroll
-a container from code; the request is
-[herdrdev/herdr#5918](https://github.com/herdrdev/herdr/issues/5918).
+The transcript runs oldest to newest and keeps its end in view. Scrolling
+back stops that, so you can read while the agent writes; **Latest ↓**, or
+sending a prompt, starts it again. This needs Herdr 0.1.16 or later.
 
 ## Commands
 
