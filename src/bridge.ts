@@ -923,6 +923,8 @@ export class Bridge {
         return { bridge: this.bridgeInfo(), state: this.snapshot() };
       case "state":
         return this.snapshot();
+      case "ping":
+        return null;
       case "prompt": {
         this.requireSession();
         if (typeof p.text !== "string")
