@@ -58,6 +58,8 @@ describe("bridge config options", () => {
     bridge = await startBridge(sb, ["--permissions", "parent"]);
     const { c } = await connectBridge(bridge);
     const state = (await c.call("state")) as State;
+    // A client's liveness check.
+    expect(await c.call("ping")).toBeNull();
     expect(state.config).toEqual([
       {
         id: "model",

@@ -82,6 +82,12 @@ leaves them out, which a client reads as `false`, `false` and `null`.
 
 Result: `State` (below).
 
+### `ping`
+
+Result: `null`. A client that hears nothing after it takes the connection
+as dead and connects again. A bridge from before `ping` answers with
+`-32601`, which is an answer too.
+
 ### `prompt {text, images?}`
 
 Queues a user turn. `images`: `[{mimeType, data(base64)}]`, optional.

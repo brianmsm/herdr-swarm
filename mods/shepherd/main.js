@@ -69,6 +69,28 @@ import { Connection, Model, call, configOption } from "./bridge.js";
 /** @param {string} h */
 const TOKENS = (h) => `${h}/.herdr/swarm`;
 const BACKOFF = [1000, 2000, 5000, 10000];
+// `hello` gets this long to answer; then the attempt is given up and made again.
+const HELLO_MS = 15000;
+// How often a connected pane checks the bridge still answers, and how long it waits for a sign of it.
+const PING_MS = 20000;
+const PING_WAIT_MS = 10000;
+
+/**
+ * `p`, or a rejection once `ms` have passed without it.
+ * @template T
+ * @param {Promise<T>} p
+ * @param {number} ms
+ * @param {AsyncContext} cx
+ * @param {string} what
+ * @returns {Promise<T>}
+ */
+const within = (p, ms, cx, what) =>
+  Promise.race([
+    p,
+    cx.sleep(ms).then(() => {
+      throw new Error(`${what} was not answered in ${ms / 1000}s`);
+    }),
+  ]);
 // A second click on Kill within this long does it.
 const ARM_MS = 3000;
 const INDENT = 14;
@@ -325,7 +347,7 @@ export default class Shepherd extends View {
       seen = true;
       // The port label appears a moment after the terminal starts.
       const port = Number(t.labels?.["herdr.swarm.port"]);
-      const token = port ? (await readTextFile(`${TOKENS(home())}/${this.address}.token`))?.trim() : null;
+      const token = port ? (await readTextFile(`${TOKENS(home())}/${this.address}.token`).catch(/** @returns {null} */ () => null))?.trim() : null;
       if (gen !== this.gen) return;
       if (port && token) {
         this.phase = tries ? "reconnecting" : "connecting";
@@ -337,7 +359,7 @@ export default class Shepherd extends View {
           this.conn = conn;
           const hello = /** @type {Promise<Hello>} */ (conn.request("hello", { token, client: "herdr-shepherd" }));
           const reading = this.pump(conn, cx, gen).catch(() => {});
-          const r = await hello;
+          const r = await within(hello, HELLO_MS, cx, "hello");
           if (gen !== this.gen) throw new Error("switched");
           this.bridge = r?.bridge ?? null;
           if (!this.bridge?.shepherd) {
@@ -354,7 +376,8 @@ export default class Shepherd extends View {
           this.error = null;
           tries = 0;
           cx.notify();
-          await reading;
+          // The read ending is the usual way out; a closed or silent connection is the other.
+          await Promise.race([reading, conn.done, this.watch(conn, cx, gen)]);
         } catch (e) {
           // An attempt that was switched away from says nothing about the new one.
           if (gen === this.gen) this.error = `bridge: ${/** @type {Thrown} */ (e)?.message ?? e}`;
@@ -376,6 +399,31 @@ export default class Shepherd extends View {
         cx.notify();
       }
       await cx.sleep(BACKOFF[Math.min(tries++, BACKOFF.length - 1)]);
+    }
+  }
+
+  /**
+   * Returns when the bridge has gone quiet: a `ping` every PING_MS, and
+   * nothing read (its answer or anything else) PING_WAIT_MS later. A read
+   * that never comes back does not end `pump`, so this is what ends a dead
+   * connection.
+   * @param {Connection} conn
+   * @param {AsyncContext} cx
+   * @param {number} gen
+   */
+  async watch(conn, cx, gen) {
+    for (;;) {
+      await cx.sleep(PING_MS);
+      if (conn.closed || gen !== this.gen) return;
+      const before = conn.heard;
+      // Any answer counts, an older bridge's "method not found" too.
+      conn.request("ping").catch(() => {});
+      await cx.sleep(PING_WAIT_MS);
+      if (conn.closed || gen !== this.gen) return;
+      if (conn.heard === before) {
+        this.error = "bridge: no answer, connecting again";
+        return;
+      }
     }
   }
 

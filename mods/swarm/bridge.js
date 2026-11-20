@@ -21,6 +21,12 @@ export class Connection {
     this.pending = new Map();
     this.rest = new Uint8Array(0);
     this.closed = false;
+    // Reads that brought bytes: a count that stands still says nothing is arriving.
+    this.heard = 0;
+    /** @type {() => void} */
+    this.finish = () => {};
+    /** Settles when the connection is closed, whichever side did it. */
+    this.done = /** @type {Promise<void>} */ (new Promise((resolve) => (this.finish = resolve)));
   }
 
   /** @param {number} port */
@@ -52,6 +58,7 @@ export class Connection {
   async read() {
     const bytes = await this.sock.read(65536);
     if (bytes === null) return null;
+    this.heard++;
     let all = bytes;
     if (this.rest.length) {
       all = new Uint8Array(this.rest.length + bytes.length);
@@ -94,6 +101,7 @@ export class Connection {
     try {
       this.sock?.close();
     } catch {}
+    this.finish();
   }
 }
 

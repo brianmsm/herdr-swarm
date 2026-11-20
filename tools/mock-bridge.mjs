@@ -653,6 +653,8 @@ function handle(sock, line) {
       return reply({ bridge: bridgeInfo(), state });
     case "state":
       return reply(state);
+    case "ping":
+      return reply(null);
     case "prompt":
       if (typeof params.text !== "string") return fail(-32602, "invalid params");
       return reply({ turn: enqueue(params.text) });
