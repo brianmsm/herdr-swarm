@@ -81,6 +81,30 @@ export const BUILTIN: Registry = {
     install: "curl -fsSL https://mimo.xiaomi.com/install | bash",
     mcpToolTimeout: 60,
   },
+  // OpenClaw: `openclaw acp` relays to the OpenClaw Gateway, which must be
+  // running. It refuses `session/new` with any MCP server ("ACP bridge mode
+  // does not support per-session MCP servers"), so it gets no swarm tools.
+  // Its modes are thought levels, none a bypass; in `bypass` the bridge
+  // answers its permission requests.
+  openclaw: {
+    name: "openclaw",
+    command: "openclaw",
+    args: ["acp"],
+    package: "openclaw",
+    install: "npm install -g openclaw",
+    mcp: false,
+  },
+  // Hermes Agent (Nous Research) speaks ACP itself (`hermes acp`). Its modes
+  // (`default`, `accept_edits`, `dont_ask`) only govern file edits, so none is
+  // a bypass; in `bypass` the bridge answers its permission requests. It gives
+  // an MCP tool call 300 s.
+  hermes: {
+    name: "hermes",
+    command: "hermes",
+    args: ["acp"],
+    install: "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
+    mcpToolTimeout: 300,
+  },
 };
 
 /** Merge user entries over the built-in table, field by field. `null` removes a field. */

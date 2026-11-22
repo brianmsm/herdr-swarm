@@ -83,7 +83,8 @@ Use `parent` when the agent works in a potentially destructive area.
 1. **ACP in Herdr**: `herdr-swarm run`, `agents`, `ctl`, `spawn`; the
    `acp` mod pane and spawn dialog. Targets: Claude Code
    (`claude-agent-acp`), Codex (`codex-acp`), Antigravity CLI (`agy`),
-   OpenCode (`opencode acp`), MiMo Code (`mimo acp`).
+   OpenCode (`opencode acp`), MiMo Code (`mimo acp`), OpenClaw
+   (`openclaw acp`), Hermes Agent (`hermes acp`).
 2. **Interlink**: `herdr-swarm mcp`; swarm board mod; roles as hc
    templates in `~/.config/herdr-core/templates`.
 3. **Bridge out**: `herdr-swarm a2a` server and client; remote machines
@@ -106,7 +107,8 @@ directory), `HOME`, `HERDR_SWARM_CONFIG`, `HERDR_SWARM_REMOTES`,
 The server identifies its own terminal from `HC_TERMINAL_ID`; children it
 starts with `hc run` get that terminal as `parent` automatically. Tools
 appear to Claude and Codex as `mcp__herdr-swarm__<tool>`, to OpenCode and
-MiMo Code as `herdr-swarm_<tool>`.
+MiMo Code as `herdr-swarm_<tool>`, to Hermes Agent as
+`mcp__herdr_swarm__<tool>`. OpenClaw gets none (below).
 
 OpenCode 1.17.13, checked on 2026-11-13 over ACP with the server injected
 as above: it starts the server as its own child at `session/new`, switches
@@ -166,6 +168,41 @@ gets the MCP SDK's 60 s (its per-server `timeout` and
 60. After each completed tool call it re-sends the call's `tool_call`
 and completed update; the bridge takes a `tool_call` for an id it knows
 as that same call, with no second transcript entry or PTY line.
+
+Hermes Agent 0.19.0 (`hermes acp`), checked on 2026-11-22 the same way,
+with a custom OpenAI-compatible provider: `initialize` answers as
+`hermes-agent` with `loadSession`, `fork`, `list` and `resume` (no
+`close`). `session/new` fails until a provider is configured ("No LLM
+provider configured"). With one, it connects the server at `session/new`
+and lists its tools as `mcp__herdr_swarm__<tool>` (the server name's `-`
+becomes `_`); a turn called `mcp__herdr_swarm__guide` and got its result.
+Installed from PyPI without the `mcp` extra, it skips the server with only
+a debug log, so the agent has no swarm tools. It reports no
+`configOptions`, only ACP's unstable `models` field, so `--model` and
+`--effort` have no option to set. Its modes `default`, `accept_edits` and
+`dont_ask` map to edit-approval policies only (`acp_adapter/server.py`),
+so the entry has no `bypassMode`. A session's server gets Hermes's
+default tool timeout, 300 s (`tools/mcp_tool.py`), hence
+`mcpToolTimeout: 300`. A permission request it sends is denied after 60 s
+without an answer (`acp_adapter/permissions.py`).
+
+OpenClaw 2026.11.6 (`openclaw acp`), checked on 2026-11-22 against a
+Gateway in a scratch home with a custom OpenAI-compatible provider:
+`initialize` answers as `openclaw-acp` with `loadSession`, `list`,
+`resume` and `close`, and `mcpCapabilities` with `http` and `sse` false.
+`session/new` with the swarm server fails: "ACP bridge mode does not
+support per-session MCP servers. Configure MCP on the OpenClaw gateway or
+agent instead." The Gateway's own MCP config can't stand in, since the
+server needs each bridge's `HC_TERMINAL_ID` and token, so the entry has
+`mcp: false` and an OpenClaw member has no swarm tools. Without the
+server, `session/new` returns modes `off`, `minimal`, `low`, `medium`,
+`high` and `adaptive` (thought levels), and `configOptions` with
+`thought_level` (category `thought_level`, so `--effort` sets it),
+`fast_mode`, `verbose_level`, `trace_level`, `reasoning_level`,
+`response_usage` and `elevated_level` (`off`, `on`, `ask`, `full`); there
+is no model option. A prompt reaches the Gateway's agent prefixed with
+`[Working directory: <cwd>]` (`--no-prefix-cwd` drops it). The package
+requires Node `>=24.16.0 <25 || >=26.1.0`.
 
 | Tool                | Input                                                                                           | Result                                                                                     |
 | ------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
