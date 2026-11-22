@@ -598,6 +598,97 @@ describe("swarm library", () => {
   }, 20_000);
 });
 
+describe("spawn --template", () => {
+  const dir = (): string => path.join(fake.home, ".config", "herdr-core", "templates");
+
+  beforeAll(() => {
+    writeFileSync(
+      path.join(dir(), "lead.md"),
+      "---\nname: lead\ndescription: Leads\ncommand: herdr-swarm run fake --permissions parent --model large\n---\nYou lead.\n",
+    );
+    writeFileSync(
+      path.join(dir(), "tui.md"),
+      "---\nname: tui\ndescription: A plain program\ncommand: sh -c 'sleep 30'\n---\nYou type.\n",
+    );
+    writeFileSync(path.join(dir(), "broken.md"), "---\nname: broken\n---\nNo command.\n");
+  });
+
+  async function cli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+    try {
+      const { stdout, stderr } = await execFileAsync(process.execPath, [CLI, "spawn", ...args], {
+        env: process.env,
+      });
+      return { code: 0, stdout, stderr };
+    } catch (err) {
+      const e = err as { code?: number; stdout?: string; stderr?: string };
+      return { code: e.code ?? 1, stdout: e.stdout ?? "", stderr: e.stderr ?? "" };
+    }
+  }
+
+  it("runs the template's body on the agent given, its flags under spawn's", async () => {
+    const res = await cli([
+      "fake",
+      "--template",
+      "lead",
+      "--permissions",
+      "bypass",
+      "--cwd",
+      sb.work,
+      "--task",
+      "ship it",
+    ]);
+    expect(res).toMatchObject({ code: 0, stderr: "" });
+    const terminal = (JSON.parse(res.stdout) as { address: string }).address;
+    await waitForPort(terminal);
+    const t = fake.get(terminal)!;
+    expect(t.labels["herdr.swarm.agent"]).toBe("fake");
+    // spawn's --permissions wins; the template's --model stays (same agent).
+    expect(t.argv.slice(0, 3)).toEqual(["herdr-swarm", "run", "fake"]);
+    expect(t.argv).toContain("--permissions=bypass");
+    expect(t.argv).not.toContain("--permissions=parent");
+    expect(t.argv).toContain("--model=large");
+    const [done] = await wait([terminal], 10);
+    expect(done).toMatchObject({ settled: true, reason: "turn_end" });
+    expect((await read(terminal)).text).toContain(
+      '> <hc from="t1" reach="hc send t1 when done or stuck">You lead.\n\nship it</hc>',
+    );
+    await kill(terminal);
+  });
+
+  it("drops the template agent's model for another agent", async () => {
+    const res = await cli(["slow", "--template", "lead", "--cwd", sb.work]);
+    expect(res.code).toBe(0);
+    const terminal = (JSON.parse(res.stdout) as { address: string }).address;
+    const t = fake.get(terminal)!;
+    expect(t.argv.slice(0, 3)).toEqual(["herdr-swarm", "run", "slow"]);
+    expect(t.argv).toContain("--permissions=parent");
+    expect(t.argv.some((a) => a.startsWith("--model"))).toBe(false);
+    await kill(terminal);
+  });
+
+  it("starts nothing for a template it cannot run", async () => {
+    const before = fake.state.terminals.size;
+    const cases: [string[], RegExp][] = [
+      [["fake", "--template", "nope"], /unknown template "nope" \(known: .*lead.*\)/],
+      [["fake", "--template", "broken"], /template "broken" cannot be used: .*missing command/],
+      [["fake", "--template", "tui"], /runs `sh -c 'sleep 30'`, not a herdr-swarm bridge/],
+      [
+        ["fake", "--template", "lead", "--on", "vps"],
+        /--template reads the template on this machine/,
+      ],
+      [["fake", "--template", "lead", "--gsd"], /^error: --gsd needs --shepherd\n$/],
+      [["fake", "--template", ""], /--template needs a name/],
+    ];
+    for (const [args, message] of cases) {
+      const res = await cli(args);
+      expect(res.code, args.join(" ")).toBe(1);
+      expect(res.stderr).toMatch(message);
+      expect(res.stdout).toBe("");
+    }
+    expect(fake.state.terminals.size).toBe(before);
+  });
+});
+
 describe("formatTranscript", () => {
   const state: State = {
     status: { state: "done" },
