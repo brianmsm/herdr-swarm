@@ -68,6 +68,15 @@ describe("registry", () => {
     expect(BUILTIN.mimo?.args).toEqual(["acp"]);
     expect(BUILTIN.mimo?.bypassMode).toBeUndefined();
     expect(BUILTIN.mimo?.mcpToolTimeout).toBe(60);
+    // OpenClaw: `openclaw acp`, no bypass mode, and no swarm tools: it refuses per-session MCP servers.
+    expect(BUILTIN.openclaw?.args).toEqual(["acp"]);
+    expect(BUILTIN.openclaw?.bypassMode).toBeUndefined();
+    expect(BUILTIN.openclaw?.mcp).toBe(false);
+    // Hermes Agent: `hermes acp`, no bypass mode, 300 s per MCP tool call, not on npm.
+    expect(BUILTIN.hermes?.args).toEqual(["acp"]);
+    expect(BUILTIN.hermes?.bypassMode).toBeUndefined();
+    expect(BUILTIN.hermes?.mcpToolTimeout).toBe(300);
+    expect(BUILTIN.hermes?.package).toBeUndefined();
   });
 
   describe("user file", () => {

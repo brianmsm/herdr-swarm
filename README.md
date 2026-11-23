@@ -33,6 +33,8 @@ npm install -g @agentclientprotocol/codex-acp          # Codex
 curl -fsSL https://antigravity.google/cli/install.sh | bash   # Antigravity CLI (agy)
 npm install -g opencode-ai                            # OpenCode
 curl -fsSL https://mimo.xiaomi.com/install | bash     # MiMo Code (mimo)
+npm install -g openclaw                               # OpenClaw (needs its Gateway running)
+curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash   # Hermes Agent
 
 pnpm install
 script/install
@@ -152,6 +154,36 @@ it has no effort option. Its mode picker holds its agents (`build`,
 permission requests. It reaches the swarm tools through its
 `mcp_tool_search` and `mcp_tool_use` tools, so a transcript shows those
 two names around each swarm call.
+
+OpenClaw (`openclaw`, 2026.11.6 or later) has an ACP bridge of its own:
+the registry runs `openclaw acp`, which relays every session to the
+OpenClaw Gateway. Set it up and start that first (`openclaw onboard`,
+then `openclaw gateway`); `openclaw acp` reads the Gateway's address and
+token from `~/.openclaw/openclaw.json`. It refuses any session that is handed an
+MCP server, so its entry has `mcp: false`: an OpenClaw member gets no
+swarm tools and can take tasks but not spawn or message other agents.
+`openclaw acp` passes the session's folder to the Gateway's agent as a
+`[Working directory: …]` line at the top of each prompt. The
+model is the Gateway agent's own, so there is no model chip; the effort
+chip sets its thought level (`off`, `minimal`, `low`, `medium`, `high`,
+`adaptive`). Its modes are those same thought levels, none a bypass, so in
+`--bypass` the bridge answers its permission requests. OpenClaw needs
+Node 24.16 or later, but not 25 (26.1 and later are fine), first on
+`PATH`: `openclaw` starts with `#!/usr/bin/env node`, not with the node
+that runs herdr-swarm.
+
+Hermes Agent (`hermes`, 0.19 or later, from Nous Research) speaks ACP
+itself: the registry runs `hermes acp`. Its installer puts `hermes` in
+`~/.local/bin`; pick a provider and model once with `hermes model` (or
+`hermes acp --setup`), and `hermes acp --check` checks the ACP setup. If
+you install it from PyPI instead, install `hermes-agent[acp,mcp]`: without
+the `mcp` extra Hermes drops the swarm tools without a word. The swarm
+tools appear to it as `mcp__herdr_swarm__<tool>`. The model comes from its
+own config, so there is no model chip. Its modes (`default`,
+`accept_edits`, `dont_ask`) only govern file edits, so none is a bypass,
+and in `--bypass` the bridge answers its permission requests. Hermes
+denies a permission request nobody answers within 60 seconds, which
+matters under `--permissions parent`.
 
 ### Coding plans through OpenCode
 
@@ -607,8 +639,9 @@ agent asks for permission:
 - `bypass` (default): answer `allow_always` when offered, else
   `allow_once`. At session start the bridge switches the agent to its own
   bypass mode when the registry names one (`bypassPermissions` for Claude,
-  `agent-full-access` for Codex). Antigravity has no such mode; the bridge
-  answers its permission requests one by one.
+  `agent-full-access` for Codex). Antigravity, OpenCode, MiMo Code,
+  OpenClaw and Hermes have no such mode; the bridge answers their
+  permission requests one by one.
 - `parent`: hold the request, report `state=blocked:kind=permission` and
   notify socket clients with `permission.request`. Something must answer
   with `answer_permission` (the parent agent, the mod, or `ctl`). Use it
@@ -979,7 +1012,8 @@ changes; a template you edited is left as it is.
 
 ## Registry
 
-Built-in agents: `claude-acp`, `codex-acp`, `agy`, `opencode`, `mimo`. Override or add
+Built-in agents: `claude-acp`, `codex-acp`, `agy`, `opencode`, `mimo`,
+`openclaw`, `hermes`. Override or add
 entries in `~/.config/herdr-swarm/agents.json` (or the file named by
 `HERDR_SWARM_CONFIG`; `XDG_CONFIG_HOME` is honoured). Fields merge over the
 built-in entry; `null` removes a field.
@@ -1003,7 +1037,8 @@ Entry fields: `command`, `args`, `env`, `package`, `install`, `bypassMode`,
 `mcp` (`false` keeps the swarm tools out of that agent's sessions),
 `mcpToolTimeout` (seconds the agent lets one MCP tool call run; the swarm
 `wait` then returns `settled: false` before it, as with the built-in
-`codex-acp`, `opencode` and `mimo` entries' 60).
+`codex-acp`, `opencode` and `mimo` entries' 60 and the `hermes` entry's
+300).
 
 Any CLI that speaks ACP on stdio can be an entry: give its command and
 the arguments that start its ACP mode (`kimi acp`, `qwen --acp`,
