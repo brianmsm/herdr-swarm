@@ -46,6 +46,8 @@ import {
 } from "./shepherd.ts";
 import {
   findConfigOption,
+  isSessionModels,
+  resolveSessionModel,
   SHEPHERD_EVENTS_CAP,
   StateStore,
   type ConfigOption,
@@ -397,6 +399,9 @@ export class Bridge {
       };
     }
     this.store.setConfig(session.configOptions);
+    // Some agents list their models as ACP session models instead of a config option (Hermes).
+    const models = (session as { models?: unknown }).models;
+    if (isSessionModels(models)) this.store.setSessionModels(models);
     try {
       // What this agent offers, for callers that choose before a session exists.
       writeAgentCache(this.app, init.agentInfo?.version ?? null, this.store.state.config);
@@ -443,7 +448,21 @@ export class Bridge {
     if (value === undefined) return;
     const option = findConfigOption(this.store.state.config, key);
     let problem: string;
-    if (!option || option.type !== "select") {
+    if (option && option === this.store.sessionModels) {
+      const { modelId, listed } = resolveSessionModel(option, value);
+      try {
+        await this.setConfigOption(sessionId, option, modelId);
+        if (!listed) {
+          this.line(
+            `herdr-swarm: --${key} ${value}: not in ${this.app}'s list; asked for it anyway`,
+            STYLE.dim,
+          );
+        }
+        return;
+      } catch (err) {
+        problem = `session/set_model ${modelId} failed: ${String(err)}`;
+      }
+    } else if (!option || option.type !== "select") {
       problem = `${this.app} offers no ${key} option`;
     } else if (!option.options.some((v) => v.value === value)) {
       const offered = option.options.map((v) => v.value).join(", ");
@@ -466,6 +485,13 @@ export class Bridge {
     option: ConfigOption,
     value: string | boolean,
   ): Promise<ConfigOption[]> {
+    if (option === this.store.sessionModels && typeof value === "string") {
+      // ACP's session models: `session/set_model`, which the SDK lists but does not type.
+      await this.conn!.agent.request("session/set_model", { sessionId, modelId: value });
+      this.store.setSessionModel(value);
+      this.server.broadcast("config", { config: this.store.state.config });
+      return this.store.state.config;
+    }
     const res = await this.conn!.agent.request(
       methods.agent.session.setConfigOption,
       typeof value === "boolean"
@@ -974,8 +1000,11 @@ export class Bridge {
           const known = this.store.state.config.map((o) => o.id).join(", ") || "none";
           throw new RpcError(ERR.invalidParams, `unknown option: ${p.id} (known: ${known})`);
         }
-        const value = p.value;
-        if (option.type === "boolean") {
+        let value: unknown = p.value;
+        if (option === this.store.sessionModels && typeof value === "string" && value !== "") {
+          // Session models: a listed id, a bare id under its provider, or an id the list leaves out.
+          value = resolveSessionModel(option, value).modelId;
+        } else if (option.type === "boolean") {
           if (typeof value !== "boolean") {
             throw new RpcError(ERR.invalidParams, `${option.id} takes true or false`);
           }
@@ -986,7 +1015,11 @@ export class Bridge {
             `unknown value for ${option.id}: ${String(value)} (offered: ${offered})`,
           );
         }
-        const config = await this.setConfigOption(this.sessionId!, option, value);
+        const config = await this.setConfigOption(
+          this.sessionId!,
+          option,
+          value as string | boolean,
+        );
         if (option.category === "mode" && typeof value === "string") {
           this.store.state.modes.current = value;
         }

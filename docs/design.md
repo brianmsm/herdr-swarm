@@ -178,8 +178,13 @@ and lists its tools as `mcp__herdr_swarm__<tool>` (the server name's `-`
 becomes `_`); a turn called `mcp__herdr_swarm__guide` and got its result.
 Installed from PyPI without the `mcp` extra, it skips the server with only
 a debug log, so the agent has no swarm tools. It reports no
-`configOptions`, only ACP's unstable `models` field, so `--model` and
-`--effort` have no option to set. Its modes `default`, `accept_edits` and
+`configOptions`, only ACP's unstable `models` field (`provider:model` ids;
+a new session starts on the model in Hermes's own config), so there is no
+effort option. The bridge turns `models` into a `model` option and sets
+it with `session/set_model` (2026-11-23): `--model zai:glm-5.4` moves a
+session off the configured default. Hermes's `set_session_model` takes an
+id its list leaves out (its catalogue lagged GLM-5.4), so the bridge asks
+for an unlisted id too, with a note, instead of refusing it. Its modes `default`, `accept_edits` and
 `dont_ask` map to edit-approval policies only (`acp_adapter/server.py`),
 so the entry has no `bypassMode`. A session's server gets Hermes's
 default tool timeout, 300 s (`tools/mcp_tool.py`), hence

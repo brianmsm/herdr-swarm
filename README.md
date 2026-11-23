@@ -178,8 +178,11 @@ itself: the registry runs `hermes acp`. Its installer puts `hermes` in
 `hermes acp --setup`), and `hermes acp --check` checks the ACP setup. If
 you install it from PyPI instead, install `hermes-agent[acp,mcp]`: without
 the `mcp` extra Hermes drops the swarm tools without a word. The swarm
-tools appear to it as `mcp__herdr_swarm__<tool>`. The model comes from its
-own config, so there is no model chip. Its modes (`default`,
+tools appear to it as `mcp__herdr_swarm__<tool>`. A new session starts on
+the model in its own config. It lists its models as ACP session models
+(`provider:model` ids such as `zai:glm-5.4`), which the bridge shows as
+the `model` option, so `--model zai:glm-5.4` (or just `glm-5.4`) picks
+another for that session. Its modes (`default`,
 `accept_edits`, `dont_ask`) only govern file edits, so none is a bypass,
 and in `--bypass` the bridge answers its permission requests. Hermes
 denies a permission request nobody answers within 60 seconds, which
@@ -669,7 +672,12 @@ VALUE`, the `model` and `effort` inputs of the `spawn` tool, and the
   A2A exposes none. `spawn` refuses `model` and `effort` with a template.
 
 The valid values are the agent's to say, and they differ per agent and
-per account. Every bridge writes what its agent offered at session start
+per account. An agent that lists its models as ACP session models
+(`session/set_model`) instead of a config option, such as Hermes, gets a
+`model` option built from that list. There a bare id finds the one listed
+id it ends (`glm-5.4` → `zai:glm-5.4`), and an id the list leaves out is
+still asked for, with a note in the terminal: such agents take model ids
+their list doesn't name yet. Every bridge writes what its agent offered at session start
 to `~/.herdr/swarm/agents/<agent>.json` (mode 0600: `agent`, the agent's
 `version`, `at` in ms, and `config`, the options with their defaults).
 That record is where the values come from before a session exists: the

@@ -97,7 +97,8 @@ export const BUILTIN: Registry = {
   // Hermes Agent (Nous Research) speaks ACP itself (`hermes acp`). Its modes
   // (`default`, `accept_edits`, `dont_ask`) only govern file edits, so none is
   // a bypass; in `bypass` the bridge answers its permission requests. It gives
-  // an MCP tool call 300 s.
+  // an MCP tool call 300 s. It lists models as ACP session models, which the
+  // bridge turns into the `model` option (`--model zai:glm-5.4`).
   hermes: {
     name: "hermes",
     command: "hermes",

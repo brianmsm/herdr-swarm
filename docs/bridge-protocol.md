@@ -130,6 +130,12 @@ before the session is ready. `-32603` when the agent refuses the request;
 `State.config` is then unchanged. When the option's category is `mode`,
 `State.modes.current` follows.
 
+For the `model` option a bridge builds from ACP session models (see
+`ConfigOption`), `config.set` sends `session/set_model` instead, and
+`value` may be any id: a listed one, a bare id that one listed id ends
+under its provider (`glm-5.4` for `zai:glm-5.4`), or one the list leaves
+out. Only the option's `current` changes.
+
 ### `close`
 
 Cancels, sends `session/close` when the agent supports it, ends the agent
@@ -329,6 +335,16 @@ published: the model first, then the effort. A value the agent does not
 offer, or a request it refuses, leaves the agent on its default and the
 start goes on; the bridge prints
 `herdr-swarm: --model <value> not set: <why>` on its PTY.
+
+Some agents (Hermes Agent) list their models as ACP session models
+(`models` on `session/new`, set with `session/set_model`) and offer no
+config option of category `model`. The bridge then adds a `select` option
+`{id: "model", category: "model"}` at the front of `config`, its values
+the listed `modelId`s and `current` the agent's `currentModelId`; it stays
+there through every `config_option_update`. `--model` on such an agent
+asks for the id even when the list leaves it out (these agents take ids
+they don't list) and prints
+`herdr-swarm: --model <value>: not in <agent>'s list; asked for it anyway`.
 
 At every session start the bridge also writes what the agent offered to
 `~/.herdr/swarm/agents/<agent>.json` (mode 0600, written whole and

@@ -130,6 +130,62 @@ export function findConfigOption(config: ConfigOption[], key: string): ConfigOpt
   );
 }
 
+/**
+ * ACP's session models (`models` on `session/new`, set with `session/set_model`), which some
+ * agents use instead of a `model` config option (Hermes Agent). Not typed by the SDK.
+ */
+export interface SessionModels {
+  availableModels: { modelId: string; name: string; description?: string | null }[];
+  currentModelId: string;
+}
+
+/** The id of the `model` option the bridge builds from an agent's session models. */
+export const SESSION_MODEL_OPTION = "model";
+
+/** Session models as a `model` select option, so callers set and read it like any other. */
+export function sessionModelOption(models: SessionModels): ConfigOption {
+  return {
+    id: SESSION_MODEL_OPTION,
+    name: "Model",
+    category: "model",
+    type: "select",
+    current: models.currentModelId,
+    options: models.availableModels.map((m) => ({
+      value: m.modelId,
+      name: m.name,
+      ...(m.description ? { description: m.description } : {}),
+    })),
+  };
+}
+
+/**
+ * The model id to ask a session-models agent for: `value` itself when listed; else the one listed id
+ * that is `value` under a provider prefix (`glm-5.4` → `zai:glm-5.4`); else `value` unlisted, since
+ * such agents (Hermes) take ids their list leaves out.
+ */
+export function resolveSessionModel(
+  option: ConfigOption,
+  value: string,
+): { modelId: string; listed: boolean } {
+  if (option.options.some((v) => v.value === value)) return { modelId: value, listed: true };
+  const prefixed = option.options.filter(
+    (v) => v.value.endsWith(`:${value}`) || v.value.endsWith(`/${value}`),
+  );
+  if (prefixed.length === 1) return { modelId: prefixed[0]!.value, listed: true };
+  return { modelId: value, listed: false };
+}
+
+/** Whether `value` looks like ACP session models (a list and a current id). */
+export function isSessionModels(value: unknown): value is SessionModels {
+  if (!value || typeof value !== "object") return false;
+  const v = value as Partial<SessionModels>;
+  return (
+    Array.isArray(v.availableModels) &&
+    typeof v.currentModelId === "string" &&
+    v.availableModels.every((m) => m && typeof m.modelId === "string")
+  );
+}
+
 export interface State {
   status: Status;
   sessionId: string | null;
@@ -281,11 +337,33 @@ export class StateStore {
    */
   setConfig(options: SessionConfigOption[] | null | undefined): void {
     this.state.config = normalizeConfig(options);
+    // An agent on session models sends config updates without its model: keep the one built from them.
+    if (this.sessionModels && !this.state.config.some((o) => o.category === "model")) {
+      this.state.config.unshift(this.sessionModels);
+    }
     const mode = this.state.config.find((o) => o.category === "mode");
     if (mode && typeof mode.current === "string") {
       const id = mode.current;
       if (this.state.modes.available.some((m) => m.id === id)) this.state.modes.current = id;
     }
+  }
+
+  /**
+   * The `model` option built from ACP session models, when the agent lists its models that way and
+   * offers no `model` config option. Null otherwise.
+   */
+  sessionModels: ConfigOption | null = null;
+
+  /** Take the agent's session models as the `model` option (only when it offers no model option). */
+  setSessionModels(models: SessionModels): void {
+    if (this.state.config.some((o) => o.category === "model")) return;
+    this.sessionModels = sessionModelOption(models);
+    this.state.config.unshift(this.sessionModels);
+  }
+
+  /** `session/set_model` succeeded: the model option's current value, listed or not. */
+  setSessionModel(modelId: string): void {
+    if (this.sessionModels) this.sessionModels.current = modelId;
   }
 
   /** The session's mode changed: `modes.current`, and the `mode` config option when it offers the id. */
