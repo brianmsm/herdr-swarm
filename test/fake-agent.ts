@@ -13,13 +13,19 @@
  * value; FAKE_CONFIG_UPDATE_ON=<text> switches the model to `large` and
  * sends a config_option_update when a prompt contains that text.
  *
+ * FAKE_SESSION_MODELS=1 lists models the way Hermes Agent does: ACP session
+ * models (`zai:glm-5.2` current, `zai:glm-5.3`) and `session/set_model`,
+ * with no config options. It takes ids it does not list, except
+ * FAKE_MODEL_FAIL=<id>, which it refuses; FAKE_MODEL_FILE=path records each
+ * id it is set to, one per line.
+ *
  * Its config options: `model` (category model; `small` and `medium` in the
  * group Fast, `large` in the group Big), `reasoning` (category
  * thought_level; low, medium, high, and without high while the model is
  * `small`), `mode` (category mode; the session's modes) and the boolean
  * `fast` (category model_config).
  */
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import {
   agent,
@@ -41,6 +47,8 @@ let model = "medium";
 let reasoning = "medium";
 let fast = false;
 const MODELS = ["small", "medium", "large"];
+const sessionModels = process.env.FAKE_SESSION_MODELS === "1";
+let sessionModel = "zai:glm-5.2";
 
 function efforts(): string[] {
   return model === "small" ? ["low", "medium"] : ["low", "medium", "high"];
@@ -126,9 +134,35 @@ const app = agent({ name: "fake-agent" })
     return {
       sessionId: SESSION,
       modes: { currentModeId: mode, availableModes: MODES },
-      ...(process.env.FAKE_NO_CONFIG === "1" ? {} : { configOptions: configOptions() }),
+      ...(process.env.FAKE_NO_CONFIG === "1" || sessionModels
+        ? {}
+        : { configOptions: configOptions() }),
+      ...(sessionModels
+        ? {
+            models: {
+              currentModelId: sessionModel,
+              availableModels: [
+                { modelId: "zai:glm-5.2", name: "Z.AI · glm-5.2" },
+                { modelId: "zai:glm-5.3", name: "Z.AI · glm-5.3" },
+              ],
+            },
+          }
+        : {}),
     };
   })
+  .onRequest(
+    "session/set_model",
+    (params: unknown) => params as { sessionId: string; modelId: string },
+    ({ params }) => {
+      if (process.env.FAKE_MODEL_FAIL && params.modelId === process.env.FAKE_MODEL_FAIL) {
+        throw new Error(`fake-agent refuses model ${params.modelId}`);
+      }
+      sessionModel = params.modelId;
+      if (process.env.FAKE_MODEL_FILE)
+        appendFileSync(process.env.FAKE_MODEL_FILE, `${sessionModel}\n`);
+      return {};
+    },
+  )
   .onRequest(methods.agent.session.setConfigOption, async ({ params, client }) => {
     if (process.env.FAKE_NO_CONFIG === "1") throw new Error("no config options");
     const { configId, value } = params;

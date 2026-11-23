@@ -254,6 +254,91 @@ describe("bridge config options", () => {
     c.end();
   });
 
+  describe("an agent on ACP session models (Hermes)", () => {
+    const setModels = () => {
+      const f = path.join(sb.dir, "models.txt");
+      return {
+        file: f,
+        read: () => (existsSync(f) ? readFileSync(f, "utf8").trim().split("\n") : []),
+      };
+    };
+
+    it("shows its models as the model option and sets --model with session/set_model", async () => {
+      const m = setModels();
+      bridge = await startBridge(sb, ["--model", "zai:glm-5.3"], {
+        FAKE_SESSION_MODELS: "1",
+        FAKE_MODEL_FILE: m.file,
+      });
+      const { c } = await connectBridge(bridge);
+      const state = (await c.call("state")) as State;
+      expect(state.config).toEqual([
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          current: "zai:glm-5.3",
+          options: [
+            { value: "zai:glm-5.2", name: "Z.AI · glm-5.2" },
+            { value: "zai:glm-5.3", name: "Z.AI · glm-5.3" },
+          ],
+        },
+      ]);
+      expect(m.read()).toEqual(["zai:glm-5.3"]);
+      expect(bridge.stdout()).not.toContain("not set");
+      c.end();
+    });
+
+    it("finds a bare id under its provider, and asks for an unlisted id anyway", async () => {
+      const m = setModels();
+      bridge = await startBridge(sb, ["--model", "glm-5.3"], {
+        FAKE_SESSION_MODELS: "1",
+        FAKE_MODEL_FILE: m.file,
+      });
+      let { c } = await connectBridge(bridge);
+      expect(currents(((await c.call("state")) as State).config).model).toBe("zai:glm-5.3");
+      c.end();
+      bridge.child.kill("SIGKILL");
+      await bridge.exited;
+
+      bridge = await startBridge(sb, ["--model", "zai:glm-5.4"], {
+        FAKE_SESSION_MODELS: "1",
+        FAKE_MODEL_FILE: m.file,
+      });
+      ({ c } = await connectBridge(bridge));
+      expect(currents(((await c.call("state")) as State).config).model).toBe("zai:glm-5.4");
+      expect(m.read()).toEqual(["zai:glm-5.3", "zai:glm-5.4"]);
+      expect(bridge.stdout()).toContain(
+        "herdr-swarm: --model zai:glm-5.4: not in fake's list; asked for it anyway",
+      );
+      // config.set takes the same values while the session runs.
+      const set = (await c.call("config.set", { id: "model", value: "glm-5.2" })) as {
+        config: ConfigOption[];
+      };
+      expect(currents(set.config).model).toBe("zai:glm-5.2");
+      expect(m.read()).toEqual(["zai:glm-5.3", "zai:glm-5.4", "zai:glm-5.2"]);
+      c.end();
+    });
+
+    it("stays on the agent's model when it refuses one", async () => {
+      bridge = await startBridge(sb, ["--model", "zai:nope"], {
+        FAKE_SESSION_MODELS: "1",
+        FAKE_MODEL_FAIL: "zai:nope",
+      });
+      const { c } = await connectBridge(bridge);
+      expect(currents(((await c.call("state")) as State).config).model).toBe("zai:glm-5.2");
+      expect(bridge.stdout()).toContain(
+        "herdr-swarm: --model zai:nope not set: session/set_model zai:nope failed",
+      );
+      await c.call("prompt", { text: "ping" });
+      expect((await c.notification("turn.end")).params).toEqual({
+        turn: 1,
+        stopReason: "end_turn",
+      });
+      c.end();
+    });
+  });
+
   it("records what the agent offers in ~/.herdr/swarm/agents/<agent>.json", async () => {
     const started = Date.now();
     bridge = await startBridge(sb, ["--model", "large"]);
