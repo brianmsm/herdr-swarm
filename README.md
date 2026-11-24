@@ -111,9 +111,21 @@ install time, records the repo's path in `~/.herdr/swarm/repo` (the mock
 agent runs from the repo), copies every mod in `mods/` into
 `~/.config/herdr-app/mods/`,
 copies the role templates in `templates/` that are not yet in
-`~/.config/herdr-core/templates/` or are there unedited, and docks the Swarm board (see Herdr
-mods). `script/install-remote <machine>` does the same on an hc machine
-(see Machines).
+`~/.config/herdr-core/templates/` or are there unedited, docks the Swarm board (see Herdr
+mods), and sets `crossSessionInbound` to `"accept"` in Claude Code's
+`~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`).
+`script/install-remote <machine>` does the same on an hc machine, apart
+from the Claude Code setting (see Machines).
+
+The Claude Code setting lets your other Claude sessions message the ones
+here with `SendMessage`, swarm agents included. claude-acp loads that file
+and, under the default `--permissions bypass`, runs in
+`bypassPermissions`. With the setting unset, Claude Code holds a message
+from a session that prompts for permissions to one that bypasses them
+until someone approves it there, and nobody watches a swarm agent's
+prompt. `script/install` writes it only while it is unset, so a `"hold"`
+or `"refuse"` you chose stays. It leaves a file that is not valid JSON
+alone and says so.
 
 The wrapper pins node because hc starts programs with the login-session
 environment, which has no version-manager shims on `PATH`. Run

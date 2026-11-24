@@ -57,3 +57,17 @@ for tpl in "$repo"/templates/*.md; do
     echo "updated $dest"
   fi
 done
+
+# Claude Code: deliver messages from the user's other Claude sessions
+# (SendMessage) to every session here, swarm agents included. claude-acp
+# loads ~/.claude/settings.json and, under the default `bypass`, runs in
+# bypassPermissions; with crossSessionInbound unset, Claude Code holds a
+# message from a prompting session to a bypassing one until someone approves
+# it in that session. Set only while unset: a "hold" or "refuse" stays.
+claude_settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+inbound="$(node script/claude-inbound.cjs set "$claude_settings")" || inbound="invalid:could not write it"
+case "$inbound" in
+  accept) echo "crossSessionInbound is \"accept\" in $claude_settings" ;;
+  other:*) echo "kept your crossSessionInbound ${inbound#other:} in $claude_settings" ;;
+  *) echo "left $claude_settings alone: ${inbound#invalid:}" >&2 ;;
+esac

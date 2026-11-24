@@ -20,7 +20,9 @@ the swarm, and bridges it to A2A agents outside Herdr. One bundle:
   role prompt. Every `*.md` here is installed as a template, so no index
   file lives in it.
 - `script/`: `build`, `test`, `lint`, `check-mods`, `install`,
-  `dock-swarm`, `install-remote`; `lib-templates.sh` is sourced by the two installers.
+  `dock-swarm`, `install-remote`; `lib-templates.sh` is sourced by the two installers;
+  `claude-inbound.cjs` sets Claude Code's `crossSessionInbound` for `install`
+  (Swarmr's Setup carries a copy).
 
 ## Required
 
@@ -38,7 +40,8 @@ the swarm, and bridges it to A2A agents outside Herdr. One bundle:
   properties or namespaces (`erasableSyntaxOnly`). Imports use `.ts`.
 - `script/install`, `script/dock-swarm` and `script/install-remote` change
   the live setup (`~/.local/bin`, `~/.herdr/swarm`, `~/.config/herdr-app`,
-  `~/.config/herdr-core`, an hc machine). Tests never do.
+  `~/.config/herdr-core`, `~/.claude/settings.json`, an hc machine). Tests
+  never do.
 
 ## Commands
 
@@ -49,7 +52,8 @@ script/test                  # vitest run; args pass through: script/test test/s
 script/lint                  # tsc, eslint, prettier on src and test; tsc per mod
 script/check-mods            # load and type-check each mod on a scratch copy (needs herdr-app)
 prek run --all-files         # the pre-commit hooks
-script/install               # build, wrapper in ~/.local/bin, mods, missing or unedited templates, dock
+script/install               # build, wrapper in ~/.local/bin, mods, missing or unedited templates, dock,
+                             # crossSessionInbound "accept" in ~/.claude/settings.json while unset
 script/install-remote <machine>
 ```
 
