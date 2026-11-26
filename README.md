@@ -496,6 +496,32 @@ print hc's JSON (the new terminal address).
 | `--gsd`                  | With `--shepherd`: GSD suggestions (see `run`) |
 | `--golden`               | With `--gsd`: golden mode (see `run`)          |
 | `--triage SPEC`          | With `--golden`: the veto's backend (see `run`) |
+| `--template NAME`        | Run this role template on `<agent>`, see below |
+
+`--template NAME` runs a role template (see Templates) on the agent you
+name, not on the one in the template's `command`:
+
+```sh
+herdr-swarm spawn codex-acp --template reviewer --task "review src/auth.ts"
+herdr-swarm spawn opencode --template shepherd --gsd --task "ship the login fix"
+```
+
+The template's body and your `--task` become the first prompt, framed the
+way `hc run <template>` frames them. Only a bridge template qualifies:
+one whose `command` is `herdr-swarm run <agent> ...`. The flags in that
+command combine with yours:
+
+- A `--permissions`, `--model`, `--effort` or `--triage` you give wins.
+- The template's `--shepherd`, `--gsd` and `--golden` stay on, and you can
+  add more. In the second example, `--gsd` works without `--shepherd`
+  because the shepherd template turns that on.
+- `--mode`, `--name` and `--no-swarm-tools` come from the template.
+- The template's `--model`, `--effort` and `--mode` are dropped when you
+  name a different agent, because they are that agent's values.
+
+`--template` cannot be combined with `--on`. To run a template on another
+machine, use `hc run --on <machine> <template> "<task>"`, which runs the
+template's own agent.
 
 ### `herdr-swarm ls [--json] [--all]`
 
@@ -1021,7 +1047,8 @@ which it does for a bare `claude` where that is the default), for a
 shepherd or
 any agent that wants a TUI child. `script/install` copies the ones you do
 not have yet, and replaces one you never edited when the shipped version
-changes; a template you edited is left as it is.
+changes; a template you edited is left as it is. To run a bridge template
+on another agent, use `herdr-swarm spawn <agent> --template <name>`.
 
 ## Registry
 

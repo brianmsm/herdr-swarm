@@ -285,6 +285,31 @@ user's own and stays. Because hc pastes the first message as one
 block, the bridge enables bracketed paste and treats a paste as one
 prompt.
 
+A template's `command` names one agent. `herdr-swarm spawn <agent>
+--template <name>` runs its role on another (`src/template.ts`). hc
+exposes no body (`hc templates` lists name, description and command), so
+the swarm checks that hc lists the template without an error, then reads
+the file itself. Only a bridge template (`herdr-swarm run <agent> ...`)
+qualifies. Its bridge flags merge under `spawn`'s:
+- A value flag given to `spawn` wins: `--permissions`, `--model`,
+  `--effort`, `--triage`.
+- The template's `--shepherd`, `--gsd` and `--golden` stay on. `spawn` can
+  add them but not remove them, and the chain (`--gsd` needs `--shepherd`)
+  is checked after the merge.
+- `--mode`, `--name` and `--no-swarm-tools` come from the template only.
+- The template's `--model`, `--effort` and `--mode` are values of its own
+  agent, so they are dropped when `spawn` names another one.
+- A `--cwd` or `--task` in the template is refused, because `spawn` sets
+  both.
+
+The first prompt is framed as hc frames a template's:
+`<hc from="t3 lead" reach="hc send t3 when done or stuck">` around the
+body, a blank line and the task. Without a calling terminal there is
+nobody to reach, so it is unwrapped. It goes to the bridge as `--task`,
+so the terminal is a plain bridge, and hc records no `template` on it.
+With `--on` the template would be another machine's file, so that
+combination is refused.
+
 ### Swarm board (`mods/swarm`)
 
 A sidebar mod built on Herdr's live `terminals()`: the swarm as rows,
@@ -1795,6 +1820,14 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
   `--gsd` stays a shepherd flag, `hello` does not report it. The agent
   advances with `command`, which types untagged and probes the input
   box, since a wrapped `/clear` never runs.
+- 2026-11-22: `spawn --template` runs a role template on any agent
+  (see "Roles as hc templates"), for Shepherd's Runs window
+  (christmas-island/shepherd `docs/RUNS.md`, R6), where a run is
+  template plus agent plus task. It lives in the swarm rather than in
+  each caller, so every caller (the CLI now, and MCP or A2A if they take
+  it up) reads the template and frames it the same way. The caller's
+  flags win, because the person picking an agent in a run sheet is
+  choosing over the template's defaults.
 - Phase 4 defaults the builder chose; the user has not confirmed them:
   - Kill interrupts and releases adopted members instead of killing them,
     because they are terminals the person started. The alternative is to

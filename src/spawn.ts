@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { hcPath } from "./hc.ts";
 import type { Permissions } from "./bridge.ts";
+import { resolveTemplate } from "./template.ts";
 
 /** Options shared by every `hc run` the swarm starts. */
 export interface HcRunOptions {
@@ -36,6 +37,40 @@ export interface SpawnOptions extends HcRunOptions {
   golden?: boolean;
   /** `--triage <spec>`, with `golden`: the veto's backend (`src/gsd/triage.ts`). */
   triage?: string;
+  /** `run --mode`: the session mode set after `session/new`. */
+  mode?: string;
+  /** `run --name`: the bridge's display name (`name` is the hc terminal's). */
+  displayName?: string;
+  /** `false`: `run --no-swarm-tools`. */
+  swarmTools?: boolean;
+}
+
+export interface ShepherdFlags {
+  shepherd?: true;
+  gsd?: true;
+  golden?: true;
+  triage?: string;
+}
+
+/** Each flag is an option of the one before it: `--shepherd [--gsd [--golden [--triage SPEC]]]`. */
+export function shepherdFlags(values: {
+  shepherd?: boolean | undefined;
+  gsd?: boolean | undefined;
+  golden?: boolean | undefined;
+  triage?: string | undefined;
+}): ShepherdFlags {
+  const shepherd = values.shepherd === true;
+  const gsd = values.gsd === true;
+  const golden = values.golden === true;
+  if (gsd && !shepherd) throw new Error("--gsd needs --shepherd");
+  if (golden && !gsd) throw new Error("--golden needs --gsd");
+  if (values.triage !== undefined && !golden) throw new Error("--triage needs --golden");
+  return {
+    ...(shepherd ? { shepherd: true } : {}),
+    ...(gsd ? { gsd: true } : {}),
+    ...(golden ? { golden: true } : {}),
+    ...(values.triage !== undefined ? { triage: values.triage } : {}),
+  };
 }
 
 export interface TemplateSpawnOptions extends HcRunOptions {
@@ -95,6 +130,9 @@ export function buildSpawnArgs(opts: SpawnOptions): string[] {
   if (opts.permissions) args.push(`--permissions=${opts.permissions}`);
   if (opts.model) args.push(`--model=${opts.model}`);
   if (opts.effort) args.push(`--effort=${opts.effort}`);
+  if (opts.mode !== undefined) args.push(`--mode=${opts.mode}`);
+  if (opts.displayName !== undefined) args.push(`--name=${opts.displayName}`);
+  if (opts.swarmTools === false) args.push("--no-swarm-tools");
   if (opts.shepherd) args.push("--shepherd");
   if (opts.shepherd && opts.gsd) args.push("--gsd");
   if (opts.shepherd && opts.gsd && opts.golden) args.push("--golden");
@@ -113,12 +151,54 @@ export function buildTemplateArgs(opts: TemplateSpawnOptions): string[] {
   return args;
 }
 
+/**
+ * `spawn <agent> --template NAME` as an ordinary agent spawn: the template's
+ * body, framed, is the first prompt, and its bridge flags are merged under
+ * the caller's (`template.ts`). The template is read on this machine, so
+ * `on` is refused. Throws before anything is started.
+ */
+export async function templateSpawnOptions(
+  opts: SpawnOptions & { template: string },
+): Promise<SpawnOptions> {
+  if (opts.on) {
+    throw new Error(
+      `--template reads the template on this machine; on ${opts.on}, start it with hc run --on ${opts.on} ${opts.template}`,
+    );
+  }
+  const { template, task, shepherd, gsd, golden, triage, permissions, model, effort, ...rest } =
+    opts;
+  const resolved = await resolveTemplate(
+    template,
+    {
+      agent: opts.agent,
+      ...(permissions ? { permissions } : {}),
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+      ...(shepherd ? { shepherd: true } : {}),
+      ...(gsd ? { gsd: true } : {}),
+      ...(golden ? { golden: true } : {}),
+      ...(triage !== undefined ? { triage } : {}),
+    },
+    task,
+  );
+  const { shepherd: s, gsd: g, golden: o, triage: t, ...flags } = resolved.flags;
+  return {
+    ...rest,
+    ...flags,
+    ...shepherdFlags({ shepherd: s, gsd: g, golden: o, triage: t }),
+    task: resolved.task,
+  };
+}
+
 /** Run `hc run --bg --json ... -- herdr-swarm run ...` and pass hc's output through. */
-export async function runSpawn(opts: SpawnOptions): Promise<number> {
+export async function runSpawn(opts: SpawnOptions & { template?: string }): Promise<number> {
   const bin = hcPath();
   if (!bin) throw new Error("hc is not on PATH");
   requireFolder(opts);
-  const args = buildSpawnArgs(opts);
+  const { template, ...plain } = opts;
+  const args = buildSpawnArgs(
+    template !== undefined ? await templateSpawnOptions({ ...plain, template }) : plain,
+  );
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { stdio: ["ignore", "inherit", "inherit"], env: process.env });
     child.on("error", reject);

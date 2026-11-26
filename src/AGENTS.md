@@ -87,7 +87,13 @@
   `hcMachines`, `hcSendUntagged`, the long-lived `hcEvents`), `HcError` with hc's error
   `kind`, and address helpers (`splitAddress`: `machine/tX`).
 - `spawn.ts`: builds `hc run --bg --json` argument lists for agents and
-  templates.
+  templates. It also has `shepherdFlags`, the check of the shepherd
+  flag chain, and `templateSpawnOptions` for `spawn --template`.
+- `template.ts`: `spawn <agent> --template NAME`. It checks the template
+  against `hc templates`, reads its file, merges its `herdr-swarm run`
+  flags under the caller's (`mergeTemplateFlags`) and frames the body
+  plus the task as hc does (`templatePrompt`). It uses `hc.ts`,
+  `paths.ts` and types from `bridge.ts`, and is used by `spawn.ts`.
 - `ctl.ts`: `ctl` argument parsing, endpoint resolution (port label, token
   file), the socket client.
 - `registry.ts`: the built-in agent table, user overrides, PATH lookup with

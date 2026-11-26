@@ -48,7 +48,10 @@
   `--gsd` refused without `--shepherd`; and the event prompt's text,
   `<next>` included.
 - `swarm.test.ts`: the swarm library and `ls` against the fake hc,
-  `command` (untagged send, the input-box probe) included.
+  `command` (untagged send, the input-box probe) included, and the
+  `spawn --template` CLI end to end. `template.test.ts`: the template
+  file, the command parse, the flag merge and the prompt framing,
+  as a unit suite.
 - `mcp.test.ts`: the MCP server through an MCP client over stdio.
   `mcp-shepherd.test.ts`: the same in shepherd mode, as the agent of a
   real `--shepherd` bridge: the tool list, the instructions, the `spawn`

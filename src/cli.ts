@@ -17,7 +17,7 @@ import { nodeRunner } from "./gsd/io.ts";
 import { makeBackend } from "./gsd/triage.ts";
 import { runMcp } from "./mcp.ts";
 import { isOp, OPS_USAGE, runOp } from "./ops.ts";
-import { requireFolder, runSpawn } from "./spawn.ts";
+import { requireFolder, runSpawn, shepherdFlags } from "./spawn.ts";
 import { formatSwarm, listSwarm } from "./swarm.ts";
 import { ensureNodeOnPath } from "./paths.ts";
 import { VERSION } from "./version.ts";
@@ -31,7 +31,7 @@ usage:
   herdr-swarm triage-label [<id> <class>] [--unlabelled] [--cases DIR]     (list the triage cases, or label one)
   herdr-swarm triage-eval --triage SPEC [--cases DIR] [--json]        (score a backend on the labelled cases)
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
-  herdr-swarm spawn <agent> [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd [--gsd [--golden [--triage SPEC]]]]
+  herdr-swarm spawn <agent> [--template NAME] [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd [--gsd [--golden [--triage SPEC]]]]
   herdr-swarm ls [--json] [--all]
   herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu|command <terminal> ... [--json]  (prompt --help)
   herdr-swarm config <terminal> [<id|model|effort> <value>] [--json]            (model, effort, mode of a bridge)
@@ -47,34 +47,6 @@ const SHEPHERD_OPTIONS = {
   golden: { type: "boolean" },
   triage: { type: "string" },
 } as const;
-
-interface ShepherdFlags {
-  shepherd?: true;
-  gsd?: true;
-  golden?: true;
-  triage?: string;
-}
-
-/** Each flag is an option of the one before it: `--shepherd [--gsd [--golden [--triage SPEC]]]`. */
-function shepherdFlags(values: {
-  shepherd?: boolean | undefined;
-  gsd?: boolean | undefined;
-  golden?: boolean | undefined;
-  triage?: string | undefined;
-}): ShepherdFlags {
-  const shepherd = values.shepherd === true;
-  const gsd = values.gsd === true;
-  const golden = values.golden === true;
-  if (gsd && !shepherd) throw new Error("--gsd needs --shepherd");
-  if (golden && !gsd) throw new Error("--golden needs --gsd");
-  if (values.triage !== undefined && !golden) throw new Error("--triage needs --golden");
-  return {
-    ...(shepherd ? { shepherd: true } : {}),
-    ...(gsd ? { gsd: true } : {}),
-    ...(golden ? { golden: true } : {}),
-    ...(values.triage !== undefined ? { triage: values.triage } : {}),
-  };
-}
 
 function permissions(value: string | undefined): Permissions {
   if (value === undefined || value === "bypass") return "bypass";
@@ -210,13 +182,27 @@ async function main(argv: string[]): Promise<number> {
           name: { type: "string" },
           model: { type: "string" },
           effort: { type: "string" },
+          template: { type: "string" },
           ...SHEPHERD_OPTIONS,
         },
       });
       const agent = positionals[0];
       if (!agent || positionals.length > 1) throw new Error("spawn takes exactly one agent name");
+      const template = values.template;
+      if (template === "") throw new Error("--template needs a name");
+      // With a template, the shepherd flags are checked once merged with its own.
+      const shepherd =
+        template !== undefined
+          ? {
+              ...(values.shepherd ? { shepherd: true } : {}),
+              ...(values.gsd ? { gsd: true } : {}),
+              ...(values.golden ? { golden: true } : {}),
+              ...(values.triage !== undefined ? { triage: values.triage } : {}),
+            }
+          : shepherdFlags(values);
       return runSpawn({
         agent,
+        ...(template !== undefined ? { template } : {}),
         ...(values.task !== undefined ? { task: values.task } : {}),
         ...(values.cwd !== undefined ? { cwd: values.cwd } : {}),
         ...(values.permissions !== undefined
@@ -228,7 +214,7 @@ async function main(argv: string[]): Promise<number> {
         ...(values.name !== undefined ? { name: values.name } : {}),
         ...(values.model ? { model: values.model } : {}),
         ...(values.effort ? { effort: values.effort } : {}),
-        ...shepherdFlags(values),
+        ...shepherd,
       });
     }
     default:
