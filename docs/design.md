@@ -496,7 +496,10 @@ wait` would sit out a first turn already running). A template spawn
   pinning that node and the templates (missing ones, and ones that are
   still an earlier shipped version) written with `hc file write --on`. The registry looks for a bare command off PATH in
   `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and node's own
-  directory, here and in the bridge there.
+  directory, here and in the bridge there. A bridge (`run`) also puts
+  node's own directory in front of `PATH` when the `node` found earlier
+  on it fails `node --version`: the adapters are `#!/usr/bin/env node`
+  scripts, and a node that cannot start would abort each of them.
 - Verification: the fake hc simulates one machine (`--on`, prefixed
   addresses, `exec --on`); a real check uses a loopback machine
   (`hc machine add --name loop --via "sh -c" --session swarmtest --temp`,

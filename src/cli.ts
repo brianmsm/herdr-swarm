@@ -83,8 +83,9 @@ function permissions(value: string | undefined): Permissions {
 }
 
 async function main(argv: string[]): Promise<number> {
-  ensureNodeOnPath();
   const [command, ...rest] = argv;
+  // `run` starts the adapters, so there a `node` on PATH must also be one that starts.
+  ensureNodeOnPath(process.env, command === "run");
   switch (command) {
     case undefined:
     case "-h":

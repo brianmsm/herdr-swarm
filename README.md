@@ -116,7 +116,11 @@ mods). `script/install-remote <machine>` does the same on an hc machine
 (see Machines).
 
 The wrapper pins node because hc starts programs with the login-session
-environment, which has no version-manager shims on `PATH`. Run
+environment, which has no version-manager shims on `PATH`. A bridge adds
+that node's directory to the end of the `PATH` its agent gets, or to the
+front when the `node` found earlier on `PATH` cannot start (`node --version`
+fails, as a Homebrew node does after an upgrade removed a library it
+links): the adapters are `#!/usr/bin/env node` scripts. Run
 `script/install` again after switching node versions or editing a mod;
 Herdr does not hot-reload a symlinked mod folder.
 
@@ -170,7 +174,8 @@ chip sets its thought level (`off`, `minimal`, `low`, `medium`, `high`,
 `--bypass` the bridge answers its permission requests. OpenClaw needs
 Node 24.16 or later, but not 25 (26.1 and later are fine), first on
 `PATH`: `openclaw` starts with `#!/usr/bin/env node`, not with the node
-that runs herdr-swarm.
+that runs herdr-swarm (unless the first `node` on `PATH` cannot start; see
+Install).
 
 Hermes Agent (`hermes`, 0.19 or later, from Nous Research) speaks ACP
 itself: the registry runs `hermes acp`. Its installer puts `hermes` in
