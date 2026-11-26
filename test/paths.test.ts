@@ -23,6 +23,15 @@ describe("ensureNodeOnPath", () => {
     return dir;
   }
 
+  /** A directory holding an executable `node` that is this script, run by the running node. */
+  function dirWithNodeScript(script: string): string {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "swarm-node-"));
+    dirs.push(dir);
+    writeFileSync(path.join(dir, "node"), `#!${process.execPath}\n${script}\n`);
+    chmodSync(path.join(dir, "node"), 0o755);
+    return dir;
+  }
+
   it("appends the running node's directory when PATH lacks it", () => {
     const env = { PATH: "/usr/bin:/bin" };
     ensureNodeOnPath(env);
@@ -69,11 +78,19 @@ describe("ensureNodeOnPath", () => {
   });
 
   it("takes a node that does not answer in time as one that cannot start", () => {
-    // It ignores SIGTERM, so only a kill ends it at the deadline.
-    const hung = dirWithNode("trap '' TERM\nexec sleep 20");
+    // The running node as the slow one: no other program has to be there.
+    const quick = dirWithNodeScript("process.exit(0);");
+    expect(nodeStarts(path.join(quick, "node"), undefined, 10_000)).toBe(true);
+
+    // It ignores SIGTERM and would run for a minute, so only a kill ends it at the deadline.
+    const hung = dirWithNodeScript(
+      'process.on("SIGTERM", () => {});\nsetTimeout(() => {}, 60_000);',
+    );
     const began = Date.now();
-    expect(nodeStarts(path.join(hung, "node"), undefined, 200)).toBe(false);
-    expect(Date.now() - began).toBeLessThan(5000);
+    expect(nodeStarts(path.join(hung, "node"), undefined, 500)).toBe(false);
+    const took = Date.now() - began;
+    expect(took).toBeGreaterThanOrEqual(450);
+    expect(took).toBeLessThan(10_000);
   });
 
   it("probes in the folder the agent runs in", () => {
