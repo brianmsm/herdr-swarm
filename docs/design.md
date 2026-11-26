@@ -78,6 +78,14 @@ No human in the loop. Two modes, set per spawn with `--permissions`:
 
 Use `parent` when the agent works in a potentially destructive area.
 
+Claude Code holds a `SendMessage` from another of the user's sessions
+until someone approves it when the two sessions' permission modes differ
+(prompting against bypassing) and `crossSessionInbound` is unset. A
+claude-acp agent in `bypass` runs in `bypassPermissions` and loads the
+user's settings, so `script/install` sets `crossSessionInbound` to
+`"accept"` in `~/.claude/settings.json` while it is unset. A value the
+user chose stays.
+
 ## Phases
 
 1. **ACP in Herdr**: `herdr-swarm run`, `agents`, `ctl`, `spawn`; the
