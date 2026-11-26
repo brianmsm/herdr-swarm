@@ -81,7 +81,12 @@ describe("ensureNodeOnPath", () => {
 
     // The shell ignores SIGTERM from its first line and waits ten seconds for its node, so
     // only a kill ends the probe at the deadline: one that asked it to end would take those ten.
-    const hung = dirWithNode(`trap '' TERM\n${runningNode("setTimeout(() => {}, 10_000)")}`);
+    // The node ends once that shell is gone, so the kill leaves nothing running.
+    const waits =
+      "const shell = process.ppid;" +
+      "setInterval(() => { if (process.ppid !== shell) process.exit(0); }, 100);" +
+      "setTimeout(() => process.exit(0), 10_000);";
+    const hung = dirWithNode(`trap '' TERM\n${runningNode(waits)}`);
     const began = Date.now();
     expect(nodeStarts(path.join(hung, "node"), undefined, 500)).toBe(false);
     const took = Date.now() - began;
