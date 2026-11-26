@@ -128,6 +128,8 @@ async function main(argv: string[]): Promise<number> {
         ...(values["swarm-tools"] !== undefined ? { swarmTools: values["swarm-tools"] } : {}),
         ...shepherdFlags(values),
       };
+      // The bridge starts the adapters: a `node` on PATH must be one that starts in their folder.
+      ensureNodeOnPath(process.env, opts.cwd);
       await runBridge(opts);
       return 0;
     }

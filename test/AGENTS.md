@@ -79,6 +79,8 @@
   end to end: a git checkout with the GSD marker, a stand-in
   `gsd-tools.cjs` in the sandbox home, `inputBoxArgv` as the member.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`, `util`: unit suites.
+- `paths.test.ts`: `ensureNodeOnPath` against shell scripts named `node`
+  in temp dirs: one that starts, one that aborts.
 - `mcp-env.test.ts`: every `HERDR_SWARM_*` variable the source reads is
   passed to the MCP server or listed as not the server's.
 - `mods.test.ts`: the code the mods copy from each other (`Connection`,
