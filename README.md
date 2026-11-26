@@ -118,9 +118,9 @@ mods). `script/install-remote <machine>` does the same on an hc machine
 The wrapper pins node because hc starts programs with the login-session
 environment, which has no version-manager shims on `PATH`. A bridge adds
 that node's directory to the end of the `PATH` its agent gets, or to the
-front when the `node` found earlier on `PATH` cannot start (`node --version`
-fails, as a Homebrew node does after an upgrade removed a library it
-links): the adapters are `#!/usr/bin/env node` scripts. Run
+front when the `node` found earlier on `PATH` cannot start in the agent's
+folder (`node --version` fails or takes over 5 seconds, as a Homebrew node
+does after an upgrade removed a library it links): the adapters are `#!/usr/bin/env node` scripts. Run
 `script/install` again after switching node versions or editing a mod;
 Herdr does not hot-reload a symlinked mod folder.
 

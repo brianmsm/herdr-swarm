@@ -498,7 +498,7 @@ wait` would sit out a first turn already running). A template spawn
   `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and node's own
   directory, here and in the bridge there. A bridge (`run`) also puts
   node's own directory in front of `PATH` when the `node` found earlier
-  on it fails `node --version`: the adapters are `#!/usr/bin/env node`
+  on it fails `node --version` in the agent's folder (5 seconds to answer): the adapters are `#!/usr/bin/env node`
   scripts, and a node that cannot start would abort each of them.
 - Verification: the fake hc simulates one machine (`--on`, prefixed
   addresses, `exec --on`); a real check uses a loopback machine

@@ -113,7 +113,7 @@
   offers (`writeAgentCache`, `readAgentCache`, `cachedValues`):
   `~/.herdr/swarm/agents/<agent>.json`. `paths.ts`: config, remotes, token
   and agent-record paths, and `ensureNodeOnPath`, the running node's
-  directory on `PATH` (in front of a `node` that cannot start, for `run`). `version.ts`. `util.ts`: `errorMessage`,
+  directory on `PATH` (in front of a `node` that cannot start in the agent's folder, for `run`). `version.ts`. `util.ts`: `errorMessage`,
   `toError`, `tokenMatches`, `positiveNumber`, `printJson`, `formatTable`, `tailChars`, `withTimeout`,
   `writePrivateFile` (every token and record this tool writes), `sleep`.
 

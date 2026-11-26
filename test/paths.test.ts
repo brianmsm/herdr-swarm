@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ensureNodeOnPath, nodeStarts } from "../src/paths.ts";
 
 const nodeDir = path.dirname(process.execPath);
+const here = process.cwd();
 
 describe("ensureNodeOnPath", () => {
   const dirs: string[] = [];
@@ -35,7 +36,7 @@ describe("ensureNodeOnPath", () => {
     const env = { PATH: `${other}:/usr/bin` };
     ensureNodeOnPath(env);
     expect(env.PATH).toBe(`${other}:/usr/bin:${nodeDir}`);
-    ensureNodeOnPath(env, true);
+    ensureNodeOnPath(env, here);
     expect(env.PATH).toBe(`${other}:/usr/bin:${nodeDir}`);
   });
 
@@ -44,11 +45,11 @@ describe("ensureNodeOnPath", () => {
     const broken = dirWithNode("kill -ABRT $$");
     expect(nodeStarts(path.join(broken, "node"))).toBe(false);
     const env = { PATH: `${broken}:/usr/bin` };
-    ensureNodeOnPath(env, true);
+    ensureNodeOnPath(env, here);
     expect(env.PATH).toBe(`${nodeDir}:${broken}:/usr/bin`);
 
     const listed = { PATH: `${broken}:${nodeDir}:/usr/bin` };
-    ensureNodeOnPath(listed, true);
+    ensureNodeOnPath(listed, here);
     expect(listed.PATH).toBe(`${nodeDir}:${broken}:/usr/bin`);
   });
 
@@ -57,24 +58,44 @@ describe("ensureNodeOnPath", () => {
       throw new Error("probed");
     };
     const empty: NodeJS.ProcessEnv = {};
-    ensureNodeOnPath(empty, true, never);
+    ensureNodeOnPath(empty, here, never);
     expect(empty.PATH).toBe(nodeDir);
 
     const bare = mkdtempSync(path.join(os.tmpdir(), "swarm-node-"));
     dirs.push(bare);
     const env = { PATH: bare };
-    ensureNodeOnPath(env, true, never);
+    ensureNodeOnPath(env, here, never);
     expect(env.PATH).toBe(`${bare}:${nodeDir}`);
   });
 
   it("takes a node that does not answer in time as one that cannot start", () => {
-    const hung = dirWithNode("exec sleep 30");
-    expect(nodeStarts(path.join(hung, "node"), 200)).toBe(false);
+    // It ignores SIGTERM, so only a kill ends it at the deadline.
+    const hung = dirWithNode("trap '' TERM\nexec sleep 20");
+    const began = Date.now();
+    expect(nodeStarts(path.join(hung, "node"), undefined, 200)).toBe(false);
+    expect(Date.now() - began).toBeLessThan(5000);
+  });
+
+  it("probes in the folder the agent runs in", () => {
+    // As a version manager's shim does: a node only where the folder names one.
+    const shim = dirWithNode("[ -f .node-version ]");
+    const project = mkdtempSync(path.join(os.tmpdir(), "swarm-node-"));
+    const elsewhere = mkdtempSync(path.join(os.tmpdir(), "swarm-node-"));
+    dirs.push(project, elsewhere);
+    writeFileSync(path.join(project, ".node-version"), "24\n");
+
+    const inProject = { PATH: `${shim}:/usr/bin` };
+    ensureNodeOnPath(inProject, project);
+    expect(inProject.PATH).toBe(`${shim}:/usr/bin:${nodeDir}`);
+
+    const outside = { PATH: `${shim}:/usr/bin` };
+    ensureNodeOnPath(outside, elsewhere);
+    expect(outside.PATH).toBe(`${nodeDir}:${shim}:/usr/bin`);
   });
 
   it("does not probe the running node itself", () => {
     const env = { PATH: `${nodeDir}:/usr/bin` };
-    ensureNodeOnPath(env, true, () => {
+    ensureNodeOnPath(env, here, () => {
       throw new Error("probed");
     });
     expect(env.PATH).toBe(`${nodeDir}:/usr/bin`);
