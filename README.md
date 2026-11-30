@@ -190,22 +190,26 @@ the model in its own config. It lists its models as ACP session models
 the `model` option, so `--model zai:glm-5.4` (or just `glm-5.4`) picks
 another for that session. Its modes (`default`,
 `accept_edits`, `dont_ask`) only govern file edits, so none is a bypass,
-and in `--bypass` the bridge answers its permission requests. Hermes denies a permission request nobody answers within 60 seconds, which
+and in `--bypass` the bridge answers its permission requests. Hermes
+denies a permission request nobody answers within 60 seconds, which
 matters under `--permissions parent`.
 
 Kimi Code CLI (`kimi`, 2.8.0 or later, from Moonshot AI) speaks ACP
 itself: the registry runs `kimi acp`. Install the standalone binary with
-`curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash` (it links
-`~/.local/bin/kimi` to `~/.kimi-code/bin/kimi`) or via npm with
-`npm install -g @moonshot-ai/kimi-code`, and log in once with `kimi login`
-(or `kimi acp --login`). The pane's model chip lists every configured model
-(`kimi-code/k3.1-pro`, `kimi-code/k3.1-pro-highspeed`, `kimi-code/k3`, etc.),
-and the effort chip sets `thinking` (`low`, `high`, `max`). Its `yolo` mode
-auto-approves everything, so in `--bypass` the bridge switches to `yolo` at
-session start; in `--permissions parent` it stays in `default` and sends
-permission requests. The swarm tools appear as `mcp__herdr-swarm__<tool>`,
-with a 60 s default tool-call timeout (`tool_timeout_ms` /
-`KIMI_MCP_TOOL_TIMEOUT_MS`).
+`curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash` (it lands in
+`~/.kimi-code/bin` and adds that to `PATH` in your shell config; under hc's
+login-session `PATH`, link `~/.kimi-code/bin/kimi` into `~/.local/bin/kimi`
+or set an absolute `command` in `agents.json`) or via npm with
+`npm install -g @moonshot-ai/kimi-code` (requires Node 22.19 or later), and
+log in once with `kimi login` (or `kimi acp --login`). The pane's model chip
+lists every configured model (`kimi-code/k3.1-pro`,
+`kimi-code/k3.1-pro-highspeed`, `kimi-code/k3`, etc.), and the effort chip
+sets `thinking` (per-model values, e.g. `low`, `high`, `max` on `k3.1-pro`).
+Its `yolo` mode auto-approves tool calls, so in `--bypass` the bridge
+switches to `yolo` at session start; in `--permissions parent` it stays in
+`default` and sends permission requests. The swarm tools appear as
+`mcp__herdr-swarm__<tool>`, with a 60 s default tool-call timeout
+(`tool_timeout_ms` / `KIMI_MCP_TOOL_TIMEOUT_MS`).
 
 ### Coding plans through OpenCode
 
@@ -708,7 +712,7 @@ has no record yet.
 
 Every session the bridge starts gets a stdio MCP server, `herdr-swarm mcp`,
 through `session/new.mcpServers`, so the agent can run other agents as
-sub-agents. Claude Code and Codex see the tools as
+sub-agents. Claude Code, Codex and Kimi Code see the tools as
 `mcp__herdr-swarm__<tool>`; in their bypass modes they run without a
 permission prompt. The `guide` tool tells the agent the rules for the
 tools and what it can spawn: the installed agents (each with the models
@@ -1064,15 +1068,15 @@ Entry fields: `command`, `args`, `env`, `package`, `install`, `bypassMode`,
 `mcp` (`false` keeps the swarm tools out of that agent's sessions),
 `mcpToolTimeout` (seconds the agent lets one MCP tool call run; the swarm
 `wait` then returns `settled: false` before it, as with the built-in
-`codex-acp`, `opencode` and `mimo` entries' 60 and the `hermes` entry's
-300).
+`codex-acp`, `opencode`, `mimo` and `kimi` entries' 60 and the `hermes`
+entry's 300).
 
 Any CLI that speaks ACP on stdio can be an entry: give its command and
-the arguments that start its ACP mode (`kimi acp`, `qwen --acp`,
-`gemini --acp`). The command is looked for on the `PATH` the agent gets
+the arguments that start its ACP mode (`qwen --acp`, `gemini --acp`).
+The command is looked for on the `PATH` the agent gets
 (the entry's `env.PATH` if it sets one), then in Homebrew, `/usr/local/bin`,
 `~/.local/bin` and node's own directory; a CLI installed elsewhere needs
-an absolute `command`. Only the five built-in agents are run against
+an absolute `command`. Only the built-in agents are run against
 this bridge; check a new entry's permissions and `--bypass` behaviour
 before a shepherd depends on it.
 

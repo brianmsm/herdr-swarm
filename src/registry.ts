@@ -107,7 +107,7 @@ export const BUILTIN: Registry = {
     mcpToolTimeout: 300,
   },
   // Kimi Code CLI (Moonshot AI) speaks ACP itself (`kimi acp`). Its `yolo`
-  // mode auto-approves everything; `model` and `thinking` (`thought_level`)
+  // mode auto-approves tool calls; `model` and `thinking` (`thought_level`)
   // are standard config options. Single MCP tool calls time out after 60 s by
   // default (`tool_timeout_ms` / `KIMI_MCP_TOOL_TIMEOUT_MS`).
   kimi: {

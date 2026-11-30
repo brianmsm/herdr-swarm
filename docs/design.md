@@ -218,13 +218,15 @@ needs no `authenticate` once logged in. `session/new` returns `configOptions`
 with `model` (category `model`, e.g. `kimi-code/k3.1-pro`,
 `kimi-code/k3.1-pro-highspeed`, `kimi-code/k3`), `thinking` (category
 `thought_level`: `low`, `high`, `max`) and `mode` (`default`, `plan`,
-`auto`, `yolo`), plus `modes` with the same four entries. `yolo`
-auto-approves everything, so the registry entry sets `bypassMode: "yolo"`;
-`session/set_mode`, `session/set_config_option` (`model` and `thinking`) and
-`session/close` all succeed. It connects the swarm server at `session/new`
-and lists its tools as `mcp__herdr-swarm__<tool>`; a turn on
-`kimi-code/k3.1-pro` with `--effort low` called `mcp__herdr-swarm__guide`
-and a shell command without asking permission. Single MCP tool calls time out
+`auto`, `yolo`), plus `modes` with the same four entries. `yolo` auto-approves tool calls, so the registry entry sets
+`bypassMode: "yolo"`; `session/set_mode`, `session/set_config_option`
+(`model` and `thinking`) and `session/close` all succeed. It connects the
+swarm server at `session/new` and lists its tools as
+`mcp__herdr-swarm__<tool>`; in `yolo` mode (`--permissions bypass`), a turn
+on `kimi-code/k3.1-pro` with `--effort low` called `mcp__herdr-swarm__guide`
+and shell commands (including `rm -rf`) without asking permission, whereas
+in `default` mode (`--permissions parent`) `rm -rf` sends
+`session/request_permission`. Single MCP tool calls time out
 after 60 s by default (`tool_timeout_ms` / `KIMI_MCP_TOOL_TIMEOUT_MS`), so
 `mcpToolTimeout` is 60.
 
@@ -1716,8 +1718,8 @@ configId, value}`; the response is the full list again. The agent
   `model_config` and `collaboration_mode`.
 
 The option id is the agent's own and differs: the effort is `effort` for
-claude-agent-acp, `reasoning_effort` for codex-acp and `thought_level`
-for agy. The category does not differ. So everything that means "the
+claude-agent-acp, `reasoning_effort` for codex-acp, `thought_level` for
+agy and `thinking` for Kimi Code CLI. The category does not differ. So everything that means "the
 model" or "the effort" finds the option by category (`model`,
 `thought_level`) and falls back to the id; the words a person or an agent
 uses are `model` and `effort`. Any other option is reachable by its id.
