@@ -218,10 +218,10 @@ needs no `authenticate` once logged in. `session/new` returns `configOptions`
 with `model` (category `model`, e.g. `kimi-code/k3.1-pro`,
 `kimi-code/k3.1-pro-highspeed`, `kimi-code/k3`), `thinking` (category
 `thought_level`: `low`, `high`, `max`) and `mode` (`default`, `plan`,
-`auto`, `yolo`), plus `modes` with the same four entries. `yolo` auto-approves tool calls, so the registry entry sets
-`bypassMode: "yolo"`; `session/set_mode`, `session/set_config_option`
-(`model` and `thinking`) and `session/close` all succeed. It connects the
-swarm server at `session/new` and lists its tools as
+`auto`, `yolo`), plus `modes` with the same four entries. `yolo`
+auto-approves tool calls, so the registry entry sets `bypassMode: "yolo"`;
+`session/set_mode`, `session/set_config_option` (`model` and `thinking`) and
+`session/close` all succeed. It connects the swarm server at `session/new` and lists its tools as
 `mcp__herdr-swarm__<tool>`; in `yolo` mode (`--permissions bypass`), a turn
 on `kimi-code/k3.1-pro` with `--effort low` called `mcp__herdr-swarm__guide`
 and shell commands (including `rm -rf`) without asking permission, whereas
@@ -1703,8 +1703,8 @@ working on the console without agents.
 ## Model and effort
 
 Which model an agent runs on, and at which effort, is the agent's own
-session setting. ACP has one mechanism for it, which all three registry
-agents use (checked against live sessions on 2026-11-11, SDK 2.4.0):
+session setting. ACP has one mechanism for it, which the original three
+registry agents use (checked against live sessions on 2026-11-11, SDK 2.4.0):
 
 - The `session/new` response carries `configOptions`: a list of options,
   each `{id, name, category?, type: "select"|"boolean", currentValue,
@@ -1719,10 +1719,11 @@ configId, value}`; the response is the full list again. The agent
 
 The option id is the agent's own and differs: the effort is `effort` for
 claude-agent-acp, `reasoning_effort` for codex-acp, `thought_level` for
-agy and `thinking` for Kimi Code CLI. The category does not differ. So everything that means "the
-model" or "the effort" finds the option by category (`model`,
-`thought_level`) and falls back to the id; the words a person or an agent
-uses are `model` and `effort`. Any other option is reachable by its id.
+agy and `thinking` for Kimi Code CLI. The category does not differ. So
+everything that means "the model" or "the effort" finds the option by
+category (`model`, `thought_level`) and falls back to the id; the words a
+person or an agent uses are `model` and `effort`. Any other option is
+reachable by its id.
 
 What follows from that:
 

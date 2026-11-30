@@ -35,7 +35,7 @@ npm install -g opencode-ai                            # OpenCode
 curl -fsSL https://mimo.xiaomi.com/install | bash     # MiMo Code (mimo)
 npm install -g openclaw                               # OpenClaw (needs its Gateway running)
 curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash   # Hermes Agent
-curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash         # Kimi Code CLI (kimi)
+curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash         # Kimi Code CLI (kimi; see Install)
 
 pnpm install
 script/install
