@@ -106,6 +106,19 @@ export const BUILTIN: Registry = {
     install: "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
     mcpToolTimeout: 300,
   },
+  // Kimi Code CLI (Moonshot AI) speaks ACP itself (`kimi acp`). Its `yolo`
+  // mode auto-approves everything; `model` and `thinking` (`thought_level`)
+  // are standard config options. Single MCP tool calls time out after 60 s by
+  // default (`tool_timeout_ms` / `KIMI_MCP_TOOL_TIMEOUT_MS`).
+  kimi: {
+    name: "kimi",
+    command: "kimi",
+    args: ["acp"],
+    package: "@moonshot-ai/kimi-code",
+    install: "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+    bypassMode: "yolo",
+    mcpToolTimeout: 60,
+  },
 };
 
 /** Merge user entries over the built-in table, field by field. `null` removes a field. */

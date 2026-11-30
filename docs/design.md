@@ -84,7 +84,7 @@ Use `parent` when the agent works in a potentially destructive area.
    `acp` mod pane and spawn dialog. Targets: Claude Code
    (`claude-agent-acp`), Codex (`codex-acp`), Antigravity CLI (`agy`),
    OpenCode (`opencode acp`), MiMo Code (`mimo acp`), OpenClaw
-   (`openclaw acp`), Hermes Agent (`hermes acp`).
+   (`openclaw acp`), Hermes Agent (`hermes acp`), Kimi Code CLI (`kimi acp`).
 2. **Interlink**: `herdr-swarm mcp`; swarm board mod; roles as hc
    templates in `~/.config/herdr-core/templates`.
 3. **Bridge out**: `herdr-swarm a2a` server and client; remote machines
@@ -106,8 +106,8 @@ directory), `HOME`, `HERDR_SWARM_CONFIG`, `HERDR_SWARM_REMOTES`,
 `HERDR_SWARM_ORIGIN` and `XDG_CONFIG_HOME` when set.
 The server identifies its own terminal from `HC_TERMINAL_ID`; children it
 starts with `hc run` get that terminal as `parent` automatically. Tools
-appear to Claude and Codex as `mcp__herdr-swarm__<tool>`, to OpenCode and
-MiMo Code as `herdr-swarm_<tool>`, to Hermes Agent as
+appear to Claude, Codex and Kimi Code as `mcp__herdr-swarm__<tool>`, to
+OpenCode and MiMo Code as `herdr-swarm_<tool>`, to Hermes Agent as
 `mcp__herdr_swarm__<tool>`. OpenClaw gets none (below).
 
 OpenCode 1.17.13, checked on 2026-11-13 over ACP with the server injected
@@ -208,6 +208,25 @@ server, `session/new` returns modes `off`, `minimal`, `low`, `medium`,
 is no model option. A prompt reaches the Gateway's agent prefixed with
 `[Working directory: <cwd>]` (`--no-prefix-cwd` drops it). The package
 requires Node `>=24.16.0 <25 || >=26.1.0`.
+
+Kimi Code CLI 2.8.0 (`kimi acp`, Moonshot AI), checked on 2026-11-29 over
+ACP with the server injected as above: `initialize` answers as `Kimi Code
+CLI` with `loadSession`, `list`, `resume`, `close`, `delete` and `fork`, and
+`mcpCapabilities` with `http` and `sse` true; it advertises a terminal
+`authMethods` entry (`kimi login` / `kimi acp --login`), and `session/new`
+needs no `authenticate` once logged in. `session/new` returns `configOptions`
+with `model` (category `model`, e.g. `kimi-code/k3.1-pro`,
+`kimi-code/k3.1-pro-highspeed`, `kimi-code/k3`), `thinking` (category
+`thought_level`: `low`, `high`, `max`) and `mode` (`default`, `plan`,
+`auto`, `yolo`), plus `modes` with the same four entries. `yolo`
+auto-approves everything, so the registry entry sets `bypassMode: "yolo"`;
+`session/set_mode`, `session/set_config_option` (`model` and `thinking`) and
+`session/close` all succeed. It connects the swarm server at `session/new`
+and lists its tools as `mcp__herdr-swarm__<tool>`; a turn on
+`kimi-code/k3.1-pro` with `--effort low` called `mcp__herdr-swarm__guide`
+and a shell command without asking permission. Single MCP tool calls time out
+after 60 s by default (`tool_timeout_ms` / `KIMI_MCP_TOOL_TIMEOUT_MS`), so
+`mcpToolTimeout` is 60.
 
 | Tool                | Input                                                                                           | Result                                                                                     |
 | ------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |

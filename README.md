@@ -35,6 +35,7 @@ npm install -g opencode-ai                            # OpenCode
 curl -fsSL https://mimo.xiaomi.com/install | bash     # MiMo Code (mimo)
 npm install -g openclaw                               # OpenClaw (needs its Gateway running)
 curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash   # Hermes Agent
+curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash         # Kimi Code CLI (kimi)
 
 pnpm install
 script/install
@@ -189,9 +190,22 @@ the model in its own config. It lists its models as ACP session models
 the `model` option, so `--model zai:glm-5.4` (or just `glm-5.4`) picks
 another for that session. Its modes (`default`,
 `accept_edits`, `dont_ask`) only govern file edits, so none is a bypass,
-and in `--bypass` the bridge answers its permission requests. Hermes
-denies a permission request nobody answers within 60 seconds, which
+and in `--bypass` the bridge answers its permission requests. Hermes denies a permission request nobody answers within 60 seconds, which
 matters under `--permissions parent`.
+
+Kimi Code CLI (`kimi`, 2.8.0 or later, from Moonshot AI) speaks ACP
+itself: the registry runs `kimi acp`. Install the standalone binary with
+`curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash` (it links
+`~/.local/bin/kimi` to `~/.kimi-code/bin/kimi`) or via npm with
+`npm install -g @moonshot-ai/kimi-code`, and log in once with `kimi login`
+(or `kimi acp --login`). The pane's model chip lists every configured model
+(`kimi-code/k3.1-pro`, `kimi-code/k3.1-pro-highspeed`, `kimi-code/k3`, etc.),
+and the effort chip sets `thinking` (`low`, `high`, `max`). Its `yolo` mode
+auto-approves everything, so in `--bypass` the bridge switches to `yolo` at
+session start; in `--permissions parent` it stays in `default` and sends
+permission requests. The swarm tools appear as `mcp__herdr-swarm__<tool>`,
+with a 60 s default tool-call timeout (`tool_timeout_ms` /
+`KIMI_MCP_TOOL_TIMEOUT_MS`).
 
 ### Coding plans through OpenCode
 
@@ -647,8 +661,8 @@ agent asks for permission:
 - `bypass` (default): answer `allow_always` when offered, else
   `allow_once`. At session start the bridge switches the agent to its own
   bypass mode when the registry names one (`bypassPermissions` for Claude,
-  `agent-full-access` for Codex). Antigravity, OpenCode, MiMo Code,
-  OpenClaw and Hermes have no such mode; the bridge answers their
+  `agent-full-access` for Codex, `yolo` for Kimi Code). Antigravity, OpenCode,
+  MiMo Code, OpenClaw and Hermes have no such mode; the bridge answers their
   permission requests one by one.
 - `parent`: hold the request, report `state=blocked:kind=permission` and
   notify socket clients with `permission.request`. Something must answer
@@ -1026,7 +1040,7 @@ changes; a template you edited is left as it is.
 ## Registry
 
 Built-in agents: `claude-acp`, `codex-acp`, `agy`, `opencode`, `mimo`,
-`openclaw`, `hermes`. Override or add
+`openclaw`, `hermes`, `kimi`. Override or add
 entries in `~/.config/herdr-swarm/agents.json` (or the file named by
 `HERDR_SWARM_CONFIG`; `XDG_CONFIG_HOME` is honoured). Fields merge over the
 built-in entry; `null` removes a field.
