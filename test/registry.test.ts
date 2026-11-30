@@ -77,6 +77,12 @@ describe("registry", () => {
     expect(BUILTIN.hermes?.bypassMode).toBeUndefined();
     expect(BUILTIN.hermes?.mcpToolTimeout).toBe(300);
     expect(BUILTIN.hermes?.package).toBeUndefined();
+    // Kimi Code CLI: `kimi acp`, `yolo` bypass mode, 60 s per MCP tool call.
+    expect(BUILTIN.kimi?.command).toBe("kimi");
+    expect(BUILTIN.kimi?.args).toEqual(["acp"]);
+    expect(BUILTIN.kimi?.bypassMode).toBe("yolo");
+    expect(BUILTIN.kimi?.mcpToolTimeout).toBe(60);
+    expect(BUILTIN.kimi?.package).toBe("@moonshot-ai/kimi-code");
   });
 
   describe("user file", () => {
