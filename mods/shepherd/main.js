@@ -1231,7 +1231,7 @@ export default class Shepherd extends View {
         .items_start()
         .child(div().text_color(t.foreground).child("No shepherd is running."))
         .child(div().text_size(11.5).text_color(t.dim).child("A shepherd is an agent that runs other agents toward a goal. Start one from the spawn dialog, or run `herdr-swarm spawn <agent> --shepherd --task \"<goal>\"` in a terminal."))
-        .child(this.button("shepherd-start", "Start shepherd", t, () => openOverlay({ mod: "acp-new", kind: "dialog", width: 520, height: 454, props: { shepherd: true } }), "primary"));
+        .child(this.button("shepherd-start", "Start shepherd", t, () => openOverlay({ mod: "acp-new", kind: "dialog", width: 520, height: 560, props: { shepherd: true } }), "primary"));
     }
     return v_flex()
       .id("shepherd-picker")

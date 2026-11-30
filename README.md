@@ -279,7 +279,10 @@ the vendor's call.
   `--shepherd`). A folder that is not there yet is created. Model and Effort list what the chosen agent offered at
   its last start and default to "agent default", which passes nothing;
   an agent that has not run here yet has no selectors, only a line saying
-  they appear after its first run. Open it with
+  they appear after its first run. The Model and Effort pickers have a
+  filter box for searching long lists (such as OpenRouter's hundreds of
+  models) by name, id, group or description; Esc clears the filter, then
+  closes the picker, then the dialog. Open it with
   `herdr-app do mod.open --name acp-new`, or bind a key.
 - `mods/swarm`: the swarm board, a side panel built on Herdr's live
   `terminals()`: the swarm as a tree (bridges, their sub-agents, template

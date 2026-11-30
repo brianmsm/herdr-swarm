@@ -103,6 +103,8 @@ export default class AcpNew extends View {
     this.effort = null;
     /** @type {Pick | null} */
     this.choosing = null; // the selector whose values take the list's place
+    this.filter = ""; // what is typed in the value picker's filter box
+    this.filterFocused = false;
     this.error = "";
     const tab = focused()?.tab;
     const cwd = panes().find((p) => p.tab === tab && p.cwd)?.cwd || spaces().find((s) => s.active)?.folder || home();
@@ -127,6 +129,21 @@ export default class AcpNew extends View {
       cx.notify();
     });
     this.folder.on("submit", (_e, cx) => this.spawn(cx));
+    // One filter box shared by the Model and Effort pickers: many agents
+    // (OpenRouter) offer hundreds of values, so the list must be searchable.
+    this.values = InputState.new({ placeholder: "Filter values…" });
+    this.values.on("change", (_e, cx) => {
+      this.filter = this.values.value().trim().toLowerCase();
+      cx.notify();
+    });
+    this.values.on("focus", (_e, cx) => {
+      this.filterFocused = true;
+      cx.notify();
+    });
+    this.values.on("blur", (_e, cx) => {
+      this.filterFocused = false;
+      cx.notify();
+    });
     this.handle = cx.focus_handle();
     this.task.focus();
     cx.timer.after(600, () => this.task.focus());
@@ -204,11 +221,17 @@ export default class AcpNew extends View {
    */
   key(e, cx) {
     if (e.key === "escape") {
-      // First out of an open list of values, then out of the dialog.
-      if (this.choosing) {
+      // Clear a filter, then leave an open list, then leave the dialog.
+      if (this.choosing && this.filter) {
+        this.filter = "";
+        this.values.set_value("");
+        this.values.focus();
+      } else if (this.choosing) {
         this.choosing = null;
-        cx.notify();
+        this.filter = "";
+        this.values.set_value("");
       } else this.close();
+      cx.notify();
       return cx.stop_propagation();
     }
     if (e.key === "enter" && (e.modifiers.platform || e.modifiers.control)) {
@@ -369,6 +392,12 @@ export default class AcpNew extends View {
           .hover((h) => h.bg(t.hover))
           .on_click((_e, cx) => {
             this.choosing = on ? null : key;
+            this.filter = "";
+            this.values.set_value("");
+            if (this.choosing) {
+              this.values.focus();
+              cx.timer.after(80, () => this.values.focus());
+            }
             cx.notify();
           })
           .child(div().flex_none().text_size(11.5).text_color(t.dim).child(LABEL[key]))
@@ -380,7 +409,8 @@ export default class AcpNew extends View {
 
   /**
    * The values of the open selector, in the agent list's place: "agent
-   * default" first, then what the agent offered. A click chooses and closes.
+   * default" first, then what the agent offered. A filter box keeps long
+   * lists (OpenRouter has hundreds) searchable; a click chooses and closes.
    * @param {Theme} t
    * @param {Pick} key
    */
@@ -388,43 +418,72 @@ export default class AcpNew extends View {
     const option = this.option(key);
     const value = key === "model" ? this.model : this.effort;
     /** @type {{ value: string | null, name: string, description?: string, group?: string }[]} */
-    const values = [{ value: null, name: "agent default", description: `whatever ${this.agent} starts on` }, ...option.options];
+    const all = [{ value: null, name: "agent default", description: `whatever ${this.agent} starts on` }, ...option.options];
+    // "agent default" stays reachable only while it matches; otherwise the
+    // filter shows exactly the values that contain what was typed.
+    const values = this.filter ? all.filter((v) => `${v.name} ${v.value} ${v.group ?? ""} ${v.description ?? ""}`.toLowerCase().includes(this.filter)) : all;
     /** @type {string | undefined} */
     let group;
     return v_flex()
       .id("acp-new-values")
       .flex_1()
       .min_h(0)
-      .overflow_y_scrollbar()
       .gap(1)
-      .children(
-        values.flatMap((v, i) => {
-          const on = value === v.value;
-          const row = h_flex()
-            .id(`acp-new-value-${i}`)
-            .h(26)
-            .flex_none()
-            .px(8)
-            .gap(8)
-            .items_center()
-            .rounded(6)
-            .when(on, (el) => el.bg(t.selected))
-            .cursor_pointer()
-            .hover((h) => h.bg(t.hover))
-            .on_click((_e, cx) => {
-              if (key === "model") this.model = v.value;
-              else this.effort = v.value;
-              this.choosing = null;
-              cx.notify();
-            })
-            .child(div().w(12).flex_none().text_color(t.accent).child(on ? "●" : ""))
-            .child(div().flex_none().text_color(v.value === null ? t.muted : t.foreground).child(v.name ?? v.value))
-            .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(v.description ?? ""));
-          // The agent's own grouping, as a heading where the group changes.
-          if (v.group === group) return [row];
-          group = v.group;
-          return v.group ? [div().flex_none().px(8).pt(4).text_size(10.5).text_color(t.dim).child(v.group), row] : [row];
-        }),
+      .child(
+        div()
+          .id("acp-new-filter")
+          .h(26)
+          .flex_none()
+          .px(8)
+          .flex()
+          .items_center()
+          .rounded(6)
+          .border_1()
+          .border_color(this.filterFocused ? t.accent : t.input)
+          .bg(t.background)
+          .cursor_text()
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .child(Input.new(this.values).h_full().w_full().text_size(12).text_color(t.foreground)),
+      )
+      .when(!values.length, (el) => el.child(div().flex_none().px(8).py(6).text_size(11.5).text_color(t.dim).child("No values match.")))
+      .child(
+        v_flex()
+          .id("acp-new-value-list")
+          .flex_1()
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .gap(1)
+          .children(
+            values.flatMap((v, i) => {
+              const on = value === v.value;
+              const row = h_flex()
+                .id(`acp-new-value-${i}`)
+                .h(26)
+                .flex_none()
+                .px(8)
+                .gap(8)
+                .items_center()
+                .rounded(6)
+                .when(on, (el) => el.bg(t.selected))
+                .cursor_pointer()
+                .hover((h) => h.bg(t.hover))
+                .on_click((_e, cx) => {
+                  if (key === "model") this.model = v.value;
+                  else this.effort = v.value;
+                  this.choosing = null;
+                  this.filter = "";
+                  this.values.set_value("");
+                  cx.notify();
+                })
+                .child(div().w(12).flex_none().text_color(t.accent).child(on ? "●" : ""))
+                .child(div().flex_none().text_color(v.value === null ? t.muted : t.foreground).child(v.name ?? v.value))
+                .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(v.description ?? ""));
+              // The agent's own grouping, as a heading where the group changes.
+              if (v.group === group) return [row];
+              group = v.group;
+              return v.group ? [div().flex_none().px(8).pt(4).text_size(10.5).text_color(t.dim).child(v.group), row] : [row];
+            }),
+          ),
       );
   }
 
@@ -483,7 +542,11 @@ export default class AcpNew extends View {
         ),
       )
       .when(Boolean(this.failure), (el) => el.child(div().px(8).py(6).rounded(7).bg(t.raised).text_size(11.5).text_color(t.blocked).child(`herdr-swarm agents --json failed: ${this.failure}`)))
-      .child(div().h(this.agents ? Math.min(5, this.agents.length) * 27 + 4 : 30).flex_none().flex().child((choosing ? this.valueList(t, choosing) : this.agentList(t)).w_full()))
+      .child(
+        choosing
+          ? div().flex_1().min_h(120).flex().child(this.valueList(t, choosing).w_full())
+          : div().h(this.agents ? Math.min(5, this.agents.length) * 27 + 4 : 30).flex_none().flex().child(this.agentList(t).w_full()),
+      )
       .child(this.selectors(t))
       .child(this.field(t, "Task"))
       .child(box(this.taskFocused).flex_none().px(8).py(4).child(Textarea.new(this.task).w_full().text_size(12.5).text_color(t.foreground)))
@@ -507,9 +570,10 @@ export default class AcpNew extends View {
           ),
       )
       .when(Boolean(this.error), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(this.error)))
-      .child(div().flex_1())
+      .child(div().flex_1().min_h(choosing ? 0 : 8))
       .child(
         h_flex()
+          .flex_none()
           .items_center()
           .gap(8)
           .child(this.shepherdSwitch(t))
