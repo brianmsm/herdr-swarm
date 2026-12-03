@@ -273,13 +273,21 @@ the vendor's call.
   a running bridge;
   `{ spawn: { agent, task?, permissions?, cwd?, shepherd?, model?, effort? } }`
   starts one in the pane's own tab, with `--shepherd` when `shepherd` is
-  true and `--model` and `--effort` when those are given.
+  true and `--model` and `--effort` when those are given. In a space on
+  another machine the bridge starts on that machine, and the pane reaches
+  it through `herdr-swarm tunnel`, which it starts in a terminal here
+  (`{ terminal: "lab/t9" }` attaches the same way). That needs
+  herdr-swarm on both machines and a machine hc reaches with ssh (see
+  Machines).
 - `mods/acp-new`: the spawn dialog (agent, model, effort, task,
   permissions, folder, and a Shepherd switch that starts the agent with
   `--shepherd`). A folder that is not there yet is created. Model and Effort list what the chosen agent offered at
   its last start and default to "agent default", which passes nothing;
   an agent that has not run here yet has no selectors, only a line saying
-  they appear after its first run. Open it with
+  they appear after its first run. Opened from a space on another
+  machine, it lists that machine's agents and their records, the folder
+  is a folder there (the field says "Folder on <machine>"), and the mock
+  is not offered. Open it with
   `herdr-app do mod.open --name acp-new`, or bind a key.
 - `mods/swarm`: the swarm board, a side panel built on Herdr's live
   `terminals()`: the swarm as a tree (bridges, their sub-agents, template
@@ -674,6 +682,28 @@ terminals of its own machine and of the machines hc has added there
 machine (`lab/t7`) is handed terminals of that machine only. Pause and
 resume go through `ctl`.
 
+### `herdr-swarm tunnel <machine>/<terminal>`
+
+A loopback port on this machine that is the socket of a bridge on
+another one, for a client that must stream (the `acp` pane starts it;
+see Machines). It finds the machine's ssh destination in `hc machine
+ls`, waits for the bridge's port label, copies the bridge's token to a
+token file here, and passes each connection through `ssh -o
+BatchMode=yes -W 127.0.0.1:<port> -- <target>`. It prints one JSON line
+when it listens:
+
+```json
+{ "tunnel": "lab/t7", "port": 51234, "tokenFile": "/Users/me/.herdr/swarm/t12.token", "terminal": "t12" }
+```
+
+In an hc terminal it labels that terminal `herdr.swarm.tunnel=lab/t7`
+and `herdr.swarm.tunnel.port=51234`, and the token file is that
+terminal's; outside one, `terminal` is null and the file is named by
+its pid. It exits 0 when the bridge's terminal ends or on a signal, and
+removes the token file. A machine added with `hc machine add --via` is
+refused: ssh cannot forward a port through a command. ssh must log in
+without asking (keys or an agent), as it does for hc.
+
 ### `herdr-swarm mcp`
 
 The swarm tools server on stdio (see Swarm tools). The bridge starts it for
@@ -943,6 +973,13 @@ machine, `hc exec --on <m> --json --timeout <s> -- herdr-swarm <op> tX
 --json`, and reading the JSON. `wait` runs in slices under hc's 600 s
 exec cap until your timeout. Readiness after a spawn comes from `hc get`
 (the port label, then the first status report).
+
+The `acp` pane needs the bridge's socket itself, for the transcript as
+it is written. In a space on another machine it starts `herdr-swarm
+tunnel <machine>/tX` here: a loopback port whose connections go to the
+bridge's port through `ssh -W` to the machine's ssh destination. The
+tunnel ends with the bridge. Machines added with `--via` have no
+tunnel, so no pane; the commands above still drive their bridges.
 
 Put herdr-swarm there first:
 

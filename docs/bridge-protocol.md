@@ -48,6 +48,19 @@ A shepherd also sets one label on other terminals:
 | ---------------------- | -------------------------------------------------------- |
 | `herdr.swarm.shepherd` | on an adopted member: its shepherd. `t7` on a terminal of the shepherd's machine, `t7@<origin>` (origin: the shepherd's host name) on a terminal of another machine |
 
+`herdr-swarm tunnel <machine>/<tX>` is not a bridge and sets none of the
+labels above. It sets two on its own terminal, which is on this machine:
+
+| Label                      | Value                                                        |
+| -------------------------- | ------------------------------------------------------------ |
+| `herdr.swarm.tunnel`       | the bridge it reaches, `<machine>/<tX>`                      |
+| `herdr.swarm.tunnel.port`  | the loopback port here that is that bridge's socket          |
+
+A client connects to that port as to a local bridge and says `hello`
+with the bridge's token, which the tunnel wrote to its own terminal's
+token file (`~/.herdr/swarm/<tunnel terminal>.token`). Both labels are
+stale once the tunnel's terminal is not live.
+
 `herdr.swarm.shepherd` is stale when the terminal it names is not live or
 does not carry `herdr.swarm.role=shepherd` (a shepherd that was killed
 with SIGKILL could not remove it). Every reader treats a stale label as

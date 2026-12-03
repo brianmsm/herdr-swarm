@@ -3,6 +3,7 @@
 //
 // Props, one of:
 //   { terminal: "t9" }                      attach to the bridge in that terminal
+//                                           ("lab/t9": on that machine, through a tunnel)
 //   { spawn: { agent, task?, permissions?: "bypass" | "parent", cwd?, shepherd?, model?, effort? } }
 //                                           start a bridge in this tab, then attach;
 //                                           `shepherd: true` starts it with --shepherd,
@@ -10,10 +11,16 @@
 //
 // The bridge's terminal is adopted by Herdr (labels herdr.space/herdr.tab) and
 // gets its own pane beside this one; its pane closes when the bridge exits.
+//
+// In a space on another machine the bridge starts there (`hc run --on`). Its
+// socket is on that machine's loopback, so the pane starts `herdr-swarm
+// tunnel <machine>/tX` in a terminal here and connects through it: the port
+// in that terminal's `herdr.swarm.tunnel.port` label, the token in its token
+// file. `this.address` stays the bridge's; `this.tunnel` is the tunnel's.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, EditorState, Editor, Popover, Scrollbar, ScrollHandle } from "gpui-base";
-import { terminals, focused, panes, theme, props, hc, exec, home, readTextFile, shared, setShared, nextCommand, settings, run } from "herdr";
+import { terminals, focused, panes, spaces, theme, props, hc, exec, home, readTextFile, shared, setShared, nextCommand, settings, run } from "herdr";
 import { Connection, Model, textOf, diffLines, eventSummary, configOption, hcTrouble } from "./bridge.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
@@ -42,7 +49,7 @@ import { Connection, Model, textOf, diffLines, eventSummary, configOption, hcTro
 /** @typedef {{ agent: string, task?: string, permissions?: "bypass" | "parent", cwd?: string, shepherd?: boolean, model?: string, effort?: string }} SpawnSpec */
 /** @typedef {{ terminal?: string, spawn?: SpawnSpec }} Props */
 /** This copy's record in localStorage (`mine()`). */
-/** @typedef {{ space?: string, tab?: string, address?: string | null, closed?: boolean }} Mine */
+/** @typedef {{ space?: string, tab?: string, address?: string | null, closed?: boolean, tunnel?: string | null }} Mine */
 /** @typedef {"starting" | "spawning" | "waiting" | "connecting" | "reconnecting" | "connected" | "ended" | "error"} Phase */
 /** A line of the transcript. */
 /** @typedef {{ key: string, kind: "item", item: Item } | { key: string, kind: "plan", turn: number } | { key: string, kind: "working" }} Row */
@@ -89,9 +96,34 @@ const PLAN_MARK = { completed: "✓", in_progress: "◐", pending: "○" };
 const WORD = { working: "working", blocked: "needs you", done: "done", idle: "idle", error: "error" };
 // An event card opened shows this many lines of the prompt at most.
 const EVENT_LINES = 200;
-// "~" and "~/x" as the user's home.
-/** @param {string | null | undefined} path */
-const expand = (path) => String(path ?? "").replace(/^~(?=\/|$)/, home());
+// How long a tunnel just started may be missing from terminals() before it counts as gone.
+const TUNNEL_SHOWS_MS = 10000;
+// This many tunnels in a row that ended under a live bridge, and the pane stops starting them.
+const TUNNEL_TRIES = 3;
+// How often the pane looks for a tunnel's port label while the tunnel starts.
+const TUNNEL_POLL_MS = 500;
+/**
+ * "~" and "~/x" as a home folder: this computer's, or the machine's.
+ * @param {string | null | undefined} path
+ * @param {string} at
+ */
+const expand = (path, at) => String(path ?? "").replace(/^~(?=\/|$)/, at);
+/**
+ * The machine of "lab/t9" or "lab/<space id>"; null for an id of this computer.
+ * @param {string | null | undefined} id
+ * @returns {string | null}
+ */
+const machineOf = (id) => {
+  const text = String(id ?? "");
+  const slash = text.indexOf("/");
+  return slash > 0 ? text.slice(0, slash) : null;
+};
+/**
+ * A space or tab id as labels on its machine carry it: without the "<machine>/" prefix.
+ * @param {string} id
+ * @param {string | null} machine
+ */
+const bare = (id, machine) => (machine && id.startsWith(`${machine}/`) ? id.slice(machine.length + 1) : id);
 
 /**
  * A text area's Enter writes a line break at the cursor before it says "submit":
@@ -124,6 +156,11 @@ export default class Acp extends View {
     this.error = null; // the pane's own trouble; the bridge's is model.state.error
     /** @type {string | null} */
     this.address = props()?.terminal ?? null;
+    /** @type {string | null} */
+    this.tunnel = null; // a remote bridge: the terminal here that runs `herdr-swarm tunnel`
+    this.tunnelAt = 0; // when this pane started it
+    this.tunnelFails = 0; // tunnels in a row that ended under a live bridge
+    this.tunnelStarting = false;
     /** @type {string | null} */
     this.agent = props()?.spawn?.agent ?? null;
     /** @type {string | null} */
@@ -218,12 +255,16 @@ export default class Acp extends View {
       const mine = this.mine();
       if (mine?.tab) this.remember({ ...mine, address, closed: true });
       if (address) await hc(["kill", address]);
+      await this.endTunnel();
       this.phase = "ended";
       return cx.notify();
     }
     if (this.phase === "ended") return cx.notify();
     this.phase = "waiting";
     cx.notify();
+    // A bridge on another machine: its tunnel starts now and waits for the port itself.
+    // What goes wrong here is met again, and shown, by the connect loop.
+    if (machineOf(this.address) && (this.term()?.state ?? "live") === "live") await this.ensureTunnel().catch(() => {});
     // The port label appears a moment after the terminal starts.
     let ticks = 0;
     // Each start ends its own timer, whatever `this.poll` holds by then.
@@ -295,6 +336,7 @@ export default class Acp extends View {
   async spawn(spec, cx) {
     const mine = this.mine();
     if (mine?.tab) this.spawnKey = `acp:${mine.tab}`;
+    if (mine?.tunnel) this.tunnel = mine.tunnel;
     if (mine?.closed) {
       this.address = mine.address ?? null;
       this.phase = "ended";
@@ -310,16 +352,22 @@ export default class Acp extends View {
     }
     const { space, tab } = mine?.tab ? { space: mine.space, tab: mine.tab } : await this.ownTab(cx);
     if (!space || !tab) throw new Error("No focused tab to start the agent in.");
-    if (space.includes("/") || tab.includes("/")) throw new Error("remote spaces: phase 3");
+    // The machine the space lives on (null: this computer); the bridge runs there.
+    const machine = spaces().find((s) => s.id === space)?.machine ?? machineOf(space);
+    // The mock is a file of the repo on this computer; another machine has none to run.
+    if (machine && spec.agent === "mock") throw new Error(`The mock runs on this computer only, and this space is on ${machine}: pick an agent, or open the dialog from a space here.`);
     this.spawnKey = `acp:${tab}`;
     this.phase = "spawning";
     cx.notify();
-    const cwd = expand(spec.cwd || panes().find((p) => p.tab === tab && p.cwd)?.cwd || home());
+    const on = machine ? { on: machine } : undefined;
+    const typed = spec.cwd || panes().find((p) => p.tab === tab && p.cwd)?.cwd;
+    // The machine's home is asked for only when the folder needs it.
+    const cwd = machine ? (typed && !/^~(?=\/|$)/.test(typed) ? typed : expand(typed || "~", await this.homeOn(machine))) : expand(typed || home(), home());
     // A folder typed into the dialog that is not there yet is made: hc reports
     // a missing folder as `cannot start "herdr-swarm"`, which names the wrong thing.
     if (spec.cwd) {
-      const made = await exec("mkdir", ["-p", cwd]);
-      if (made.code !== 0) throw new Error(`Cannot use folder ${cwd}: ${(made.stderr || "mkdir failed").trim()}`);
+      const made = await exec("mkdir", ["-p", cwd], on);
+      if (made.code !== 0) throw new Error(`Cannot use folder ${cwd}${machine ? ` on ${machine}` : ""}: ${(made.stderr || "mkdir failed").trim()}`);
     }
     const mode = spec.permissions === "parent" ? "parent" : "bypass";
     // `--flag=value`: a task that starts with "-" must not look like a flag.
@@ -334,7 +382,8 @@ export default class Acp extends View {
       spec.agent === "mock"
         ? ["zsh", "-lic", 'exec node "$@"', "zsh", `${repo}/${MOCK}`, `--permissions=${mode}`, ...picked, ...shepherd, ...task]
         : ["herdr-swarm", "run", spec.agent, `--permissions=${mode}`, ...picked, ...shepherd, ...task];
-    const r = await hc(["run", "--bg", "--json", "--label", `herdr.space=${space}`, "--label", `herdr.tab=${tab}`, `--cwd=${cwd}`, "--", ...cmd]);
+    // Labels on a machine carry that machine's own ids; the address comes back as `<machine>/tX`.
+    const r = await hc(["run", ...(machine ? ["--on", machine] : []), "--bg", "--json", "--label", `herdr.space=${bare(space, machine)}`, "--label", `herdr.tab=${bare(tab, machine)}`, `--cwd=${cwd}`, "--", ...cmd]);
     if (r.code !== 0) throw new Error(hcTrouble(r.stderr || r.stdout));
     const address = /** @type {{ address?: string }} */ (JSON.parse(r.stdout)).address;
     if (!address) throw new Error(`hc run gave no address: ${r.stdout.trim()}`);
@@ -342,6 +391,88 @@ export default class Acp extends View {
     // A fresh agent: the person came here to type.
     this.input.focus();
     return address;
+  }
+
+  /**
+   * The home folder on a machine.
+   * @param {string} machine
+   * @returns {Promise<string>}
+   */
+  async homeOn(machine) {
+    const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on: machine });
+    const there = r.code === 0 ? r.stdout.trim() : "";
+    if (!there) throw new Error(`Cannot find the home folder on ${machine}: ${(r.stderr || `sh exited ${r.code}`).trim()}`);
+    return there;
+  }
+
+  // ---- the tunnel to a bridge on another machine ---------------------------
+
+  /**
+   * The live tunnel terminal to this pane's bridge, or null while one starts
+   * (it is started here when there is none). Throws once TUNNEL_TRIES
+   * tunnels in a row have ended under a live bridge, with what the last one
+   * printed: a machine reached through a command, an ssh that cannot log in.
+   * @returns {Promise<Terminal | null>}
+   */
+  async ensureTunnel() {
+    const list = /** @type {Terminal[]} */ (/** @type {unknown} */ (terminals()));
+    /** @type {Terminal | null} */
+    let t = this.tunnel ? (list.find((k) => k.address === this.tunnel) ?? null) : null;
+    // Just started: terminals() has not caught up.
+    if (this.tunnel && !t && Date.now() - this.tunnelAt < TUNNEL_SHOWS_MS) return null;
+    const gone = t && t.state !== "live" ? t : null;
+    if (gone) t = null;
+    // A remembered address that now names some other terminal (the core started again).
+    if (t && !this.tunnelAt && t.labels?.["herdr.swarm.tunnel"] !== this.address) t = null;
+    // Another pane's tunnel to the same bridge, or this pane's from before a reload.
+    if (!t) t = list.find((k) => k.state === "live" && k.labels?.["herdr.swarm.tunnel"] === this.address) ?? null;
+    if (t) {
+      if (this.tunnel !== t.address) this.keepTunnel(t.address);
+      return t;
+    }
+    if (this.tunnelStarting) return null;
+    if (gone && this.tunnel === gone.address && ++this.tunnelFails >= TUNNEL_TRIES) throw new Error(await this.tunnelTrouble(gone.address));
+    this.tunnelStarting = true;
+    try {
+      const r = await hc(["run", "--bg", "--json", "--", "herdr-swarm", "tunnel", String(this.address)]);
+      if (r.code !== 0) throw new Error(`tunnel: ${hcTrouble(r.stderr || r.stdout)}`);
+      const address = /** @type {{ address?: string }} */ (JSON.parse(r.stdout)).address;
+      if (!address) throw new Error(`hc run gave no address for the tunnel: ${r.stdout.trim()}`);
+      this.tunnelAt = Date.now();
+      this.keepTunnel(address);
+    } finally {
+      this.tunnelStarting = false;
+    }
+    return null;
+  }
+
+  /**
+   * Remember the tunnel with the bridge, so a reload finds it again.
+   * @param {string} address
+   */
+  keepTunnel(address) {
+    this.tunnel = address;
+    const mine = this.mine();
+    if (mine?.tab && mine.address === this.address) this.remember({ ...mine, tunnel: address });
+  }
+
+  /**
+   * Why a tunnel ended: the last line it printed.
+   * @param {string} address
+   * @returns {Promise<string>}
+   */
+  async tunnelTrouble(address) {
+    const r = await hc(["read", address, "--lines", "20"]).catch(/** @returns {null} */ () => null);
+    const last = (r?.stdout ?? "").split("\n").map((l) => l.trim()).filter(Boolean).pop();
+    return `No tunnel to ${this.address}: ${(last ?? "herdr-swarm tunnel ended").replace(/^error: /, "")}`;
+  }
+
+  /** End the tunnel, if this pane has one: the bridge it reached is being ended. */
+  async endTunnel() {
+    const tunnel = this.tunnel;
+    if (!tunnel) return;
+    this.tunnel = null;
+    await hc(["kill", tunnel]).catch(() => {});
   }
 
   /** @param {AsyncContext} cx */
@@ -356,8 +487,29 @@ export default class Acp extends View {
         cx.notify();
         return;
       }
-      const port = Number(t.labels?.["herdr.swarm.port"]);
-      const token = port ? (await readTextFile(`${TOKENS(home())}/${this.address}.token`).catch(/** @returns {null} */ () => null))?.trim() : null;
+      let port = Number(t.labels?.["herdr.swarm.port"]);
+      // The token file's name: the bridge's terminal, or the tunnel's for a bridge on a machine.
+      let holder = this.address;
+      // The bridge has a port and its tunnel has none yet.
+      let tunnelling = false;
+      if (port && machineOf(this.address)) {
+        /** @type {Terminal | null} */
+        let tunnel = null;
+        try {
+          tunnel = await this.ensureTunnel();
+        } catch (e) {
+          if (gen !== this.gen) return;
+          this.phase = "error";
+          this.error = String(/** @type {Thrown} */ (e)?.message ?? e);
+          cx.notify();
+          return;
+        }
+        if (gen !== this.gen) return;
+        port = Number(tunnel?.labels?.["herdr.swarm.tunnel.port"]) || 0;
+        holder = tunnel?.address ?? null;
+        tunnelling = !port;
+      }
+      const token = port ? (await readTextFile(`${TOKENS(home())}/${holder}.token`).catch(/** @returns {null} */ () => null))?.trim() : null;
       if (gen !== this.gen) return;
       if (port && token) {
         this.phase = tries ? "reconnecting" : "connecting";
@@ -378,6 +530,7 @@ export default class Acp extends View {
           this.phase = "connected";
           this.error = null;
           tries = 0;
+          this.tunnelFails = 0;
           cx.notify();
           // The read ending is the usual way out; a closed or silent connection is the other.
           await Promise.race([reading, conn.done, this.watch(conn, cx, gen)]);
@@ -397,10 +550,11 @@ export default class Acp extends View {
       } else if (!port) {
         this.phase = "waiting";
       } else {
-        this.error = `No token at ${TOKENS("~")}/${this.address}.token yet.`;
+        this.error = `No token at ${TOKENS("~")}/${holder}.token yet.`;
         cx.notify();
       }
-      await cx.sleep(BACKOFF[Math.min(tries++, BACKOFF.length - 1)]);
+      // A tunnel that is starting is looked for again soon, not after a reconnect's wait.
+      await cx.sleep(tunnelling ? TUNNEL_POLL_MS : BACKOFF[Math.min(tries++, BACKOFF.length - 1)]);
       if (gen !== this.gen) return;
     }
   }
@@ -550,8 +704,13 @@ export default class Acp extends View {
     this.closing = true;
     const mine = this.mine();
     if (mine?.tab) this.remember({ ...mine, address: this.address, closed: true });
-    if (this.conn && this.phase === "connected") this.send("close", {}, cx);
-    else if (this.address) cx.spawn(async () => hc(["kill", this.address]));
+    // The tunnel carries the `close`, so it is ended after the answer; the bridge's exit ends it too.
+    if (this.conn && this.phase === "connected") this.send("close", {}, cx, () => void this.endTunnel());
+    else if (this.address)
+      cx.spawn(async () => {
+        await hc(["kill", this.address]);
+        await this.endTunnel();
+      });
     this.phase = "ended";
     cx.notify();
   }
@@ -567,6 +726,10 @@ export default class Acp extends View {
     this.closing = false;
     this.conn?.close();
     this.conn = null;
+    // The old bridge's tunnel, when it is still there; the new bridge gets its own.
+    void this.endTunnel();
+    this.tunnelFails = 0;
+    this.tunnelAt = 0;
     this.model = new Model();
     this.bridge = null;
     this.refreshEditors();

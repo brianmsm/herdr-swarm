@@ -4,6 +4,9 @@
 // starts the bridge. The models and efforts come from what the agent offered
 // at its last start (~/.herdr/swarm/agents/<agent>.json, written by the
 // bridge); an agent that has not run yet has none to pick.
+// Opened from a space on another machine, the agent runs there: the agent
+// list, the records and the folder are that machine's, and the Folder field
+// names it.
 // Open with openOverlay({ mod: "acp-new", kind: "dialog" }); props
 // `{ shepherd: true }` open it with the Shepherd switch on.
 
@@ -32,13 +35,22 @@ import { exec, focused, panes, spaces, home, run, props, closeOverlay, theme, re
 /** What a `catch` holds: an Error, or whatever was thrown. */
 /** @typedef {{ message?: string }} Thrown */
 
+/** @param {string} machine */
+const INSTALL_THERE = (machine) => `In the herdr-swarm repo on this computer run \`script/install-remote ${machine}\`: it puts herdr-swarm on ${machine} as ~/.local/bin/herdr-swarm.`;
 const INSTALL = "In the herdr-swarm repo run `pnpm install && script/install`: it builds herdr-swarm and installs it as ~/.local/bin/herdr-swarm, which must be on your PATH.";
 /** @type {Agent} */
 const MOCK = { name: "mock", description: "A canned bridge for trying the pane (tools/mock-bridge.mjs)", installed: true, mock: true };
 
-// Where a bridge records what its agent offers: ~/.herdr/swarm/agents/<agent>.json.
-/** @param {string} agent */
-const CACHE = (agent) => `${home()}/.herdr/swarm/agents/${agent.replace(/[^A-Za-z0-9._-]/g, "_")}.json`;
+// Where a bridge records what its agent offers: ~/.herdr/swarm/agents/<agent>.json,
+// under the home folder `at` (this computer's, or the machine's).
+/**
+ * @param {string} at
+ * @param {string} agent
+ */
+const CACHE = (at, agent) => `${at}/.herdr/swarm/agents/${agent.replace(/[^A-Za-z0-9._-]/g, "_")}.json`;
+// What script/install-remote writes on a machine, from the home folder `exec` runs in
+// there: a core whose PATH lacks ~/.local/bin does not find the bare name.
+const WRAPPER = ".local/bin/herdr-swarm";
 /** @type {Record<Pick, string>} */
 const CATEGORY = { model: "model", effort: "thought_level" };
 /** @type {Record<Pick, string>} */
@@ -104,8 +116,16 @@ export default class AcpNew extends View {
     /** @type {Pick | null} */
     this.choosing = null; // the selector whose values take the list's place
     this.error = "";
-    const tab = focused()?.tab;
-    const cwd = panes().find((p) => p.tab === tab && p.cwd)?.cwd || spaces().find((s) => s.active)?.folder || home();
+    const f = focused();
+    const tab = f?.tab;
+    const space = spaces().find((s) => s.id === f?.space);
+    /** @type {string | null} */
+    this.machine = space?.machine ?? null; // the focused space's machine: the agent runs there (null: here)
+    /** @type {string | null} */
+    this.there = this.machine ? null : home(); // the home folder where the agent runs, once known
+    const machine = this.machine;
+    // On a machine the folders are that machine's: "~" is its home, which the pane expands there.
+    const cwd = panes().find((p) => p.tab === tab && p.cwd)?.cwd || (machine ? space?.folder || "~" : space?.folder || spaces().find((s) => s.active)?.folder || home());
     this.task = TextareaState.new({ placeholder: "What should it do? Optional.", rows: 3 });
     this.taskFocused = false;
     this.task.on("focus", (_e, cx) => {
@@ -131,31 +151,43 @@ export default class AcpNew extends View {
     this.task.focus();
     cx.timer.after(600, () => this.task.focus());
     cx.spawn(async (cx) => {
+      const on = machine ? { on: machine } : undefined;
+      // The mock is a file of the repo on this computer: not offered on a machine.
+      const mock = machine ? [] : [MOCK];
       let r;
       try {
-        r = await exec("herdr-swarm", ["agents", "--json"]);
+        r = await exec("herdr-swarm", ["agents", "--json"], on).catch((e) => {
+          if (!machine) throw e;
+          return exec(WRAPPER, ["agents", "--json"], on);
+        });
       } catch (e) {
         // Only a program that cannot start is missing.
         this.agents = null;
         this.missing = String(/** @type {Thrown} */ (e)?.message ?? e);
-        this.agent = MOCK.name;
+        this.agent = machine ? null : MOCK.name;
         return cx.notify();
       }
       try {
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `herdr-swarm exited ${r.code}`);
-        this.agents = [...parseAgents(r.stdout), MOCK];
+        this.agents = [...parseAgents(r.stdout), ...mock];
       } catch (e) {
         this.failure = String(/** @type {Thrown} */ (e)?.message ?? e);
-        this.agents = [MOCK];
+        this.agents = mock;
       }
       this.agent = this.agents.find((a) => a.installed)?.name ?? null;
       cx.notify();
+      if (machine) {
+        // The records are under that machine's home.
+        const h = await exec("sh", ["-c", 'printf %s "$HOME"'], on).catch(/** @returns {null} */ () => null);
+        this.there = (h?.code === 0 && h.stdout.trim()) || null;
+      }
+      const there = this.there;
       for (const a of this.agents) {
         if (!a.installed) continue;
         /** @type {string | null} */
         let text = null;
         try {
-          text = await readTextFile(CACHE(a.name));
+          if (there) text = await readTextFile(CACHE(there, a.name), on);
         } catch {
           // No record: the agent has not run here.
         }
@@ -188,7 +220,8 @@ export default class AcpNew extends View {
       return cx.notify();
     }
     const task = this.task.value().trim();
-    const cwd = (this.folder.value().trim() || home()).replace(/^~(?=\/|$)/, home());
+    // "~" on a machine whose home is not known yet stays "~": the pane expands it there.
+    const cwd = (this.folder.value().trim() || "~").replace(/^~(?=\/|$)/, this.there ?? "~");
     const f = focused();
     const name = `${this.shepherd ? "shepherd " : ""}${agent} ${task.slice(0, 24)}`.trim();
     // Only what this agent offers: a choice made for another agent is not passed on.
@@ -294,7 +327,7 @@ export default class AcpNew extends View {
   /** @param {Theme} t */
   agentList(t) {
     if (this.agents === undefined) return div().px(8).py(6).text_color(t.dim).child("Asking herdr-swarm for its agents…");
-    const list = this.agents ?? [MOCK];
+    const list = this.agents ?? (this.machine ? [] : [MOCK]);
     return v_flex()
       .id("acp-new-agents")
       .flex_1()
@@ -477,9 +510,9 @@ export default class AcpNew extends View {
             .rounded(7)
             .bg(t.raised)
             .text_size(11.5)
-            .child(div().text_color(t.blocked).child("herdr-swarm is not installed, so only the mock is available."))
+            .child(div().text_color(t.blocked).child(this.machine ? `herdr-swarm is not installed on ${this.machine}, so no agent can start there.` : "herdr-swarm is not installed, so only the mock is available."))
             .child(div().text_size(11).text_color(t.dim).child(this.missing ?? ""))
-            .child(div().text_color(t.muted).child(INSTALL)),
+            .child(div().text_color(t.muted).child(this.machine ? INSTALL_THERE(this.machine) : INSTALL)),
         ),
       )
       .when(Boolean(this.failure), (el) => el.child(div().px(8).py(6).rounded(7).bg(t.raised).text_size(11.5).text_color(t.blocked).child(`herdr-swarm agents --json failed: ${this.failure}`)))
@@ -502,7 +535,7 @@ export default class AcpNew extends View {
               .flex_1()
               .min_w(0)
               .gap(6)
-              .child(this.field(t, "Folder"))
+              .child(this.field(t, this.machine ? `Folder on ${this.machine}` : "Folder"))
               .child(box(this.folderFocused).h(28).px(8).flex().items_center().child(Input.new(this.folder).w_full().h_full().text_size(12).text_color(t.foreground))),
           ),
       )

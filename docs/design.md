@@ -554,6 +554,51 @@ wait` would sit out a first turn already running). A template spawn
   node's own directory in front of `PATH` when the `node` found earlier
   on it fails `node --version` in the agent's folder (5 seconds to answer): the adapters are `#!/usr/bin/env node`
   scripts, and a node that cannot start would abort each of them.
+- A client that must stream (the `acp` pane: a transcript as it is
+  written, permission cards) cannot work through one exec per call. It
+  reaches a remote bridge through `herdr-swarm tunnel <m>/<tX>`, which
+  runs here: it takes the machine's ssh destination from `hc machine ls`
+  (`target`), waits for the bridge's `herdr.swarm.port` label (`hc get`,
+  60 s), reads the bridge's token there (`hc file read --on <m>
+.herdr/swarm/<tX>.token`; hc starts a relative path at that machine's
+  home) and listens on a loopback port. Each connection is one `ssh -o
+BatchMode=yes -W 127.0.0.1:<port> -- <target>` piped both ways (hc's
+  `host:2222` target becomes `-p 2222`; `HERDR_SWARM_SSH` names another
+  ssh program, for tests). Auth is ssh's own and then the bridge's:
+  the token is checked by the bridge as for a local client. The tunnel
+  labels its own terminal `herdr.swarm.tunnel=<m>/<tX>` and
+  `herdr.swarm.tunnel.port=<port>`, not `herdr.swarm.port`, so nothing
+  takes it for a bridge, and writes the token as its own terminal's
+  token file (mode 0600, removed on every exit). It polls `hc get` every
+  2 s and exits 0 when the bridge's terminal is no longer live, 1 after
+  a minute in which hc could not say; SIGTERM, SIGINT and SIGHUP end it
+  the same way. Outside an hc terminal it sets no label and names its
+  token file by its pid; in both cases it prints one JSON line
+  (`tunnel`, `port`, `tokenFile`, `terminal`). ssh machines only: a
+  machine added with `--via` is reached through a command hc runs, which
+  ssh cannot forward a port through, and is refused ("machine X is
+  reached through a command, not ssh: no tunnel").
+- The mods in a space on another machine (`SpaceInfo.machine`): the
+  spawn dialog asks that machine for its agents (`herdr-swarm agents
+--json` with `exec {on}`, then the wrapper `~/.local/bin/herdr-swarm`
+  when the core's PATH has no such name), reads the agents' records
+  under that machine's home, names the machine beside the folder and
+  leaves the mock out. The pane starts the bridge with `hc run --on <m>`
+  and the space and tab labels without their `<m>/` prefix, makes a
+  typed folder with `mkdir -p` there, and expands `~` to that machine's
+  home. It then starts the tunnel as a terminal here (`hc run --bg --
+herdr-swarm tunnel <m>/tX`, with no space or tab label, so it has no
+  pane) and connects to that terminal's `herdr.swarm.tunnel.port` with
+  the token from that terminal's token file. Props `{ terminal:
+"<m>/tX" }` take the same path. The pane keeps the bridge's address
+  for what it shows and for Restart, and remembers the tunnel's beside
+  it; after a reload it uses the remembered tunnel, or any live terminal
+  labelled `herdr.swarm.tunnel=<m>/tX`, and starts a new one when the
+  bridge is live and none is. Three tunnels in a row that end under a
+  live bridge stop it, with the tunnel's last line as the error. Close
+  ends the tunnel after the bridge answered `close` (the tunnel carries
+  it); the bridge's exit ends it anyway. The swarm board and the
+  shepherd console still dial local ports only.
 - Verification: the fake hc simulates one machine (`--on`, prefixed
   addresses, `exec --on`); a real check uses a loopback machine
   (`hc machine add --name loop --via "sh -c" --session swarmtest --temp`,
@@ -1858,6 +1903,18 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
   it up) reads the template and frames it the same way. The caller's
   flags win, because the person picking an agent in a run sheet is
   choosing over the template's defaults.
+- 2026-12-03: the `acp` pane reaches a bridge on another machine through
+  `herdr-swarm tunnel`, one ssh `-W` stream per connection (see "Remote
+  machines"). The spawn dialog opened from a space on another machine
+  used to end in the placeholder error "remote spaces: phase 3": phase 3
+  taught the library to drive a remote bridge with one `hc exec` per
+  call, which cannot carry the pane's stream. ssh rather than hc because
+  hc forwards no ports (0.1.23 still does not), and ssh is how hc
+  reaches the machine anyway, so nothing new has to be set up or
+  trusted; the price is that a `--via` machine has no pane. The tunnel
+  is a terminal of its own, not a part of the pane, because a mod can
+  open a socket but cannot run a process that stays; its labels are not
+  the bridge's, so the board and the console do not list it.
 - Phase 4 defaults the builder chose; the user has not confirmed them:
   - Kill interrupts and releases adopted members instead of killing them,
     because they are terminals the person started. The alternative is to
