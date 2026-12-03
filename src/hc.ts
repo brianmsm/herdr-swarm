@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 
 import { findCommand } from "./registry.ts";
@@ -323,6 +323,21 @@ export interface HcEventStream {
   close(): void;
 }
 
+/** The `hc events` processes still running: one `exit` listener ends them all. */
+const eventStreams = new Set<ChildProcess>();
+let reaping = false;
+
+/** One listener for every stream: a listener each would pass node's limit of ten (a warning). */
+function reapAtExit(child: ChildProcess): void {
+  if (!reaping) {
+    reaping = true;
+    process.once("exit", () => {
+      for (const stream of eventStreams) stream.kill("SIGTERM");
+    });
+  }
+  eventStreams.add(child);
+}
+
 /**
  * `hc events --json <filter>`: a long-lived process that prints a snapshot and
  * then one JSON line per change. Lines that are neither are skipped.
@@ -340,14 +355,11 @@ export function hcEvents(filter: string[], on: HcEventsHandlers): HcEventStream 
   let stderr = "";
   // An exit that never reaches `close` (an uncaught error, a `process.exit`
   // elsewhere) must not leave the process behind: it would wait on the core for ever.
-  const reap = (): void => {
-    child.kill("SIGTERM");
-  };
-  process.once("exit", reap);
+  reapAtExit(child);
   const end = (detail: string): void => {
     if (ended) return;
     ended = true;
-    process.removeListener("exit", reap);
+    eventStreams.delete(child);
     if (!closed) on.exit(detail);
   };
   const line = (text: string): void => {
