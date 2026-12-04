@@ -28,6 +28,8 @@ const NOT_THE_SERVERS = new Set([
   "HERDR_SWARM_TOKEN",
   // A remote wait's slice: tests shorten it.
   "HERDR_SWARM_WAIT_CHUNK_SECONDS",
+  // `tunnel`, a command of its own: the ssh program, which tests replace.
+  "HERDR_SWARM_SSH",
 ]);
 
 describe("the MCP server's environment", () => {

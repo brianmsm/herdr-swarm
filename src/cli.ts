@@ -19,6 +19,7 @@ import { runMcp } from "./mcp.ts";
 import { isOp, OPS_USAGE, runOp } from "./ops.ts";
 import { requireFolder, runSpawn, shepherdFlags } from "./spawn.ts";
 import { formatSwarm, listSwarm } from "./swarm.ts";
+import { runTunnel } from "./tunnel.ts";
 import { ensureNodeOnPath } from "./paths.ts";
 import { VERSION } from "./version.ts";
 import { errorMessage } from "./util.ts";
@@ -36,6 +37,7 @@ usage:
   herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu|command <terminal> ... [--json]  (prompt --help)
   herdr-swarm config <terminal> [<id|model|effort> <value>] [--json]            (model, effort, mode of a bridge)
   herdr-swarm stop <shepherd> | adopt <shepherd> <terminal> | release <shepherd> <terminal> [--json]
+  herdr-swarm tunnel <machine>/<terminal>                             (a loopback port here to a bridge on an ssh machine)
   herdr-swarm mcp
   herdr-swarm a2a start|stop|status|serve|remotes|card|send|task|cancel ... (a2a --help)
 `;
@@ -158,6 +160,12 @@ async function main(argv: string[]): Promise<number> {
       return runMcp();
     case "a2a":
       return runA2a(rest);
+    case "tunnel": {
+      const { positionals } = parseArgs({ args: rest, allowPositionals: true, options: {} });
+      if (positionals.length !== 1)
+        throw new Error("tunnel takes exactly one <machine>/<terminal>");
+      return runTunnel(positionals[0]!);
+    }
     case "ls": {
       const { values } = parseArgs({
         args: rest,

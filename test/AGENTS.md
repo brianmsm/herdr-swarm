@@ -21,7 +21,7 @@
 - `fake-hc.ts`: `startFakeHc`: an in-process fake herdr-core plus the `hc`
   shim it writes into the sandbox's `bin/`. Simulates terminals, labels,
   templates and machines (`--on`, `machine/tX`, `exec`, `file read`, `file write`,
-  `machine ls`), with and without herdr-swarm installed there. A template
+  `machine ls`, a machine marked `via`), with and without herdr-swarm installed there. A template
   program that reports no status within `fake.settings.statusWaitMs` gets
   `first_message: {sent: false, reason}` and never its first message.
   `hc keys` types each key's bytes and records its name in the terminal's
@@ -60,6 +60,15 @@
 - `ops.test.ts`: the CLI ops' JSON. `remote.test.ts`: driving a fake
   machine, a shepherd there included. `install-remote.test.ts`:
   `script/install-remote` against one.
+- `tunnel.test.ts`: `herdr-swarm tunnel` as a terminal of the fake hc and
+  as a process outside it, against a real bridge on the fake machine,
+  with a stand-in ssh (`HERDR_SWARM_SSH`) that pipes its stdio to the
+  port `-W` names: `hello` through the tunnel, the labels and token
+  file, the exit with the bridge, the refusals (`via` machine, unknown
+  machine, local address, ended terminal) and the mods' `noTunnel`
+  saying the same, the exit after three failed ssh connections (the
+  stand-in fails while the file `FAKE_SSH_FAIL` names exists), the
+  labels gone from a shell that outlives the tunnel, the connection cap.
 - `a2a-server.test.ts` (in-process daemon, SDK client over a real port),
   `a2a-client.test.ts` (against a scripted SDK server), `a2a-cli.test.ts`
   (`start`/`status`/`stop` under the fake hc).
@@ -87,7 +96,7 @@
 - `mcp-env.test.ts`: every `HERDR_SWARM_*` variable the source reads is
   passed to the MCP server or listed as not the server's.
 - `mods.test.ts`: the code the mods copy from each other (`Connection`,
-  `call`, `configOption`, `labelShepherd`, `spinner.svg`) is the same in every copy. Also:
+  `call`, `configOption`, `labelShepherd`, `noTunnel`, `spinner.svg`) is the same in every copy. Also:
   `tools/mock-bridge.mjs` answers every method `src/bridge.ts` does.
 
 ## Conventions
