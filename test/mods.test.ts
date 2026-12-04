@@ -64,6 +64,12 @@ describe("the code the mods share", () => {
     expect(read(undefined, "t2", originOf)).toBeNull();
   });
 
+  it("has one noTunnel, the pane's and the dialog's", () => {
+    expect(`export ${block("acp-new", "main.js", "function noTunnel")}`).toBe(
+      block("acp", "bridge.js", "export function noTunnel"),
+    );
+  });
+
   it("has one spinner", () => {
     const spinner = (mod: string): string =>
       readFileSync(path.join(MODS, mod, "spinner.svg"), "utf8");

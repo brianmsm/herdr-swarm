@@ -1,8 +1,8 @@
 {
   "active_plan": null,
   "plan_file": null,
-  "last_updated": "2026-11-10",
+  "last_updated": "2026-12-03",
   "current_task_id": null,
   "status": "complete",
-  "notes": "No active plan. The shepherd plan is archived at context/completed/shepherd-plan.json (merged in PR #11). The record of its final review and of what a live run still has to check is in git history: `git show 5cc8452:context/current-task.json`."
+  "notes": "No active plan. Repository Documentation, Examples, and Test Polish is archived at context/completed/repository-polish.json. Completed on branch chore/repo-polish-t8d with uncommitted changes: contributor guide, README safety/onboarding links, validated config examples, docs/example tests, and tunnel regression coverage. Final checks passed: lint, build, all four mod checks, pre-commit hooks, and the built-bundle suite (39 files, 515 tests). No commit was created."
 }

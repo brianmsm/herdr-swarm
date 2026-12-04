@@ -13,11 +13,20 @@ every start, so read them there.
   turn and `configOption` for the header's model and effort chips. Props
   `{ terminal }` attach, `{ spawn: {...} }` starts a bridge in the pane's
   tab (`spawn.shepherd`: with `--shepherd`; `spawn.model`, `spawn.effort`:
-  with `--model`, `--effort`).
+  with `--model`, `--effort`). In a space on another machine, and for
+  `{ terminal: "<machine>/tX" }`, the bridge is on that machine and the
+  pane connects through a `herdr-swarm tunnel` terminal it starts here
+  (`ensureTunnel`); the other mods do not. It ends only a tunnel it
+  started (`tunnelOwn`, kept in its localStorage record), and starts no
+  agent on a machine no tunnel reaches (`noTunnelTo`, over `noTunnel`
+  in `bridge.js`).
 - `acp-new/`: the spawn dialog; opens an `acp` tab with `spawn` props.
   Its Model and Effort selectors read the chosen agent's record,
   `~/.herdr/swarm/agents/<agent>.json`. Props `{ shepherd: true }` open
-  it with the Shepherd switch on.
+  it with the Shepherd switch on. From a space on another machine
+  (`SpaceInfo.machine`) the agents, the records and the folder are that
+  machine's (`exec` and `readTextFile` with `on`), and the mock is left out;
+  on a machine no tunnel reaches (`noTunnel`) it says so and Spawn is off.
 - `swarm/`: the swarm board, built on Herdr's live `terminals()`;
   `bridge.js` is a one-shot `call` per action. `treeOf` in `main.js`
   places adopted terminals under their shepherd.
@@ -35,12 +44,15 @@ every start, so read them there.
 - A mod folder is self-contained: `script/install` copies each folder to
   `~/.config/herdr-app/mods/<name>/`, so a mod cannot import from another
   folder or from `src/`. Shared code (`Connection`, `call`,
-  `configOption`, `labelShepherd`, `spinner.svg`) is copied; `test/mods.test.ts` fails when
+  `configOption`, `labelShepherd`, `noTunnel`, `spinner.svg`) is copied; `test/mods.test.ts` fails when
   the copies differ.
 - The repo is the source. Edit here, then `script/install`; Herdr does not
   hot-reload symlinked folders, and edits in the installed copy are lost.
 - Mods find a bridge by the `herdr.swarm.port` label on its terminal and
-  read its token from `~/.herdr/swarm/<terminal>.token`. They speak
+  read its token from `~/.herdr/swarm/<terminal>.token`. For a bridge on
+  another machine the `acp` pane takes both from its tunnel's terminal
+  instead: the `herdr.swarm.tunnel.port` label and that terminal's token
+  file. They speak
   `docs/bridge-protocol.md`; a protocol change updates every `bridge.js`
   and `tools/mock-bridge.mjs`.
 - Plain JS with JSDoc types under a strict `jsconfig.json`; not linted or

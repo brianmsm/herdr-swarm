@@ -3,7 +3,7 @@
 ## Layout
 
 - `cli.ts`: the only entry point; dispatches `run`, `agents`, `ctl`,
-  `spawn`, `ls`, `mcp`, `a2a` and the ops (`prompt`, `wait`, `read`,
+  `spawn`, `ls`, `mcp`, `a2a`, `tunnel` and the ops (`prompt`, `wait`, `read`,
   `cancel`, `kill`, `answer`, `keys`, `answer-menu`, `command`, `config`, and a
   shepherd's `stop`, `adopt`, `release`), and `triage-label` and
   `triage-eval` over `gsd/corpus.ts`.
@@ -59,6 +59,16 @@
   `formatEventPrompt`, the text of an event turn, with its `<next>` line.
 - `remote.ts`: driving a bridge on another machine by running
   `herdr-swarm <op> tX --json` there with `hc exec --on`.
+- `tunnel.ts`: `tunnel <machine>/<tX>`, a loopback port here to a bridge
+  on an ssh machine for a client that must stream (the `acp` pane): the
+  ssh target from `hcMachines`, the port label, the token read there
+  with `hc file read --on`, one `ssh -W` per connection (`sshArgs`;
+  `HERDR_SWARM_SSH` replaces the program; `MAX_CONNECTIONS` at a time),
+  the `herdr.swarm.tunnel` and
+  `.tunnel.port` labels on its own terminal, and its exit with the
+  bridge's terminal or after `SSH_FAILURES` connections in a row that
+  ssh failed. `close` is every way out: the token file and both labels
+  go there. The mods repeat `sshTarget`'s refusals (`noTunnel`). Uses `hc.ts`, `paths.ts` and `util.ts`.
 - `ops.ts`: the CLI ops `prompt|wait|read|cancel|kill|answer|keys|answer-menu|command|config` and a
   shepherd's `stop|adopt|release` with stable JSON; the MCP tools return
   the same shapes. `remote.ts` runs these on a machine, so an op added

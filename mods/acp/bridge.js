@@ -584,3 +584,22 @@ export const hcTrouble = (text) => {
   }
   return raw || "hc run failed";
 };
+
+/**
+ * Why `herdr-swarm tunnel` refuses `machine`, in its words (src/tunnel.ts
+ * `sshTarget`), or null when it would start: the pane reaches a bridge on
+ * another machine through ssh only.
+ * @param {string} machine
+ * @param {unknown} listing `hc machine ls --json`, parsed
+ * @returns {string | null}
+ */
+export function noTunnel(machine, listing) {
+  const all = /** @type {{ machines?: unknown } | null} */ (listing)?.machines;
+  /** @type {{ name?: unknown, target?: unknown, via?: unknown }[]} */
+  const machines = Array.isArray(all) ? all.filter(Boolean) : [];
+  const found = machines.find((m) => m.name === machine);
+  if (!found) return `unknown machine ${machine} (hc machine ls: ${machines.map((m) => m.name).join(", ") || "none"}): no tunnel`;
+  if (found.via !== undefined && found.via !== null && found.via !== false) return `machine ${machine} is reached through a command, not ssh: no tunnel`;
+  if (typeof found.target !== "string" || !found.target) return `hc machine ls names no ssh target for ${machine}: no tunnel`;
+  return null;
+}

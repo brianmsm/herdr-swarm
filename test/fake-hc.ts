@@ -130,6 +130,8 @@ export interface FakeMachineOptions {
   os?: string;
   /** What `launchctl managername` prints there (default `Aqua`, the GUI session). */
   session?: string;
+  /** `true`: `hc machine ls` shows it as reached through a command (`--via`), not ssh. */
+  via?: boolean;
 }
 
 export interface FakeMachine {
@@ -464,6 +466,8 @@ class Core {
   private readonly cores: Map<string, Core>;
   private readonly hub: EventHub;
   private readonly settings: FakeSettings;
+  /** Whether `hc machine ls` shows this machine as reached through a command. */
+  via = false;
 
   constructor(
     name: string,
@@ -846,11 +850,16 @@ class Core {
     }
     const file = path.isAbsolute(target) ? target : path.join(this.home, target);
     if (sub === "read") {
+      let text: string;
       try {
-        return readFileSync(file, "utf8");
+        text = readFileSync(file, "utf8");
       } catch {
-        throw new FakeError("not_found", `no file ${file}`);
+        throw new FakeError("not_found", `no file ${file}`, "check the path, or hc exec ls", 3);
       }
+      if (!flags.bools.has("json")) return text;
+      // As hc 0.1.23: the lines it gave and the file's count beside the text.
+      const lines = text === "" ? 0 : text.replace(/\n$/, "").split("\n").length;
+      return `${JSON.stringify({ first: 1, last: lines, lines, text })}\n`;
     }
     mkdirSync(path.dirname(file), { recursive: true });
     const data = stdin ?? "";
@@ -873,7 +882,7 @@ class Core {
         target: c.name,
         temporary: false,
         version: "0.1.18",
-        via: false,
+        via: c.via,
         why: null,
       }));
   }
@@ -1367,19 +1376,18 @@ export async function startFakeHc(
         "exit 1",
       ].join("\n"),
     );
-    cores.set(
+    const core = new Core(
       name,
-      new Core(
-        name,
-        machineHome,
-        envFor(machineHome, name, true, sysDir),
-        envFor(machineHome, name, withShim, sysDir),
-        socketPath,
-        cores,
-        hub,
-        settings,
-      ),
+      machineHome,
+      envFor(machineHome, name, true, sysDir),
+      envFor(machineHome, name, withShim, sysDir),
+      socketPath,
+      cores,
+      hub,
+      settings,
     );
+    core.via = machine.via === true;
+    cores.set(name, core);
   }
 
   const server = net.createServer((socket) => {

@@ -49,6 +49,14 @@ hc's JSON with the terminal address, `t7` here:
 herdr-swarm spawn claude-acp --task "look at the login bug"
 ```
 
+`herdr-swarm spawn` defaults to `--permissions bypass`: the agent's permission requests
+are answered for you, with no prompt. To approve each request yourself in
+the pane or with `answer_permission`, use the `parent` alternative instead:
+
+```sh
+herdr-swarm spawn claude-acp --permissions parent --task "look at the login bug"
+```
+
 Talk to it from any shell, and watch it in the Swarm board on the right
 of the Herdr window:
 
@@ -71,6 +79,17 @@ herdr-app do tab.new --name "fix login" --mod acp \
 The agent can do all of this too. Ask it to "spawn a reviewer for this
 diff and report its findings" and it uses the `spawn`, `wait` and `read`
 tools described under Swarm tools.
+
+An agent on another machine gets a pane the same way, with the machine's
+address as the terminal. This opens `lab/t7` through a tunnel the pane
+starts here (see [Machines](#machines)):
+
+```sh
+herdr-app do tab.new --name "lab agent" --mod acp --props '{"terminal":"lab/t7"}'
+```
+
+Config files, with placeholder values, are in [examples/](examples/).
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## How it works
 
@@ -273,7 +292,15 @@ the vendor's call.
   a running bridge;
   `{ spawn: { agent, task?, permissions?, cwd?, shepherd?, model?, effort? } }`
   starts one in the pane's own tab, with `--shepherd` when `shepherd` is
-  true and `--model` and `--effort` when those are given.
+  true and `--model` and `--effort` when those are given. In a space on
+  another machine the bridge starts on that machine, and the pane reaches
+  it through `herdr-swarm tunnel`, which it starts in a terminal here
+  (`{ terminal: "lab/t9" }` attaches the same way). That needs
+  herdr-swarm on both machines and a machine hc reaches with ssh (see
+  Machines): on any other machine the pane says why and starts no
+  agent. Close and Restart end the tunnel the pane started; a tunnel it
+  found running (another pane's, or one you started in a shell) is used
+  and left alone.
 - `mods/acp-new`: the spawn dialog (agent, model, effort, task,
   permissions, folder, and a Shepherd switch that starts the agent with
   `--shepherd`). A folder that is not there yet is created. Model and Effort list what the chosen agent offered at
@@ -282,7 +309,11 @@ the vendor's call.
   they appear after its first run. The Model and Effort pickers have a
   filter box for searching long lists (such as OpenRouter's hundreds of
   models) by name, id, group or description; Esc clears the filter, then
-  closes the picker, then the dialog. Open it with
+  closes the picker, then the dialog. Opened from a space on another
+  machine, it lists that machine's agents and their records, the folder
+  is a folder there (the field says "Folder on <machine>"), and the mock
+  is not offered. For a machine hc reaches through a command (`--via`)
+  it says that no pane can reach an agent there and Spawn is off. Open it with
   `herdr-app do mod.open --name acp-new`, or bind a key.
 - `mods/swarm`: the swarm board, a side panel built on Herdr's live
   `terminals()`: the swarm as a tree (bridges, their sub-agents, template
@@ -677,6 +708,33 @@ terminals of its own machine and of the machines hc has added there
 machine (`lab/t7`) is handed terminals of that machine only. Pause and
 resume go through `ctl`.
 
+### `herdr-swarm tunnel <machine>/<terminal>`
+
+A loopback port on this machine that is the socket of a bridge on
+another one, for a client that must stream (the `acp` pane starts it;
+see Machines). It finds the machine's ssh destination in `hc machine
+ls`, waits for the bridge's port label, copies the bridge's token to a
+token file here, and passes each connection through `ssh -o
+BatchMode=yes -o ConnectTimeout=10 -W 127.0.0.1:<port> -- <target>`, at
+most 8 at a time (one more is closed at once). It prints one JSON line
+when it listens:
+
+```json
+{ "tunnel": "lab/t7", "port": 51234, "tokenFile": "/Users/me/.herdr/swarm/t12.token", "terminal": "t12" }
+```
+
+In an hc terminal it labels that terminal `herdr.swarm.tunnel=lab/t7`
+and `herdr.swarm.tunnel.port=51234`, and the token file is that
+terminal's; outside one, `terminal` is null and the file is named by
+its pid. It exits 0 when the bridge's terminal ends or on a signal. It
+exits 1 when ssh fails three connections in a row before anything came
+back from the bridge (it cannot log in, the machine is away, forwarding
+is refused); ssh's last line is then the last line it prints. Every exit
+removes the token file and takes both labels off the terminal, so a
+shell it ran in is not taken for a tunnel. A machine added with `hc machine add --via` is
+refused: ssh cannot forward a port through a command. ssh must log in
+without asking (keys or an agent), as it does for hc.
+
 ### `herdr-swarm mcp`
 
 The swarm tools server on stdio (see Swarm tools). The bridge starts it for
@@ -947,6 +1005,15 @@ machine, `hc exec --on <m> --json --timeout <s> -- herdr-swarm <op> tX
 exec cap until your timeout. Readiness after a spawn comes from `hc get`
 (the port label, then the first status report).
 
+The `acp` pane needs the bridge's socket itself, for the transcript as
+it is written. In a space on another machine it starts `herdr-swarm
+tunnel <machine>/tX` here: a loopback port whose connections go to the
+bridge's port through `ssh -W` to the machine's ssh destination. The
+tunnel ends with the bridge. Machines added with `--via` have no
+tunnel, so no pane: the pane and the spawn dialog check `hc machine ls`
+and refuse before an agent starts. The commands above still drive
+bridges there.
+
 Put herdr-swarm there first:
 
 ```sh
@@ -1141,7 +1208,17 @@ key to the agent in the environment (or in the entry's `env`):
 script/build    # bundle to dist/herdr-swarm.js
 script/test     # vitest
 script/lint     # tsc, eslint, prettier, then the mods' JSDoc types
+script/check-mods  # after a change under mods/: the real mod type check (needs herdr-app)
 ```
+
+`script/lint` skips a mod's type check, with a note, while its
+`mods/<name>/gpui-kit.d.ts` is missing. That file is written by Herdr and
+is not in git, so it is missing in a fresh checkout and in CI. Run
+`script/check-mods` for the mod check that counts.
+
+The full contributor guide is [CONTRIBUTING.md](CONTRIBUTING.md): setup,
+commit messages, the test sandbox rules, and the docs that change with
+behaviour. Example configs are in [examples/](examples/).
 
 Tests drive the bridge from source with the scripted agent in
 `test/fake-agent.ts` and herdr-core with the fake in `test/fake-hc.ts`;

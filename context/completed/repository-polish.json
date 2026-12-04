@@ -1,0 +1,84 @@
+{
+  "plan_name": "Repository Documentation, Examples, and Test Polish",
+  "last_updated": "2026-12-03",
+  "tasks": [
+    {
+      "id": "audit-repository",
+      "name": "Audit documentation, examples, and test coverage",
+      "status": "complete",
+      "priority": 1,
+      "blocked_by": null,
+      "steps": [
+        "Run the baseline suite on the original checkout",
+        "Branch from the latest origin/main",
+        "Review user documentation and examples against the implementation",
+        "Review tests for concrete uncovered failure modes",
+        "Select a bounded set of high-value improvements"
+      ],
+      "acceptance_criteria": [
+        "Baseline test result is recorded",
+        "Findings cite current files and lines",
+        "Selected work addresses verified gaps rather than generic additions"
+      ]
+    },
+    {
+      "id": "improve-docs-examples",
+      "name": "Improve contributor documentation and runnable examples",
+      "status": "complete",
+      "priority": 2,
+      "blocked_by": "audit-repository",
+      "steps": [
+        "Implement the selected documentation and example improvements",
+        "Cross-link new material from existing entry points",
+        "Validate example configuration and commands"
+      ],
+      "acceptance_criteria": [
+        "New documentation matches current behavior",
+        "Examples are concrete, safe, and discoverable",
+        "Documentation formatting and relevant tests pass"
+      ]
+    },
+    {
+      "id": "strengthen-tests",
+      "name": "Add high-value regression and integration tests",
+      "status": "complete",
+      "priority": 3,
+      "blocked_by": "improve-docs-examples",
+      "steps": [
+        "Implement tests for the selected uncovered behaviors",
+        "Exercise real interfaces where practical",
+        "Update the test index when responsibilities change"
+      ],
+      "acceptance_criteria": [
+        "Each tunnel regression test exercises its behavior through the real CLI and fake hc/ssh boundary",
+        "The targeted tests pass without leaking processes or token files",
+        "No test touches the live Herdr setup"
+      ]
+    },
+    {
+      "id": "verify-deliverable",
+      "name": "Verify the complete repository deliverable",
+      "status": "complete",
+      "priority": 4,
+      "blocked_by": "strengthen-tests",
+      "steps": [
+        "Run lint, build, and the complete test suite against the built bundle",
+        "Run mod checks when the local Herdr tooling is available",
+        "Review the final diff and remove generated artifacts",
+        "Checkpoint or archive the completed plan"
+      ],
+      "acceptance_criteria": [
+        "All standard checks pass on the final working tree",
+        "Every selected improvement is represented in the final diff",
+        "No unrelated or generated files remain"
+      ]
+    }
+  ],
+  "notes": [
+    "Work branch: chore/repo-polish-t8d, based on origin/main after fetch.",
+    "Keep the existing comprehensive design and protocol contracts authoritative.",
+    "Do not change live Herdr configuration or install anything globally.",
+    "Selected scope: CONTRIBUTING.md and README onboarding/safety links; validated agents/remotes examples; Markdown/example validation tests; tunnel coverage for spawn errors, missing tokens, and SIGTERM cleanup.",
+    "Final verification: script/lint, script/build, script/check-mods, and prek run --all-files passed; HERDR_SWARM_TEST_BUNDLE=1 script/test passed 39 files and 515 tests."
+  ]
+}
