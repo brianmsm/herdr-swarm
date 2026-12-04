@@ -8,6 +8,11 @@ the swarm, and bridges it to A2A agents outside Herdr. One bundle:
 ## Layout
 
 - `docs/design.md`: goals, architecture, phases, decisions. The contract.
+- `CONTRIBUTING.md`: the contributor's path: setup, checks, sandbox rules,
+  which docs change with behaviour.
+- `examples/`: placeholder `agents.json` and `remotes.json` plus a README
+  on adapting them; `test/docs-examples.test.ts` loads them and checks the
+  Markdown links and JSON blocks.
 - `docs/bridge-protocol.md`: the bridge's socket protocol and OSC 7501
   mapping. The contract.
 - `src/`: the CLI, bundled from `src/cli.ts`.

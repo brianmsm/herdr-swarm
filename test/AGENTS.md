@@ -69,6 +69,13 @@
   saying the same, the exit after three failed ssh connections (the
   stand-in fails while the file `FAKE_SSH_FAIL` names exists), the
   labels gone from a shell that outlives the tunnel, the connection cap.
+  Also: an ssh program that cannot run (`HERDR_SWARM_SSH` names a missing
+  file) ends the tunnel after three connections, each failure counted
+  once, with the `cannot run` diagnostic last; a bridge whose token file
+  is missing or empty fails with a clear error and leaves no local token
+  file; SIGTERM with a forwarded connection open kills its ssh (the stand-in
+  records each pid in `FAKE_SSH_PIDS`), removes the token file and closes
+  the client, and the bridge stays live.
 - `a2a-server.test.ts` (in-process daemon, SDK client over a real port),
   `a2a-client.test.ts` (against a scripted SDK server), `a2a-cli.test.ts`
   (`start`/`status`/`stop` under the fake hc).

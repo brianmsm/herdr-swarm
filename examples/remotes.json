@@ -1,0 +1,11 @@
+{
+  "lab": {
+    "url": "http://lab.example.internal:7510",
+    "tokenFile": "/path/to/lab.token"
+  },
+  "reviewer": {
+    "url": "https://swarm.example.com/a2a/reviewer",
+    "tokenFile": "/path/to/reviewer.token",
+    "header": "X-API-Key"
+  }
+}

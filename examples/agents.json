@@ -1,0 +1,14 @@
+{
+  "agents": {
+    "claude-acp": {
+      "env": { "CLAUDE_AGENT_LOGS": "/path/to/logs/claude-acp" }
+    },
+    "my-agent": {
+      "command": "/path/to/my-agent/bin/my-agent",
+      "args": ["--acp"],
+      "env": { "MY_AGENT_MODEL": "large" },
+      "bypassMode": "full-access",
+      "install": "see https://example.com/my-agent/install"
+    }
+  }
+}

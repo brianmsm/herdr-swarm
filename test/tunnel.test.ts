@@ -3,8 +3,8 @@
 // stand-in ssh that pipes its stdio to the loopback port `-W` names, or fails
 // as ssh does while the file `FAKE_SSH_FAIL` names is there.
 
-import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -15,15 +15,17 @@ import { startFakeHc, type FakeHc } from "./fake-hc.ts";
 import { CLI, makeSandbox, sleep, TestClient, type Sandbox } from "./helpers.ts";
 
 /**
- * ssh, as the tunnel uses it: its arguments go to a log, its stdio to
- * `127.0.0.1:<port>` of `-W`. While the file `FAKE_SSH_FAIL` names exists it
- * prints that file to stderr and exits 255, as an ssh that cannot log in.
+ * ssh, as the tunnel uses it: its arguments go to a log, its pid to the file
+ * `FAKE_SSH_PIDS` names, its stdio to `127.0.0.1:<port>` of `-W`. While the
+ * file `FAKE_SSH_FAIL` names exists it prints that file to stderr and exits
+ * 255, as an ssh that cannot log in.
  */
 const FAKE_SSH = `
 const fs = require("node:fs");
 const net = require("node:net");
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_SSH_LOG, JSON.stringify(args) + "\\n");
+fs.appendFileSync(process.env.FAKE_SSH_PIDS, process.pid + "\\n");
 if (fs.existsSync(process.env.FAKE_SSH_FAIL)) {
   process.stderr.write(fs.readFileSync(process.env.FAKE_SSH_FAIL, "utf8"));
   process.exit(255);
@@ -48,6 +50,7 @@ process.stdin.on("end", () => socket.end());
 let sb: Sandbox;
 let fake: FakeHc;
 let sshLog: string;
+let sshPidLog: string;
 let sshFail: string;
 const children: ChildProcess[] = [];
 
@@ -57,6 +60,55 @@ async function until(cond: () => boolean, what: string, ms = 15_000): Promise<vo
     if (Date.now() - started > ms) throw new Error(`timeout: ${what}`);
     await sleep(25);
   }
+}
+
+/** The tunnel process's exit code; a tunnel that does not exit in time fails the test. */
+async function exitCode(
+  t: { exited: Promise<number | null> },
+  what: string,
+): Promise<number | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timeout: ${what}`)), 15_000);
+  });
+  try {
+    return await Promise.race([t.exited, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The pids of every stand-in ssh started so far, in start order. */
+function sshPids(): number[] {
+  if (!existsSync(sshPidLog)) return [];
+  return readFileSync(sshPidLog, "utf8").split("\n").filter(Boolean).map(Number);
+}
+
+/** Whether a process is still running (a zombie is gone; EPERM still means it is). */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+  try {
+    const stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], {
+      encoding: "utf8",
+    }).trim();
+    return !stat.startsWith("Z");
+  } catch {
+    return false;
+  }
+}
+
+/** The local token files, by name: what the tunnel leaves in `~/.herdr/swarm`. */
+function localTokens(): string[] {
+  const dir = path.join(fake.home, ".herdr", "swarm");
+  return existsSync(dir)
+    ? readdirSync(dir)
+        .filter((f) => f.endsWith(".token"))
+        .sort()
+    : [];
 }
 
 /** A bridge with the fake agent in a terminal of the machine `lab`, once it has its port. */
@@ -101,7 +153,10 @@ async function cutOff(port: number): Promise<void> {
 }
 
 /** `herdr-swarm tunnel <address>` outside hc: no `HC_TERMINAL_ID`, the fake hc on PATH. */
-function tunnelProcess(address: string): {
+function tunnelProcess(
+  address: string,
+  extraEnv: NodeJS.ProcessEnv = {},
+): {
   child: ChildProcess;
   out: () => string;
   err: () => string;
@@ -112,6 +167,7 @@ function tunnelProcess(address: string): {
       ...sb.env,
       HOME: fake.home,
       PATH: `${fake.binDir}${path.delimiter}${sb.env.PATH ?? ""}`,
+      ...extraEnv,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -133,6 +189,8 @@ beforeAll(async () => {
   writeFileSync(ssh, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
   sb.env.HERDR_SWARM_SSH = ssh;
   sb.env.FAKE_SSH_LOG = sshLog;
+  sshPidLog = path.join(sb.dir, "ssh.pids");
+  sb.env.FAKE_SSH_PIDS = sshPidLog;
   sshFail = path.join(sb.dir, "ssh.fail");
   sb.env.FAKE_SSH_FAIL = sshFail;
   fake = await startFakeHc(sb.dir, {
@@ -371,6 +429,87 @@ describe("herdr-swarm tunnel", () => {
     expect(held.every((c) => !c.closed)).toBe(true);
     await fake.cli(["kill", bridge]);
     await until(() => fake.get(tunnel)?.state === "finished", "the tunnel's exit");
+  });
+
+  it("ends after three connections whose ssh cannot run, each failure counted once", async () => {
+    const bridge = await bridgeOnLab();
+    const missing = path.join(sb.dir, "no-such-ssh");
+    const t = tunnelProcess(bridge, { HERDR_SWARM_SSH: missing });
+    await until(() => t.out().includes("\n") || t.child.exitCode !== null, "the tunnel's line");
+    const { port } = JSON.parse(t.out()) as { port: number };
+
+    await cutOff(port);
+    await cutOff(port);
+    const failures = () =>
+      t
+        .err()
+        .split("\n")
+        .filter((line) => line.includes("cannot run")).length;
+    await until(() => failures() >= SSH_FAILURES - 1, "two ssh spawn errors");
+    // Two failures must not end it: a double count would exit here, early.
+    expect(failures()).toBe(SSH_FAILURES - 1);
+    expect(t.child.exitCode).toBeNull();
+    await cutOff(port);
+    expect(await exitCode(t, "the tunnel's exit after ssh cannot run")).toBe(1);
+
+    const lines = t.err().trim().split("\n");
+    expect(lines.filter((l) => l.includes("cannot run"))).toHaveLength(SSH_FAILURES + 1);
+    expect(lines.some((l) => l.includes("exited with"))).toBe(false);
+    expect(lines.at(-1)).toMatch(new RegExp(`^cannot run ${missing}: `));
+    expect(lines.at(-2)).toBe(
+      `herdr-swarm tunnel: ssh to lab failed ${SSH_FAILURES} connections in a row; its last line:`,
+    );
+    expect(t.out().split("\n").filter(Boolean)).toHaveLength(1);
+    await fake.cli(["kill", bridge]);
+  });
+
+  it("refuses a bridge whose token is missing or empty, leaving no token file here", async () => {
+    const bridge = await bridgeOnLab();
+    const bare = bridge.slice("lab/".length);
+    const remoteToken = path.join(fake.machine("lab").home, ".herdr", "swarm", `${bare}.token`);
+    const original = readFileSync(remoteToken, "utf8");
+    const before = localTokens();
+    try {
+      rmSync(remoteToken);
+      const missing = tunnelProcess(bridge);
+      expect(await exitCode(missing, "the tunnel with no token file")).toBe(1);
+      expect(missing.out()).toBe("");
+      expect(missing.err()).toMatch(/^error: hc file read failed: .*"kind":"not_found"/);
+
+      writeFileSync(remoteToken, " \n");
+      const empty = tunnelProcess(bridge);
+      expect(await exitCode(empty, "the tunnel with an empty token")).toBe(1);
+      expect(empty.out()).toBe("");
+      expect(empty.err()).toBe(`error: no token in ~/.herdr/swarm/${bare}.token on lab\n`);
+    } finally {
+      writeFileSync(remoteToken, original);
+    }
+    expect(localTokens()).toEqual(before);
+    expect(fake.get(bridge)!.state).toBe("live");
+    await fake.cli(["kill", bridge]);
+  });
+
+  it("SIGTERM with a forwarded connection open ends its ssh, and the bridge stays live", async () => {
+    const bridge = await bridgeOnLab();
+    const before = sshPids().length;
+    const t = tunnelProcess(bridge);
+    await until(() => t.out().includes("\n") || t.child.exitCode !== null, "the tunnel's line");
+    const info = JSON.parse(t.out()) as { port: number; tokenFile: string };
+    const token = readFileSync(info.tokenFile, "utf8");
+    const c = new TestClient();
+    await c.connect(info.port);
+    await c.call("hello", { token, client: "test" });
+    await until(() => sshPids().length > before, "the active connection's ssh");
+    const active = sshPids().slice(before);
+    expect(active.every(alive)).toBe(true);
+
+    t.child.kill("SIGTERM");
+    expect(await exitCode(t, "the tunnel's exit on SIGTERM")).toBe(0);
+    for (const pid of active) await until(() => !alive(pid), `ssh ${pid} gone`);
+    expect(existsSync(info.tokenFile)).toBe(false);
+    await until(() => c.closed, "the client's socket closing");
+    expect(fake.get(bridge)!.state).toBe("live");
+    await fake.cli(["kill", bridge]);
   });
 
   it("refuses a machine reached through a command", async () => {

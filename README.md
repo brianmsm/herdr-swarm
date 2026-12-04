@@ -49,6 +49,14 @@ hc's JSON with the terminal address, `t7` here:
 herdr-swarm spawn claude-acp --task "look at the login bug"
 ```
 
+`herdr-swarm spawn` defaults to `--permissions bypass`: the agent's permission requests
+are answered for you, with no prompt. To approve each request yourself in
+the pane or with `answer_permission`, use the `parent` alternative instead:
+
+```sh
+herdr-swarm spawn claude-acp --permissions parent --task "look at the login bug"
+```
+
 Talk to it from any shell, and watch it in the Swarm board on the right
 of the Herdr window:
 
@@ -71,6 +79,17 @@ herdr-app do tab.new --name "fix login" --mod acp \
 The agent can do all of this too. Ask it to "spawn a reviewer for this
 diff and report its findings" and it uses the `spawn`, `wait` and `read`
 tools described under Swarm tools.
+
+An agent on another machine gets a pane the same way, with the machine's
+address as the terminal. This opens `lab/t7` through a tunnel the pane
+starts here (see [Machines](#machines)):
+
+```sh
+herdr-app do tab.new --name "lab agent" --mod acp --props '{"terminal":"lab/t7"}'
+```
+
+Config files, with placeholder values, are in [examples/](examples/).
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## How it works
 
@@ -1186,7 +1205,17 @@ key to the agent in the environment (or in the entry's `env`):
 script/build    # bundle to dist/herdr-swarm.js
 script/test     # vitest
 script/lint     # tsc, eslint, prettier, then the mods' JSDoc types
+script/check-mods  # after a change under mods/: the real mod type check (needs herdr-app)
 ```
+
+`script/lint` skips a mod's type check, with a note, while its
+`mods/<name>/gpui-kit.d.ts` is missing. That file is written by Herdr and
+is not in git, so it is missing in a fresh checkout and in CI. Run
+`script/check-mods` for the mod check that counts.
+
+The full contributor guide is [CONTRIBUTING.md](CONTRIBUTING.md): setup,
+commit messages, the test sandbox rules, and the docs that change with
+behaviour. Example configs are in [examples/](examples/).
 
 Tests drive the bridge from source with the scripted agent in
 `test/fake-agent.ts` and herdr-core with the fake in `test/fake-hc.ts`;
