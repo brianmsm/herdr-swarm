@@ -65,7 +65,10 @@
   with a stand-in ssh (`HERDR_SWARM_SSH`) that pipes its stdio to the
   port `-W` names: `hello` through the tunnel, the labels and token
   file, the exit with the bridge, the refusals (`via` machine, unknown
-  machine, local address, ended terminal).
+  machine, local address, ended terminal) and the mods' `noTunnel`
+  saying the same, the exit after three failed ssh connections (the
+  stand-in fails while the file `FAKE_SSH_FAIL` names exists), the
+  labels gone from a shell that outlives the tunnel, the connection cap.
 - `a2a-server.test.ts` (in-process daemon, SDK client over a real port),
   `a2a-client.test.ts` (against a scripted SDK server), `a2a-cli.test.ts`
   (`start`/`status`/`stop` under the fake hc).
@@ -93,7 +96,7 @@
 - `mcp-env.test.ts`: every `HERDR_SWARM_*` variable the source reads is
   passed to the MCP server or listed as not the server's.
 - `mods.test.ts`: the code the mods copy from each other (`Connection`,
-  `call`, `configOption`, `labelShepherd`, `spinner.svg`) is the same in every copy. Also:
+  `call`, `configOption`, `labelShepherd`, `noTunnel`, `spinner.svg`) is the same in every copy. Also:
   `tools/mock-bridge.mjs` answers every method `src/bridge.ts` does.
 
 ## Conventions

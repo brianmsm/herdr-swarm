@@ -1,22 +1,33 @@
 // `herdr-swarm tunnel <machine>/<tX>`: a real bridge on a fake machine, the
 // tunnel as a terminal of the local fake core (and once outside hc), and a
-// stand-in ssh that pipes its stdio to the loopback port `-W` names.
+// stand-in ssh that pipes its stdio to the loopback port `-W` names, or fails
+// as ssh does while the file `FAKE_SSH_FAIL` names is there.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { sshArgs } from "../src/tunnel.ts";
+import { MAX_CONNECTIONS, SSH_FAILURES, sshArgs } from "../src/tunnel.ts";
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
 import { CLI, makeSandbox, sleep, TestClient, type Sandbox } from "./helpers.ts";
 
-/** ssh, as the tunnel uses it: its arguments go to a log, its stdio to `127.0.0.1:<port>` of `-W`. */
+/**
+ * ssh, as the tunnel uses it: its arguments go to a log, its stdio to
+ * `127.0.0.1:<port>` of `-W`. While the file `FAKE_SSH_FAIL` names exists it
+ * prints that file to stderr and exits 255, as an ssh that cannot log in.
+ */
 const FAKE_SSH = `
 const fs = require("node:fs");
 const net = require("node:net");
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_SSH_LOG, JSON.stringify(args) + "\\n");
+if (fs.existsSync(process.env.FAKE_SSH_FAIL)) {
+  process.stderr.write(fs.readFileSync(process.env.FAKE_SSH_FAIL, "utf8"));
+  process.exit(255);
+}
 const to = args[args.indexOf("-W") + 1] || "";
 const port = Number(to.split(":")[1]);
 if (!to.startsWith("127.0.0.1:") || !port) {
@@ -37,6 +48,7 @@ process.stdin.on("end", () => socket.end());
 let sb: Sandbox;
 let fake: FakeHc;
 let sshLog: string;
+let sshFail: string;
 const children: ChildProcess[] = [];
 
 async function until(cond: () => boolean, what: string, ms = 15_000): Promise<void> {
@@ -60,6 +72,32 @@ async function bridgeOnLab(): Promise<string> {
 function endpoint(terminal: string): { port: number; tokenPath: string } {
   const port = Number(fake.get(terminal)?.labels["herdr.swarm.tunnel.port"]);
   return { port, tokenPath: path.join(fake.home, ".herdr", "swarm", `${terminal}.token`) };
+}
+
+/** A tunnel to `bridge` as a terminal of the local core, once it has its port label. */
+async function tunnelTerminal(bridge: string, argv?: string[]): Promise<string> {
+  const run = await fake.run(argv ?? ["herdr-swarm", "tunnel", bridge]);
+  const tunnel = String(run.address);
+  await until(
+    () => Boolean(fake.get(tunnel)?.labels["herdr.swarm.tunnel.port"]),
+    "the tunnel's port label",
+  );
+  return tunnel;
+}
+
+/** How many times the stand-in ssh has been started. */
+function sshCalls(): number {
+  return existsSync(sshLog) ? readFileSync(sshLog, "utf8").trim().split("\n").length : 0;
+}
+
+/** A connection to the tunnel that says nothing: resolves once the tunnel has closed it. */
+async function cutOff(port: number): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const socket = net.connect({ port, host: "127.0.0.1" });
+    socket.on("error", reject);
+    socket.on("close", () => resolve());
+    socket.resume();
+  });
 }
 
 /** `herdr-swarm tunnel <address>` outside hc: no `HC_TERMINAL_ID`, the fake hc on PATH. */
@@ -95,6 +133,8 @@ beforeAll(async () => {
   writeFileSync(ssh, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
   sb.env.HERDR_SWARM_SSH = ssh;
   sb.env.FAKE_SSH_LOG = sshLog;
+  sshFail = path.join(sb.dir, "ssh.fail");
+  sb.env.FAKE_SSH_FAIL = sshFail;
   fake = await startFakeHc(sb.dir, {
     env: sb.env,
     machines: { lab: {}, box: { via: true } },
@@ -112,6 +152,8 @@ describe("the ssh command of a connection", () => {
     expect(sshArgs("lab", 4123)).toEqual([
       "-o",
       "BatchMode=yes",
+      "-o",
+      "ConnectTimeout=10",
       "-W",
       "127.0.0.1:4123",
       "--",
@@ -120,6 +162,8 @@ describe("the ssh command of a connection", () => {
     expect(sshArgs("can@10.0.0.7", 9)).toEqual([
       "-o",
       "BatchMode=yes",
+      "-o",
+      "ConnectTimeout=10",
       "-W",
       "127.0.0.1:9",
       "--",
@@ -128,10 +172,10 @@ describe("the ssh command of a connection", () => {
   });
 
   it("turns hc's host:port into -p", () => {
-    expect(sshArgs("can@10.0.0.7:2222", 9).slice(4)).toEqual(["-p", "2222", "--", "can@10.0.0.7"]);
-    expect(sshArgs("[::1]:2222", 9).slice(4)).toEqual(["-p", "2222", "--", "::1"]);
+    expect(sshArgs("can@10.0.0.7:2222", 9).slice(6)).toEqual(["-p", "2222", "--", "can@10.0.0.7"]);
+    expect(sshArgs("[::1]:2222", 9).slice(6)).toEqual(["-p", "2222", "--", "::1"]);
     // A bare IPv6 address has colons and no port.
-    expect(sshArgs("fe80::1", 9).slice(4)).toEqual(["--", "fe80::1"]);
+    expect(sshArgs("fe80::1", 9).slice(6)).toEqual(["--", "fe80::1"]);
   });
 });
 
@@ -224,11 +268,137 @@ describe("herdr-swarm tunnel", () => {
     await fake.cli(["kill", bridge]);
   });
 
+  it("ends with ssh's reason after three connections in a row that ssh failed", async () => {
+    const bridge = await bridgeOnLab();
+    const tunnel = await tunnelTerminal(bridge);
+    const { port, tokenPath } = endpoint(tunnel);
+    const token = readFileSync(tokenPath, "utf8");
+    const hello = async (): Promise<void> => {
+      const c = new TestClient();
+      await c.connect(port);
+      await c.call("hello", { token, client: "test" });
+      c.end();
+    };
+    try {
+      writeFileSync(sshFail, "Warning: added a host key\nlab: Permission denied (publickey).\n");
+      for (let i = 1; i < SSH_FAILURES; i++) await cutOff(port);
+      // A connection that reached the bridge: the count starts again.
+      rmSync(sshFail);
+      await hello();
+      writeFileSync(sshFail, "channel 0: open failed: administratively prohibited\n");
+      for (let i = 1; i < SSH_FAILURES; i++) await cutOff(port);
+      await sleep(300);
+      expect(fake.get(tunnel)!.state).toBe("live");
+      await cutOff(port);
+      await until(() => fake.get(tunnel)?.state === "finished", "the tunnel's exit");
+    } finally {
+      rmSync(sshFail, { force: true });
+    }
+    const t = fake.get(tunnel)!;
+    expect(t.exit_code).toBe(1);
+    // What the pane shows of a tunnel that ended: its last line.
+    const lines = t.output
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    expect(lines.at(-1)).toBe("channel 0: open failed: administratively prohibited");
+    expect(lines.at(-2)).toBe(
+      "herdr-swarm tunnel: ssh to lab failed 3 connections in a row; its last line:",
+    );
+    expect(existsSync(tokenPath)).toBe(false);
+    expect(t.labels["herdr.swarm.tunnel"]).toBeUndefined();
+    expect(t.labels["herdr.swarm.tunnel.port"]).toBeUndefined();
+    expect(fake.get(bridge)!.state).toBe("live");
+    await fake.cli(["kill", bridge]);
+  });
+
+  it("takes its labels off a terminal that outlives it", async () => {
+    const bridge = await bridgeOnLab();
+    // As a person does: the tunnel in a shell, which is what the terminal runs.
+    const shell = await tunnelTerminal(bridge, [
+      "sh",
+      "-c",
+      'herdr-swarm tunnel "$1"; echo "left $?"; exec sleep 600',
+      "sh",
+      bridge,
+    ]);
+    expect(fake.get(shell)!.labels["herdr.swarm.tunnel"]).toBe(bridge);
+    const { tokenPath } = endpoint(shell);
+    expect(existsSync(tokenPath)).toBe(true);
+    await fake.cli(["kill", bridge]);
+    await until(() => fake.get(shell)!.output.includes("left 0"), "the tunnel's exit");
+    const t = fake.get(shell)!;
+    expect(t.state).toBe("live");
+    expect(t.labels["herdr.swarm.tunnel"]).toBeUndefined();
+    expect(t.labels["herdr.swarm.tunnel.port"]).toBeUndefined();
+    expect(existsSync(tokenPath)).toBe(false);
+    await fake.cli(["kill", shell]);
+  });
+
+  it("closes a connection over its cap at once, without an ssh", async () => {
+    const bridge = await bridgeOnLab();
+    const tunnel = await tunnelTerminal(bridge);
+    const { port, tokenPath } = endpoint(tunnel);
+    const token = readFileSync(tokenPath, "utf8");
+    const before = sshCalls();
+    const held: TestClient[] = [];
+    for (let i = 0; i < MAX_CONNECTIONS; i++) {
+      const c = new TestClient();
+      await c.connect(port);
+      held.push(c);
+    }
+    expect(MAX_CONNECTIONS).toBe(8);
+    await cutOff(port);
+    await until(() => sshCalls() >= before + MAX_CONNECTIONS, "an ssh per held connection");
+    await Promise.all(held.map((c) => c.call("hello", { token, client: "test" })));
+    expect(sshCalls()).toBe(before + MAX_CONNECTIONS);
+    expect(fake.get(tunnel)!.state).toBe("live");
+    // One leaves: there is room for one more.
+    held.pop()!.end();
+    let again = new TestClient();
+    for (let i = 0; ; i++) {
+      await again.connect(port);
+      const ok = await again.call("hello", { token, client: "test" }).then(
+        () => true,
+        () => false,
+      );
+      if (ok) break;
+      if (i >= 100) throw new Error("no room after a connection left");
+      await sleep(50);
+      again = new TestClient();
+    }
+    expect(await again.call("ping")).toBeDefined();
+    expect(held.every((c) => !c.closed)).toBe(true);
+    await fake.cli(["kill", bridge]);
+    await until(() => fake.get(tunnel)?.state === "finished", "the tunnel's exit");
+  });
+
   it("refuses a machine reached through a command", async () => {
     const t = tunnelProcess("box/t1");
     expect(await t.exited).toBe(1);
     expect(t.err()).toBe("error: machine box is reached through a command, not ssh: no tunnel\n");
     expect(t.out()).toBe("");
+  });
+
+  it("is refused by the mods in its own words, before an agent starts", async () => {
+    // What the pane and the dialog read: `hc machine ls --json`.
+    const listing: unknown = JSON.parse((await fake.cli(["machine", "ls", "--json"])).stdout);
+    const { noTunnel } = (await import(
+      pathToFileURL(path.resolve(import.meta.dirname, "..", "mods", "acp", "bridge.js")).href
+    )) as { noTunnel: (machine: string, listing: unknown) => string | null };
+    expect(noTunnel("lab", listing)).toBeNull();
+    for (const machine of ["box", "nope"]) {
+      const t = tunnelProcess(`${machine}/t1`);
+      expect(await t.exited).toBe(1);
+      expect(t.err()).toBe(`error: ${noTunnel(machine, listing)}\n`);
+    }
+    expect(noTunnel("lab", { machines: [{ name: "lab", target: "", via: null }] })).toBe(
+      "hc machine ls names no ssh target for lab: no tunnel",
+    );
+    expect(noTunnel("lab", { machines: [{ name: "lab", target: "sh -c", via: "sh -c" }] })).toBe(
+      "machine lab is reached through a command, not ssh: no tunnel",
+    );
+    expect(noTunnel("lab", {})).toBe("unknown machine lab (hc machine ls: none): no tunnel");
   });
 
   it("refuses an unknown machine, a local address and a terminal that is not live", async () => {

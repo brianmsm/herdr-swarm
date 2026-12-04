@@ -6,13 +6,14 @@
 // bridge); an agent that has not run yet has none to pick.
 // Opened from a space on another machine, the agent runs there: the agent
 // list, the records and the folder are that machine's, and the Folder field
-// names it.
+// names it. A machine the pane cannot reach (hc gets there through a command,
+// not ssh, so `herdr-swarm tunnel` refuses it) is named as such and Spawn is off.
 // Open with openOverlay({ mod: "acp-new", kind: "dialog" }); props
 // `{ shepherd: true }` open it with the Shepherd switch on.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { exec, focused, panes, spaces, home, run, props, closeOverlay, theme, readTextFile } from "herdr";
+import { exec, hc, focused, panes, spaces, home, run, props, closeOverlay, theme, readTextFile } from "herdr";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("gpui-kit").AsyncContext} AsyncContext */
@@ -92,6 +93,25 @@ function parseAgents(text) {
     .filter((a) => a.name);
 }
 
+/**
+ * Why `herdr-swarm tunnel` refuses `machine`, in its words (src/tunnel.ts
+ * `sshTarget`), or null when it would start: the pane reaches a bridge on
+ * another machine through ssh only.
+ * @param {string} machine
+ * @param {unknown} listing `hc machine ls --json`, parsed
+ * @returns {string | null}
+ */
+function noTunnel(machine, listing) {
+  const all = /** @type {{ machines?: unknown } | null} */ (listing)?.machines;
+  /** @type {{ name?: unknown, target?: unknown, via?: unknown }[]} */
+  const machines = Array.isArray(all) ? all.filter(Boolean) : [];
+  const found = machines.find((m) => m.name === machine);
+  if (!found) return `unknown machine ${machine} (hc machine ls: ${machines.map((m) => m.name).join(", ") || "none"}): no tunnel`;
+  if (found.via !== undefined && found.via !== null && found.via !== false) return `machine ${machine} is reached through a command, not ssh: no tunnel`;
+  if (typeof found.target !== "string" || !found.target) return `hc machine ls names no ssh target for ${machine}: no tunnel`;
+  return null;
+}
+
 export default class AcpNew extends View {
   /**
    * @param {import("gpui-shell").Props | undefined} _props
@@ -116,6 +136,7 @@ export default class AcpNew extends View {
     /** @type {Pick | null} */
     this.choosing = null; // the selector whose values take the list's place
     this.error = "";
+    this.noPane = ""; // why the pane could not reach an agent on this machine: nothing is spawned there
     const f = focused();
     const tab = f?.tab;
     const space = spaces().find((s) => s.id === f?.space);
@@ -150,6 +171,19 @@ export default class AcpNew extends View {
     this.handle = cx.focus_handle();
     this.task.focus();
     cx.timer.after(600, () => this.task.focus());
+    if (machine)
+      cx.spawn(async (cx) => {
+        // Only a plain answer turns Spawn off; when hc cannot say, the pane asks again and refuses itself.
+        const r = await hc(["machine", "ls", "--json"]).catch(/** @returns {null} */ () => null);
+        if (r?.code !== 0) return;
+        try {
+          // JSON.parse: `{ machines: [{ name, target, via }] }`.
+          this.noPane = noTunnel(machine, JSON.parse(r.stdout)) ?? "";
+        } catch {
+          return;
+        }
+        if (this.noPane) cx.notify();
+      });
     cx.spawn(async (cx) => {
       const on = machine ? { on: machine } : undefined;
       // The mock is a file of the repo on this computer: not offered on a machine.
@@ -214,6 +248,8 @@ export default class AcpNew extends View {
 
   /** @param {Context} cx */
   spawn(cx) {
+    // The button is off; this is what ⌘↵ meets.
+    if (this.noPane) return;
     const agent = this.agent;
     if (!agent) {
       this.error = "Pick an agent.";
@@ -471,8 +507,9 @@ export default class AcpNew extends View {
      * @param {string} label
      * @param {boolean} primary
      * @param {(cx: Context) => void} action
+     * @param {boolean} [off] shown, and does nothing
      */
-    const button = (id, label, primary, action) =>
+    const button = (id, label, primary, action, off) =>
       h_flex()
         .id(id)
         .h(30)
@@ -484,9 +521,13 @@ export default class AcpNew extends View {
         .bg(primary ? t.solid : t.raised)
         .text_color(primary ? t.solid_foreground : t.foreground)
         .text_size(12.5)
-        .cursor_pointer()
-        .hover((h) => h.opacity(0.88))
-        .on_click((_e, cx) => action(cx))
+        .when(Boolean(off), (el) => el.opacity(0.4))
+        .when(!off, (el) =>
+          el
+            .cursor_pointer()
+            .hover((h) => h.opacity(0.88))
+            .on_click((_e, cx) => action(cx)),
+        )
         .child(label);
     return v_flex()
       .id("acp-new")
@@ -513,6 +554,19 @@ export default class AcpNew extends View {
             .child(div().text_color(t.blocked).child(this.machine ? `herdr-swarm is not installed on ${this.machine}, so no agent can start there.` : "herdr-swarm is not installed, so only the mock is available."))
             .child(div().text_size(11).text_color(t.dim).child(this.missing ?? ""))
             .child(div().text_color(t.muted).child(this.machine ? INSTALL_THERE(this.machine) : INSTALL)),
+        ),
+      )
+      .when(Boolean(this.noPane), (el) =>
+        el.child(
+          v_flex()
+            .gap(2)
+            .px(8)
+            .py(6)
+            .rounded(7)
+            .bg(t.raised)
+            .text_size(11.5)
+            .child(div().text_color(t.blocked).child(`No agent pane on ${this.machine}: ${this.noPane}.`))
+            .child(div().text_color(t.muted).child(`The pane reaches an agent on another machine through ssh. Start one from a terminal instead: herdr-swarm spawn <agent> --on ${this.machine}.`)),
         ),
       )
       .when(Boolean(this.failure), (el) => el.child(div().px(8).py(6).rounded(7).bg(t.raised).text_size(11.5).text_color(t.blocked).child(`herdr-swarm agents --json failed: ${this.failure}`)))
@@ -546,9 +600,9 @@ export default class AcpNew extends View {
           .items_center()
           .gap(8)
           .child(this.shepherdSwitch(t))
-          .child(div().flex_1().min_w(0).truncate().text_right().text_size(11).text_color(t.dim).child("⌘↵ spawn · esc close"))
+          .child(div().flex_1().min_w(0).truncate().text_right().text_size(11).text_color(t.dim).child(this.noPane ? "esc close" : "⌘↵ spawn · esc close"))
           .child(button("acp-new-cancel", "Cancel", false, () => this.close()))
-          .child(button("acp-new-spawn", "Spawn", true, (cx) => this.spawn(cx))),
+          .child(button("acp-new-spawn", "Spawn", true, (cx) => this.spawn(cx), Boolean(this.noPane))),
       );
   }
 }

@@ -562,9 +562,11 @@ wait` would sit out a first turn already running). A template spawn
   60 s), reads the bridge's token there (`hc file read --on <m>
 .herdr/swarm/<tX>.token`; hc starts a relative path at that machine's
   home) and listens on a loopback port. Each connection is one `ssh -o
-BatchMode=yes -W 127.0.0.1:<port> -- <target>` piped both ways (hc's
+BatchMode=yes -o ConnectTimeout=10 -W 127.0.0.1:<port> -- <target>`
+  piped both ways (hc's
   `host:2222` target becomes `-p 2222`; `HERDR_SWARM_SSH` names another
-  ssh program, for tests). Auth is ssh's own and then the bridge's:
+  ssh program, for tests), at most 8 at a time: one more is closed at
+  once, since each is a process. Auth is ssh's own and then the bridge's:
   the token is checked by the bridge as for a local client. The tunnel
   labels its own terminal `herdr.swarm.tunnel=<m>/<tX>` and
   `herdr.swarm.tunnel.port=<port>`, not `herdr.swarm.port`, so nothing
@@ -572,7 +574,15 @@ BatchMode=yes -W 127.0.0.1:<port> -- <target>` piped both ways (hc's
   token file (mode 0600, removed on every exit). It polls `hc get` every
   2 s and exits 0 when the bridge's terminal is no longer live, 1 after
   a minute in which hc could not say; SIGTERM, SIGINT and SIGHUP end it
-  the same way. Outside an hc terminal it sets no label and names its
+  the same way. A connection whose ssh exits non-zero before a byte came
+  from the bridge is a failed one (no login, the machine away after
+  `ConnectTimeout`, forwarding refused); a connection that passed data
+  resets the count, and one the client left first is not counted. Three
+  in a row end the tunnel with exit 1, ssh's last stderr line being the
+  last line it prints, which is the line the pane shows. Every exit also
+  takes both labels off the terminal (`hc label key=`, 3 s at most): a
+  shell that ran the tunnel outlives it and must not be adopted as one.
+  Outside an hc terminal it sets no label and names its
   token file by its pid; in both cases it prints one JSON line
   (`tunnel`, `port`, `tokenFile`, `terminal`). ssh machines only: a
   machine added with `--via` is reached through a command hc runs, which
@@ -586,18 +596,31 @@ BatchMode=yes -W 127.0.0.1:<port> -- <target>` piped both ways (hc's
   leaves the mock out. The pane starts the bridge with `hc run --on <m>`
   and the space and tab labels without their `<m>/` prefix, makes a
   typed folder with `mkdir -p` there, and expands `~` to that machine's
-  home. It then starts the tunnel as a terminal here (`hc run --bg --
+  home. Before `hc run --on` it reads `hc machine ls --json` and applies
+  the tunnel's own checks (`noTunnel` in `mods/acp/bridge.js`, copied in
+  the dialog): on a machine with no tunnel it stops with the tunnel's
+  sentence and starts nothing, since an agent started with a task and no
+  pane would work unattended. The dialog shows the same sentence and
+  turns Spawn off. It then starts the tunnel as a terminal here (`hc run --bg --
 herdr-swarm tunnel <m>/tX`, with no space or tab label, so it has no
   pane) and connects to that terminal's `herdr.swarm.tunnel.port` with
   the token from that terminal's token file. Props `{ terminal:
 "<m>/tX" }` take the same path. The pane keeps the bridge's address
   for what it shows and for Restart, and remembers the tunnel's beside
-  it; after a reload it uses the remembered tunnel, or any live terminal
-  labelled `herdr.swarm.tunnel=<m>/tX`, and starts a new one when the
-  bridge is live and none is. Three tunnels in a row that end under a
-  live bridge stop it, with the tunnel's last line as the error. Close
+  it with whether it started that tunnel (`tunnel`, `tunnelOwn` in its
+  localStorage record); after a reload it uses the remembered tunnel, or
+  any live terminal labelled `herdr.swarm.tunnel=<m>/tX` with a port
+  label, and starts a new one when the
+  bridge is live and none is. A tunnel it found whose token file is gone
+  or whose port refuses is passed over from then on (a killed tunnel in
+  a shell that kept its labels). Three tunnels in a row that end under a
+  live bridge stop it, with the tunnel's last line as the error: an ssh
+  that cannot log in is shown after three tunnels of three connections
+  each. Close
   ends the tunnel after the bridge answered `close` (the tunnel carries
-  it); the bridge's exit ends it anyway. The swarm board and the
+  it), and only a tunnel the pane started: one it found may be a
+  person's shell, which `hc kill` would end. The bridge's exit ends
+  every tunnel anyway. The swarm board and the
   shepherd console still dial local ports only.
 - Verification: the fake hc simulates one machine (`--on`, prefixed
   addresses, `exec --on`); a real check uses a loopback machine
@@ -1914,7 +1937,14 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
   trusted; the price is that a `--via` machine has no pane. The tunnel
   is a terminal of its own, not a part of the pane, because a mod can
   open a socket but cannot run a process that stays; its labels are not
-  the bridge's, so the board and the console do not list it.
+  the bridge's, so the board and the console do not list it. Review of
+  the same change added: the tunnel gives up after three connections ssh
+  failed (it used to stay up, so the pane reconnected for ever without
+  ssh's reason); it removes its labels when it ends and the pane kills
+  only a tunnel it started (a tunnel run by hand in a shell left a
+  labelled shell, which a later pane adopted or killed); the mods refuse
+  a machine without a tunnel before the agent starts; 8 connections at
+  most.
 - Phase 4 defaults the builder chose; the user has not confirmed them:
   - Kill interrupts and releases adopted members instead of killing them,
     because they are terminals the person started. The alternative is to

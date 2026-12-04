@@ -6,7 +6,9 @@
  * (the `acp` pane) connects here as it would to a local bridge: the port is
  * in the `herdr.swarm.tunnel.port` label of the tunnel's own terminal, the
  * bridge's token in that terminal's token file. The tunnel ends with the
- * bridge's terminal.
+ * bridge's terminal, or when ssh fails `SSH_FAILURES` connections in a row
+ * (exit 1, ssh's last line the last thing it prints). Every way out takes
+ * both labels off its terminal: a shell that ran it is no tunnel afterwards.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { unlinkSync } from "node:fs";
@@ -14,7 +16,7 @@ import net from "node:net";
 
 import { hcGet, hcJson, hcLabel, hcMachines, HcError, splitAddress } from "./hc.ts";
 import { tokenFile } from "./paths.ts";
-import { errorMessage, sleep, writePrivateFile } from "./util.ts";
+import { errorMessage, sleep, withTimeout, writePrivateFile } from "./util.ts";
 
 /** The label that names the bridge a tunnel reaches: `<machine>/<tX>`. */
 export const TUNNEL_LABEL = "herdr.swarm.tunnel";
@@ -28,6 +30,19 @@ const PORT_POLL_MS = 250;
 const LIVE_POLL_MS = 2000;
 /** This many checks in a row that hc could not answer (the machine is away) end the tunnel. */
 const LIVE_FAILURES = 30;
+/** ssh gives up on a machine that does not answer after this long, well inside a client's wait for `hello`. */
+const SSH_CONNECT_SECONDS = 10;
+/**
+ * This many connections in a row whose ssh failed before it passed a byte
+ * from the bridge end the tunnel: it cannot log in, or may not forward.
+ */
+export const SSH_FAILURES = 3;
+/** Connections at one time, each of which is an ssh; one more is closed at once. */
+export const MAX_CONNECTIONS = 8;
+/** How long the exit waits for hc to take the labels off. */
+const UNLABEL_MS = 3000;
+/** This much of an ssh's stderr is kept, for its last line. */
+const STDERR_TAIL = 2000;
 
 /** What the tunnel prints once it listens, as one JSON line. */
 export interface TunnelInfo {
@@ -44,10 +59,18 @@ export interface TunnelInfo {
 /**
  * The ssh arguments for one connection: stdio becomes a stream to
  * `127.0.0.1:<port>` on the target. hc's `host:2222` form becomes `-p`; the
- * destination comes after `--`, so it is never read as an option.
+ * destination comes after `--`, so it is never read as an option. It never
+ * asks (`BatchMode`) and does not wait long for a machine that is away.
  */
 export function sshArgs(target: string, port: number): string[] {
-  const args = ["-o", "BatchMode=yes", "-W", `127.0.0.1:${port}`];
+  const args = [
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    `ConnectTimeout=${SSH_CONNECT_SECONDS}`,
+    "-W",
+    `127.0.0.1:${port}`,
+  ];
   const m = /^(.+):(\d+)$/.exec(target);
   // `[::1]:22` and `host:22` carry a port; a bare IPv6 address does not.
   if (m && (m[1]!.endsWith("]") || !m[1]!.includes(":"))) {
@@ -128,11 +151,61 @@ export async function runTunnel(address: string): Promise<number> {
 
   const sockets = new Set<net.Socket>();
   const children = new Set<ChildProcess>();
-  const server = net.createServer((socket) => {
+  const server = net.createServer();
+  const terminalId = process.env.HC_TERMINAL_ID || null;
+  const tokenPath = tokenFile(terminalId ?? String(process.pid));
+  let closed = false;
+  let done: (code: number) => void = () => {};
+  const finished = new Promise<number>((resolve) => (done = resolve));
+  /** Every way out: the port, the connections, the token, the labels. */
+  const close = (code: number): void => {
+    if (closed) return;
+    closed = true;
+    for (const socket of sockets) socket.destroy();
+    for (const child of children) child.kill("SIGTERM");
+    try {
+      unlinkSync(tokenPath);
+    } catch {
+      /* already gone */
+    }
+    // A terminal that outlives the tunnel (a shell that ran it) must not look like one:
+    // a pane would adopt it and wait for a token that is gone.
+    const unlabelled = terminalId
+      ? withTimeout(
+          hcLabel(terminalId, { [TUNNEL_LABEL]: "", [TUNNEL_PORT_LABEL]: "" }),
+          UNLABEL_MS,
+        ).catch(() => null)
+      : Promise.resolve(null);
+    const unbound = new Promise<void>((resolve) => server.close(() => resolve()));
+    void Promise.all([unlabelled, unbound]).then(() => done(code));
+  };
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+    process.once(signal, () => close(0));
+  }
+
+  /** Connections in a row whose ssh failed before a byte came from the bridge. */
+  let failures = 0;
+  /** One more such connection; at `SSH_FAILURES` the tunnel ends, ssh's reason its last line. */
+  const sshFailed = (reason: string): void => {
+    if (closed || ++failures < SSH_FAILURES) return;
+    process.stderr.write(
+      `herdr-swarm tunnel: ssh to ${target} failed ${SSH_FAILURES} connections in a row; its last line:\n${reason}\n`,
+    );
+    close(1);
+  };
+  server.on("connection", (socket) => {
+    if (closed || sockets.size >= MAX_CONNECTIONS) {
+      socket.on("error", () => {});
+      socket.destroy();
+      return;
+    }
     const child = spawn(ssh, sshArgs(target, remotePort), { stdio: ["pipe", "pipe", "pipe"] });
     sockets.add(socket);
     children.add(child);
     let over = false;
+    /** A byte came from the bridge: ssh logged in and forwarded. */
+    let passed = false;
+    let tail = "";
     const end = (): void => {
       if (over) return;
       over = true;
@@ -141,12 +214,33 @@ export async function runTunnel(address: string): Promise<number> {
       socket.destroy();
       child.kill("SIGTERM");
     };
-    child.stderr.on("data", (chunk: Buffer) => process.stderr.write(chunk));
-    child.on("error", (err) => {
-      process.stderr.write(`herdr-swarm tunnel: cannot run ${ssh}: ${err.message}\n`);
-      end();
+    child.stderr.on("data", (chunk: Buffer) => {
+      process.stderr.write(chunk);
+      tail = (tail + chunk.toString("utf8")).slice(-STDERR_TAIL);
     });
-    child.on("close", end);
+    child.stdout.once("data", () => {
+      passed = true;
+      failures = 0;
+    });
+    child.on("error", (err) => {
+      const reason = `cannot run ${ssh}: ${err.message}`;
+      process.stderr.write(`herdr-swarm tunnel: ${reason}\n`);
+      // Ended from this side first (the client left): nothing is known about ssh.
+      const own = over;
+      end();
+      if (!own) sshFailed(reason);
+    });
+    child.on("close", (code, signal) => {
+      const own = over;
+      end();
+      if (own || passed || code === 0) return;
+      const last = tail
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .pop();
+      sshFailed(last ?? `${ssh} exited with ${code ?? signal ?? "no code"} and said nothing`);
+    });
     child.stdin.on("error", end);
     child.stdout.on("error", end);
     socket.on("error", end);
@@ -159,28 +253,6 @@ export async function runTunnel(address: string): Promise<number> {
     server.listen(0, "127.0.0.1", resolve);
   });
   const port = (server.address() as net.AddressInfo).port;
-
-  const terminalId = process.env.HC_TERMINAL_ID || null;
-  const tokenPath = tokenFile(terminalId ?? String(process.pid));
-  let closed = false;
-  let done: (code: number) => void = () => {};
-  const finished = new Promise<number>((resolve) => (done = resolve));
-  /** Every way out: the port, the connections, the token. */
-  const close = (code: number): void => {
-    if (closed) return;
-    closed = true;
-    for (const socket of sockets) socket.destroy();
-    for (const child of children) child.kill("SIGTERM");
-    try {
-      unlinkSync(tokenPath);
-    } catch {
-      /* already gone */
-    }
-    server.close(() => done(code));
-  };
-  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
-    process.once(signal, () => close(0));
-  }
 
   try {
     // The token before the labels: a client reads the port first, then the token.
