@@ -306,7 +306,10 @@ the vendor's call.
   `--shepherd`). A folder that is not there yet is created. Model and Effort list what the chosen agent offered at
   its last start and default to "agent default", which passes nothing;
   an agent that has not run here yet has no selectors, only a line saying
-  they appear after its first run. Opened from a space on another
+  they appear after its first run. The Model and Effort pickers have a
+  filter box for searching long lists (such as OpenRouter's hundreds of
+  models) by name, id, group or description; its × clears the filter,
+  and Esc clears the filter, then closes the picker, then the dialog. Opened from a space on another
   machine, it lists that machine's agents and their records, the folder
   is a folder there (the field says "Folder on <machine>"), and the mock
   is not offered. For a machine hc reaches through a command (`--via`)
