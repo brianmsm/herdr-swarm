@@ -284,6 +284,23 @@ export default class AcpNew extends View {
     run("tab.new", { name, space: f?.space, mod: "acp", props: { spawn: { agent, task: task || undefined, permissions: this.permissions, cwd, shepherd: this.shepherd || undefined, model, effort } } });
   }
 
+  /** Empties the value picker's filter box. */
+  clearFilter() {
+    this.filter = "";
+    this.values.set_value("");
+  }
+
+  /**
+   * Leaves the value picker. Its filter box goes with it, so the keyboard
+   * returns to the task: a focus left on a box that is gone reaches no key
+   * handler, and neither Esc nor ⌘↵ would do anything.
+   */
+  closeValues() {
+    this.choosing = null;
+    this.clearFilter();
+    this.task.focus();
+  }
+
   /**
    * @param {KeyEvent} e
    * @param {Context} cx
@@ -292,14 +309,10 @@ export default class AcpNew extends View {
     if (e.key === "escape") {
       // Clear a filter, then leave an open list, then leave the dialog.
       if (this.choosing && this.filter) {
-        this.filter = "";
-        this.values.set_value("");
+        this.clearFilter();
         this.values.focus();
-      } else if (this.choosing) {
-        this.choosing = null;
-        this.filter = "";
-        this.values.set_value("");
-      } else this.close();
+      } else if (this.choosing) this.closeValues();
+      else this.close();
       cx.notify();
       return cx.stop_propagation();
     }
@@ -460,12 +473,12 @@ export default class AcpNew extends View {
           .cursor_pointer()
           .hover((h) => h.bg(t.hover))
           .on_click((_e, cx) => {
-            this.choosing = on ? null : key;
-            this.filter = "";
-            this.values.set_value("");
-            if (this.choosing) {
+            if (on) this.closeValues();
+            else {
+              this.choosing = key;
+              this.clearFilter();
               this.values.focus();
-              cx.timer.after(80, () => this.values.focus());
+              cx.timer.after(80, () => this.choosing === key && this.values.focus());
             }
             cx.notify();
           })
@@ -490,7 +503,7 @@ export default class AcpNew extends View {
     const all = [{ value: null, name: "agent default", description: `whatever ${this.agent} starts on` }, ...option.options];
     // "agent default" stays reachable only while it matches; otherwise the
     // filter shows exactly the values that contain what was typed.
-    const values = this.filter ? all.filter((v) => `${v.name} ${v.value} ${v.group ?? ""} ${v.description ?? ""}`.toLowerCase().includes(this.filter)) : all;
+    const values = this.filter ? all.filter((v) => `${v.name} ${v.value ?? ""} ${v.group ?? ""} ${v.description ?? ""}`.toLowerCase().includes(this.filter)) : all;
     /** @type {string | undefined} */
     let group;
     return v_flex()
@@ -512,7 +525,25 @@ export default class AcpNew extends View {
           .bg(t.background)
           .cursor_text()
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .child(Input.new(this.values).h_full().w_full().text_size(12).text_color(t.foreground)),
+          .child(Input.new(this.values).h_full().flex_1().min_w(0).text_size(12).text_color(t.foreground))
+          // Clears the filter without the keyboard, whatever Esc does in the host.
+          .when(Boolean(this.values.value()), (el) =>
+            el.child(
+              div()
+                .id("acp-new-filter-clear")
+                .flex_none()
+                .px(4)
+                .text_color(t.dim)
+                .cursor_pointer()
+                .hover((h) => h.text_color(t.foreground))
+                .on_click((_e, cx) => {
+                  this.clearFilter();
+                  this.values.focus();
+                  cx.notify();
+                })
+                .child("×"),
+            ),
+          ),
       )
       .when(!values.length, (el) => el.child(div().flex_none().px(8).py(6).text_size(11.5).text_color(t.dim).child("No values match.")))
       .child(
@@ -539,9 +570,7 @@ export default class AcpNew extends View {
                 .on_click((_e, cx) => {
                   if (key === "model") this.model = v.value;
                   else this.effort = v.value;
-                  this.choosing = null;
-                  this.filter = "";
-                  this.values.set_value("");
+                  this.closeValues();
                   cx.notify();
                 })
                 .child(div().w(12).flex_none().text_color(t.accent).child(on ? "●" : ""))
@@ -657,7 +686,8 @@ export default class AcpNew extends View {
           ),
       )
       .when(Boolean(this.error), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(this.error)))
-      .child(div().flex_1().min_h(choosing ? 0 : 8))
+      // The picker takes the free height; without it this keeps the buttons at the bottom.
+      .when(!choosing, (el) => el.child(div().flex_1().min_h(8)))
       .child(
         h_flex()
           .flex_none()
