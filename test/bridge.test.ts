@@ -524,6 +524,28 @@ describe("bridge", () => {
     c.end();
   });
 
+  it("prints a reply that comes with no turn running, then draws the prompt mark again", async () => {
+    // On a terminal: the agent's text is wrapped word by word, and an idle bridge shows `❯`.
+    bridge = await startBridge(sb, [], { FAKE_LATE_TEXT: " The check passed." }, "fake", true);
+    const { c } = await connectBridge(bridge);
+    await c.call("prompt", { text: "ping" });
+    await c.notification("turn.end", (p: { turn: number }) => p.turn === 1);
+    await c.notification(
+      "update",
+      (p: { update: { content?: { text?: string } } }) => p.update.content?.text === " passed.",
+    );
+    await sleep(600);
+    const out = bridge.stdout();
+    // In the erased prompt mark's place, its leading space dropped, as one line: every word,
+    // the last included. Then the prompt mark again, the last thing on the screen.
+    expect(out).toContain("\u001b[2KThe check passed.\r\n");
+    expect(out.trimEnd().endsWith("\u001b[1;36m❯\u001b[0m")).toBe(true);
+    c.end();
+    // The wrapper ends the bridge when its stdin closes.
+    bridge.child.stdin!.end();
+    expect((await bridge.exited).code).not.toBeNull();
+  });
+
   it("takes prompts from stdin and prints the transcript with OSC 7501 reports", async () => {
     bridge = await startBridge(sb, ["--task", "first"]);
     const { c } = await connectBridge(bridge);

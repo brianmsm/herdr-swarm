@@ -24,6 +24,10 @@
  * thought_level; low, medium, high, and without high while the model is
  * `small`), `mode` (category mode; the session's modes) and the boolean
  * `fast` (category model_config).
+ *
+ * FAKE_LATE_TEXT=<text> sends that text 100 ms after the turn's answer, a
+ * word to an agent_message_chunk, with no turn running: as Claude's adapter
+ * streams what Claude Code says by itself when a background task ends.
  */
 import { appendFileSync, writeFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
@@ -287,6 +291,19 @@ const app = agent({ name: "fake-agent" })
     // stopReason "error" before the bridge reports the error status, as live.
     if (process.env.FAKE_FAIL_ON && text.includes(process.env.FAKE_FAIL_ON)) {
       throw new Error(`fake-agent refuses ${process.env.FAKE_FAIL_ON}`);
+    }
+    const late = process.env.FAKE_LATE_TEXT;
+    if (late) {
+      setTimeout(() => {
+        void (async () => {
+          for (const word of late.split(/(?= )/)) {
+            await update(client, {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: word },
+            });
+          }
+        })();
+      }, 100);
     }
     return { stopReason: "end_turn" };
   });

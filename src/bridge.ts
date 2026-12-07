@@ -171,6 +171,11 @@ const GOLDEN_TIMEOUT_MS = 180_000;
 /** What a shepherd reports after `shepherd.stop`, until its next turn starts. */
 const STOPPED: Status = { state: "idle", msg: "stopped" };
 const STDERR_CAP = 64 * 1024;
+/**
+ * `pretty`: how long output with no turn running must be quiet before the prompt mark comes
+ * back. The adapter sends such a reply in a burst, so this is longer than its gaps.
+ */
+const UNPROMPTED_QUIET_MS = 300;
 
 /** One `herdr-swarm run` process: an ACP client for one agent plus the control socket. */
 export class Bridge {
@@ -213,6 +218,8 @@ export class Bridge {
   private readonly md = new MarkdownStream(() => (process.stdout.columns || 80) - 1);
   /** `pretty`: the prompt mark is the last thing on the screen. */
   private promptShown = false;
+  /** `pretty`: brings the prompt mark back once unprompted output is quiet (`settleUnprompted`). */
+  private unpromptedTimer: NodeJS.Timeout | null = null;
   /** stdin is a terminal in raw mode: the bridge echoes input itself, and gives the mode back at exit. */
   private rawInput = false;
 
@@ -516,8 +523,32 @@ export class Bridge {
       this.server.broadcast("config", { config: this.store.state.config });
     }
     if (printed === null) return;
-    if (update.sessionUpdate === "agent_message_chunk") this.say(printed);
-    else this.line(printed, STYLE.dim);
+    // Output with no turn running: Claude Code goes on by itself when a background task it
+    // started ends, and its adapter streams that outside any prompt. It takes the prompt
+    // mark's place, and nothing ends it but the agent falling quiet.
+    const unprompted = !this.running && !this.closing;
+    if (update.sessionUpdate === "agent_message_chunk") {
+      // In the prompt mark's place it starts a line: a space that would join it to the text
+      // before goes.
+      this.say(unprompted && this.promptShown ? printed.trimStart() : printed);
+    } else this.line(printed, STYLE.dim);
+    if (unprompted) this.settleUnprompted();
+  }
+
+  /**
+   * `pretty`: once unprompted output has been quiet for `UNPROMPTED_QUIET_MS`, what the
+   * markdown stream holds goes out and the prompt mark comes back, as at a turn's end.
+   */
+  private settleUnprompted(): void {
+    if (!this.pretty) return;
+    if (this.unpromptedTimer) clearTimeout(this.unpromptedTimer);
+    this.unpromptedTimer = setTimeout(() => {
+      this.unpromptedTimer = null;
+      if (this.running || this.closing) return;
+      this.endAgentText();
+      this.showPrompt();
+    }, UNPROMPTED_QUIET_MS);
+    this.unpromptedTimer.unref();
   }
 
   private async onPermission(
@@ -646,6 +677,9 @@ export class Bridge {
 
   private async runTurn(turn: QueuedTurn): Promise<void> {
     this.running = turn;
+    // A turn ends unprompted output itself, as it ends its own.
+    if (this.unpromptedTimer) clearTimeout(this.unpromptedTimer);
+    this.unpromptedTimer = null;
     this.store.state.turn = turn.turn;
     this.store.state.running = true;
     this.store.state.error = null;

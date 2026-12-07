@@ -5,7 +5,9 @@
 - `helpers.ts`: `makeSandbox` (temp `HOME`, work dir, a registry file whose
   agent `fake` is the fake agent, every `HC_*` variable removed),
   `startBridge` and `connectBridge` (a real `herdr-swarm run` process and a
-  socket client), `TestClient`. `CLI` is `src/cli.ts`, or the built
+  socket client; `startBridge` with `tty` runs it on a pseudo-terminal
+  through Python's `pty`, `PTY`, for the styled output and the `❯` mark),
+  `TestClient`. `CLI` is `src/cli.ts`, or the built
   bundle with `HERDR_SWARM_TEST_BUNDLE=1` (CI sets it, after its Build
   step; run `script/build` first when setting it by hand).
 - `fake-agent.ts`: a scripted ACP agent over stdio. Its behaviour is set by
@@ -37,7 +39,8 @@
   members; with `--gsd`, a fake `GsdAdvisor`: `next`, `nextError`,
   `held` and the advance recorded in `Caps`.
 - `render.test.ts`: `MarkdownStream` alone: styles, links, wrap. The bridge
-  suites run on pipes, so they see the plain transcript.
+  suites run on pipes, so they see the plain transcript, except where
+  `startBridge` is given `tty`.
 - `bridge.test.ts`: the bridge end to end over its socket and PTY, and
   its config options: `State.config`, `config.set`, `--model` and
   `--effort`, the agent record.
