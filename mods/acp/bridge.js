@@ -70,8 +70,8 @@ import { Buffer } from "buffer";
 /** @typedef {{ state: "idle" | "working" | "blocked" | "done" | "error", kind?: string, msg?: string }} Status */
 /** @typedef {"user" | "agent" | "thought" | "tool"} Role */
 /** One transcript entry; a `tool` one (text = title) marks where a tool call first appeared. */
-/** Where a turn's prompt came from; `event` is a shepherd's batch of events. */
-/** @typedef {"stdin" | "socket" | "task" | "event"} TurnSource */
+/** Where a turn's prompt came from; `event` is a shepherd's batch of events, `agent` none: the agent went on by itself. */
+/** @typedef {"stdin" | "socket" | "task" | "event" | "agent"} TurnSource */
 /** `source`: on the user entry the bridge wrote for a prompt. */
 /** @typedef {{ turn: number, role: Role, text: string, toolCallId?: string, source?: TurnSource }} Entry */
 /** A `permission.request` notification, kept in `State.pendingPermissions` until answered. */
@@ -265,7 +265,8 @@ const CAP = 2 * 1024 * 1024;
 /**
  * A run of text in a turn; `fromStart` when `turn.start` gave it (the prompt).
  * `source`: on a user item, where the prompt came from; `event` is a shepherd's
- * batch of events, which the pane draws as a card, not as something the person said.
+ * batch of events, which the pane draws as a card, not as something the person said;
+ * `agent` is no prompt at all: the agent went on by itself, and the pane says so.
  */
 /** @typedef {{ kind: "user" | "agent" | "thought", text: string, fromStart?: boolean, source?: TurnSource, key?: string }} TextItem */
 /** A tool card in its place among the text; the call itself is `State.toolCalls[id]`. */

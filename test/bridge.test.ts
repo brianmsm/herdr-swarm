@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentCache } from "../src/agents.ts";
 import { swarmMcpServer } from "../src/bridge.ts";
 import { parseReports } from "../src/osc.ts";
+import { formatTranscript } from "../src/swarm.ts";
 import type { ConfigOption, State } from "../src/state.ts";
 import { PASTE_END, PASTE_OFF, PASTE_ON, PASTE_START } from "../src/stdin.ts";
 import {
@@ -524,28 +525,6 @@ describe("bridge", () => {
     c.end();
   });
 
-  it("prints a reply that comes with no turn running, then draws the prompt mark again", async () => {
-    // On a terminal: the agent's text is wrapped word by word, and an idle bridge shows `❯`.
-    bridge = await startBridge(sb, [], { FAKE_LATE_TEXT: " The check passed." }, "fake", true);
-    const { c } = await connectBridge(bridge);
-    await c.call("prompt", { text: "ping" });
-    await c.notification("turn.end", (p: { turn: number }) => p.turn === 1);
-    await c.notification(
-      "update",
-      (p: { update: { content?: { text?: string } } }) => p.update.content?.text === " passed.",
-    );
-    await sleep(600);
-    const out = bridge.stdout();
-    // In the erased prompt mark's place, its leading space dropped, as one line: every word,
-    // the last included. Then the prompt mark again, the last thing on the screen.
-    expect(out).toContain("\u001b[2KThe check passed.\r\n");
-    expect(out.trimEnd().endsWith("\u001b[1;36m❯\u001b[0m")).toBe(true);
-    c.end();
-    // The wrapper ends the bridge when its stdin closes.
-    bridge.child.stdin!.end();
-    expect((await bridge.exited).code).not.toBeNull();
-  });
-
   it("takes prompts from stdin and prints the transcript with OSC 7501 reports", async () => {
     bridge = await startBridge(sb, ["--task", "first"]);
     const { c } = await connectBridge(bridge);
@@ -864,5 +843,140 @@ describe("bridge", () => {
     const second = await connectBridge(bridge);
     await second.c.call("kill");
     expect(await bridge.exited).toEqual({ code: 1, signal: null });
+  });
+});
+
+describe("bridge: a turn of the agent's own", () => {
+  /** The `turn.start`, `turn.end` and `status` notifications, in order, as short strings. */
+  function turnsAndStatus(c: TestClient): string[] {
+    return c.received
+      .filter((m) => m.method === "turn.start" || m.method === "turn.end" || m.method === "status")
+      .map((m) => {
+        const p = m.params as Record<string, unknown>;
+        if (m.method === "turn.start") return `start ${String(p.turn)} ${String(p.source)}`;
+        if (m.method === "turn.end") return `end ${String(p.turn)} ${String(p.stopReason)}`;
+        return String(p.state);
+      });
+  }
+
+  it("is a turn from its first text to the usage that has a cost, with no prompt", async () => {
+    // As Claude Code goes on by itself when a background task it started ends.
+    bridge = await startBridge(sb, [], { FAKE_LATE_TEXT: " The check passed." });
+    const { c } = await connectBridge(bridge);
+    const from = c.received.length;
+    await c.call("prompt", { text: "ping" });
+    const start = await c.notification("turn.start", (p: { turn: number }) => p.turn === 2);
+    expect(start.params).toEqual({ turn: 2, text: "", source: "agent" });
+    expect(
+      (await c.notification("turn.end", (p: { turn: number }) => p.turn === 2)).params,
+    ).toEqual({ turn: 2, stopReason: "end_turn" });
+    await c.notification(
+      "status",
+      (p: { state: string }) => p.state === "done",
+      c.received.length - 1,
+    );
+    expect(turnsAndStatus({ received: c.received.slice(from) } as TestClient)).toEqual([
+      "working",
+      "start 1 socket",
+      "end 1 end_turn",
+      "done",
+      "working",
+      "start 2 agent",
+      "end 2 end_turn",
+      "done",
+    ]);
+    const state = (await c.call("state")) as State;
+    expect(state.transcript.filter((e) => e.turn === 2)).toEqual([
+      { turn: 2, role: "user", text: "", source: "agent" },
+      { turn: 2, role: "agent", text: " The check passed." },
+    ]);
+    // What `read` gives: the turn with its marker, its text and its end.
+    expect(formatTranscript(state)).toBe(
+      "(continues on its own)\n The check passed.\n\n-- end_turn --",
+    );
+    // The transcript on the terminal: a marker in the prompt's place, the text, the end.
+    // eslint-disable-next-line no-control-regex
+    const text = bridge.stdout().replace(/\u001b\]7501;[^\u001b]*\u001b\\/g, "");
+    expect(text).toContain("(continues on its own)\nThe check passed.\n\n-- end_turn --\n");
+    c.end();
+  });
+
+  it("ends once the agent is quiet when no usage with a cost comes, and a prompt waits for it", async () => {
+    bridge = await startBridge(sb, [], {
+      FAKE_LATE_TEXT: " Done.",
+      FAKE_LATE_END: "quiet",
+      HERDR_SWARM_AGENT_QUIET_MS: "400",
+    });
+    const { c } = await connectBridge(bridge);
+    await c.call("prompt", { text: "ping" });
+    await c.notification("turn.start", (p: { turn: number }) => p.turn === 2);
+    // A prompt sent meanwhile is queued behind the agent's own turn.
+    expect(await c.call("prompt", { text: "next" })).toEqual({ turn: 3 });
+    expect(((await c.call("state")) as State).queued).toBe(1);
+    const end = await c.notification("turn.end", (p: { turn: number }) => p.turn === 2);
+    expect(end.params).toEqual({ turn: 2, stopReason: "end_turn" });
+    const next = await c.notification("turn.start", (p: { turn: number }) => p.turn === 3);
+    expect(next.params).toEqual({ turn: 3, text: "next", source: "socket" });
+    expect(c.received.indexOf(next)).toBeGreaterThan(c.received.indexOf(end));
+    await c.notification("turn.end", (p: { turn: number }) => p.turn === 3);
+    c.end();
+  });
+
+  it("is not over while a tool call of its own runs", async () => {
+    bridge = await startBridge(sb, [], {
+      FAKE_LATE_TEXT: " Running it.",
+      FAKE_LATE_TOOL: "1",
+      FAKE_LATE_END: "quiet",
+      HERDR_SWARM_AGENT_QUIET_MS: "200",
+    });
+    const { c } = await connectBridge(bridge);
+    await c.call("prompt", { text: "ping" });
+    const end = await c.notification("turn.end", (p: { turn: number }) => p.turn === 2);
+    const done = c.received.findIndex(
+      (m) =>
+        m.method === "update" &&
+        (m.params as { update: { sessionUpdate: string; status?: string } }).update.status ===
+          "completed" &&
+        (m.params as { update: { toolCallId?: string } }).update.toolCallId === "late-1",
+    );
+    expect(done).toBeGreaterThanOrEqual(0);
+    expect(c.received.indexOf(end)).toBeGreaterThan(done);
+    c.end();
+  });
+
+  it("ends cancelled on cancel", async () => {
+    bridge = await startBridge(sb, [], {
+      FAKE_LATE_TEXT: " Still going.",
+      FAKE_LATE_END: "quiet",
+      HERDR_SWARM_AGENT_QUIET_MS: "20000",
+    });
+    const { c } = await connectBridge(bridge);
+    await c.call("prompt", { text: "ping" });
+    await c.notification("turn.start", (p: { turn: number }) => p.turn === 2);
+    await c.call("cancel");
+    const end = await c.notification("turn.end", (p: { turn: number }) => p.turn === 2);
+    expect(end.params).toEqual({ turn: 2, stopReason: "cancelled" });
+    expect((await c.call("state")) as State).toMatchObject({ running: false, turn: 2 });
+    c.end();
+  });
+
+  it("on a terminal: takes the prompt mark's place, wraps as a reply, then draws the mark again", async () => {
+    bridge = await startBridge(sb, [], { FAKE_LATE_TEXT: " The check passed." }, "fake", true);
+    const { c } = await connectBridge(bridge);
+    await c.call("prompt", { text: "ping" });
+    await c.notification("turn.end", (p: { turn: number }) => p.turn === 2);
+    await sleep(300);
+    // eslint-disable-next-line no-control-regex
+    const out = bridge.stdout().replace(/\u001b\]7501;[^\u001b]*\u001b\\/g, "");
+    // The mark erased, the marker, then the text whole, its leading space dropped, and the
+    // prompt mark again as the last thing on the screen.
+    expect(out).toContain(
+      "❯\u001b[0m \r\u001b[2K\u001b[2m(continues on its own)\u001b[0m\r\nThe check passed.\r\n",
+    );
+    expect(out.trimEnd().endsWith("\u001b[1;36m❯\u001b[0m")).toBe(true);
+    c.end();
+    // The wrapper ends the bridge when its stdin closes.
+    bridge.child.stdin!.end();
+    expect((await bridge.exited).code).not.toBeNull();
   });
 });

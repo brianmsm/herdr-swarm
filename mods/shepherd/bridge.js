@@ -10,8 +10,8 @@ import { Buffer } from "buffer";
 
 /** The OSC 7501 report the bridge mirrors (`status` notifications, `State.status`). */
 /** @typedef {{ state: "idle" | "working" | "blocked" | "done" | "error", kind?: string, msg?: string }} Status */
-/** Where a turn's prompt came from; `event` is a shepherd's batch of events. */
-/** @typedef {"stdin" | "socket" | "task" | "event"} TurnSource */
+/** Where a turn's prompt came from; `event` is a shepherd's batch of events, `agent` none: the agent went on by itself. */
+/** @typedef {"stdin" | "socket" | "task" | "event" | "agent"} TurnSource */
 /** A transcript entry, as far as the console reads it. */
 /** @typedef {{ turn: number, role: string, text: string, source?: TurnSource }} Entry */
 /** A permission option: ACP's, or the summary a `blocked` event carries. */
