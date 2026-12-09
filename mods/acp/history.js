@@ -4,6 +4,10 @@
 // controls on the supported Herdr API, so keep eager, variable-height pages.
 export const HISTORY_LIMIT = 64;
 export const HISTORY_OVERLAP = 12;
+// Smaller edge-driven steps retain most of the preceding window, giving
+// variable-height rows room to preserve the viewport's boundary item.
+export const HISTORY_SCROLL_STEP = 16;
+export const HISTORY_EDGE_PX = 28;
 export const DETAIL_PAGE = 16384; // UTF-16 code units, not bytes
 export const LARGE_MESSAGE = 16384;
 const TITLE_PREVIEW = 160;
@@ -43,16 +47,77 @@ export function historyWindow(rows, endKey = null) {
  * @param {T[]} rows
  * @param {string|null} endKey
  * @param {"earlier"|"later"} direction
+ * @param {number} [stride]
  */
-export function historyStep(rows, endKey, direction) {
+export function historyStep(rows, endKey, direction, stride = HISTORY_LIMIT - HISTORY_OVERLAP) {
   const current = historyWindow(rows, endKey);
   if (!current.total) return current;
+  const step = Math.max(1, Math.min(HISTORY_LIMIT - HISTORY_OVERLAP, Math.floor(stride)));
   const end = direction === "earlier"
-    ? (current.start === 0 ? current.end : Math.max(Math.min(HISTORY_LIMIT, current.total), current.start + HISTORY_OVERLAP))
-    : Math.min(current.total, current.end + HISTORY_LIMIT - HISTORY_OVERLAP);
+    ? (current.start === 0 ? current.end : Math.max(Math.min(HISTORY_LIMIT, current.total), current.end - step))
+    : Math.min(current.total, current.end + step);
   let target = end - 1;
   while (target > 0 && !stable(rows[target])) target--;
   return historyWindow(rows, rows[target]?.key ?? null);
+}
+
+/**
+ * Only a gesture towards an available edge can request another window.
+ * A programmatic reveal or a stationary pointer must not page repeatedly.
+ * @param {{start:number,end:number,total:number}} page
+ * @param {number} y
+ * @param {number} viewport
+ * @param {number} content
+ * @param {"earlier"|"later"} direction
+ * @returns {"earlier"|"later"|null}
+ */
+export function historyEdge(page, y, viewport, content, direction) {
+  if (!Number.isFinite(y) || !Number.isFinite(viewport) || !Number.isFinite(content) || viewport <= 0 || content <= 0) return null;
+  const max = Math.max(0, content - viewport);
+  if (direction === "earlier" && page.start > 0 && y <= HISTORY_EDGE_PX) return "earlier";
+  if (direction === "later" && page.end < page.total && max - y <= HISTORY_EDGE_PX) return "later";
+  return null;
+}
+
+/**
+ * Select the old viewport's far boundary row. With the larger overlap,
+ * revealing that row in the next window keeps the reading position close
+ * to where it was. Herdr exposes reveal-item, not set-offset.
+ * Heights are supplied in scroll units; if they are missing/stale, return
+ * the adjacent overlap row rather than infer an exact pixel position.
+ * @template {{key:string,kind?:string}} T
+ * @param {{rows:T[]}} previous
+ * @param {{rows:T[]}} next
+ * @param {Map<string,number>} heights
+ * @param {{y:number,viewport:number,content:number}} geometry
+ * @param {"earlier"|"later"} direction
+ * @returns {string|null}
+ */
+export function historyReveal(previous, next, heights, geometry, direction) {
+  const keys = new Set(next.rows.map(r => r.key));
+  const common = previous.rows.filter(r => keys.has(r.key) && stable(r));
+  if (!common.length) return null;
+  const fallback = direction === "earlier" ? common.at(-1)?.key : common[0]?.key;
+  const measured = previous.rows.map(r => heights.get(r.key));
+  if (measured.some(h => h == null || !Number.isFinite(h) || h <= 0)) return fallback ?? null;
+  const total = measured.reduce((sum,h) => sum + (h ?? 0), 0);
+  // Two one-pixel markers and a small top pad are outside the rows.
+  if (total <= 0 || Math.abs(total + 12 - geometry.content) > Math.max(24, geometry.content * 0.04)) return fallback ?? null;
+  const boundary = Math.max(0, direction === "earlier" ? geometry.y + geometry.viewport - 11 : geometry.y - 11);
+  let edge = 0;
+  let index = 0;
+  for (; index < previous.rows.length - 1; index++) {
+    edge += measured[index] ?? 0;
+    if (edge >= boundary) break;
+  }
+  // Prefer the boundary item, or the nearest stable row in the overlap.
+  let nearest = common[0];
+  let distance = Infinity;
+  for (const row of common) {
+    const d = Math.abs(previous.rows.indexOf(row) - index);
+    if (d < distance) { distance = d; nearest = row; }
+  }
+  return nearest.key;
 }
 
 /** @param {string} text */

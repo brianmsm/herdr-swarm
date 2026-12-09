@@ -54,7 +54,11 @@ function prepare(source, name, count, detail = null) {
     this.follow=true;
     if (typeof this.refreshEditors==="function") this.refreshEditors();
     ${detail ? `
-      this.stepHistory("earlier",cx);
+      while (this.historyAnchor === null || historyWindow(this.rows(this.model.state),this.historyAnchor).start > 0) {
+        const previous = this.historyAnchor;
+        this.stepHistory("earlier",cx);
+        if (previous === this.historyAnchor) break;
+      }
       const all=this.model.turns.flatMap(t=>t.items);
       const section=${JSON.stringify(detail)};
       const item=all.find(i=>section==="large" ? i.kind==="user" && i.text.length>16384 :

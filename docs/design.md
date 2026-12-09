@@ -1784,14 +1784,21 @@ working on the console without agents.
   client that connects later.
 - The ACP transcript uses an ordinary variable-height scroll container
   and a bounded view of its rows (`mods/acp/history.js`). It draws at most
-  64 items; navigation overlaps 12, freezes by a stable row key while
-  reading, and falls back to the earliest retained page if the anchor is
-  evicted. The Latest control and a submitted prompt return to the tail.
+  64 items. A wheel/trackpad gesture near either end moves the window
+  by at most 16 rows, keeping at least 48 rows in common. A one-shot
+  post-layout check reads the native scroll geometry, and a short settle
+  guard prevents reusing the old layout. Reading freezes by a stable
+  row key; if it is evicted, the earliest retained page is shown. Row
+  heights are recorded without invalidating the view, and the native
+  handle reveals the previous viewport's boundary row when possible.
+  Herdr exposes reveal-item rather than exact scroll-offset restoration,
+  so this is approximate position preservation, not pixel-exact continuous
+  virtualization. The Latest control and a submitted prompt return to the tail.
   The bridge and model retain their existing history limits; no protocol
   or agent context changes. Native lazy lists on the supported Herdr API
   cannot host the transcript's per-row interactive handlers and retained
   controls; the measured GPUI list also lacks programmatic scroll
-  anchoring. Overlapping pages keep Markdown and the existing interaction
+  anchoring. Overlapping windows keep Markdown and the existing interaction
   model without constructing every historical row each frame.
 - Tool cards are collapsed initially. Only the explicitly opened detail
   allocates a retained read-only editor, including diffs. The detail

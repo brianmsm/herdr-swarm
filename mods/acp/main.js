@@ -25,7 +25,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, EditorState, Editor, Popover, Scrollbar, ScrollHandle } from "gpui-base";
 import { terminals, focused, panes, spaces, theme, props, hc, exec, home, readTextFile, shared, setShared, nextCommand, settings, run } from "herdr";
 import { Connection, Model, textOf, diffLines, eventSummary, configOption, hcTrouble, noTunnel } from "./bridge.js";
-import { historyWindow, historyStep, briefTitle, detailPages, detailSlice, LARGE_MESSAGE } from "./history.js";
+import { historyWindow, historyStep, historyEdge, historyReveal, HISTORY_SCROLL_STEP, briefTitle, detailPages, detailSlice, LARGE_MESSAGE } from "./history.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("gpui-kit").AsyncContext} AsyncContext */
@@ -154,6 +154,16 @@ export default class Acp extends View {
     this.historyAnchor = null; // last row of the reader's frozen window
     /** @type {"start"|"end"|null} */
     this.historyJump = null;
+    /** @type {string|null} */
+    this.historyReveal = null;
+    /** @type {Map<string,number>} */
+    this.historyHeights = new Map();
+    /** @type {import("gpui-kit").Task|null} */
+    this.historyCheck = null;
+    /** @type {"earlier"|"later"|null} */
+    this.historyDirection = null;
+    this.historyRevision = 0;
+    this.historySettling = false;
     /** @type {Connection | null} */
     this.conn = null;
     /** @type {Bridge | null} */
@@ -233,6 +243,7 @@ export default class Acp extends View {
     this.poll?.cancel();
     this.conn?.close("pane closed");
     this.releaseDetail();
+    this.cancelHistoryCheck();
     this.scroll.release();
   }
 
@@ -1478,25 +1489,82 @@ export default class Acp extends View {
     this.follow = true;
     this.historyAnchor = null;
     this.historyJump = "end";
+    this.historyReveal = null;
+    this.cancelHistoryCheck();
     if (this.detail && !historyWindow(this.rows(this.model.state)).rows.some(r => r.key === this.detail?.key)) this.releaseDetail();
+  }
+
+  /** Cancel any deferred gesture check when the pane is reset or closed. */
+  cancelHistoryCheck() {
+    this.historyRevision++;
+    this.historyCheck?.cancel();
+    this.historyCheck = null;
+    this.historyDirection = null;
+    this.historySettling = false;
+  }
+
+  /** Read the last completed native layout, not a guessed scroll position. */
+  historyGeometry() {
+    return { y: this.scroll.offset().y, viewport: this.scroll.viewport_size().height, content: this.scroll.content_size().height };
   }
 
   /** @param {"earlier"|"later"} direction @param {Context} cx */
   stepHistory(direction, cx) {
     const rows = this.rows(this.model.state);
-    const next = historyStep(rows, this.follow ? null : this.historyAnchor, direction);
+    const current = historyWindow(rows, this.follow ? null : this.historyAnchor);
+    const next = historyStep(rows, current.endKey, direction, HISTORY_SCROLL_STEP);
+    if (current.start === next.start && current.end === next.end) return;
+    this.historyReveal = historyReveal(current, next, this.historyHeights, this.historyGeometry(), direction);
     this.follow = false;
     this.historyAnchor = next.endKey;
-    // Keep an overlap with the preceding page, landing at its adjacent edge.
+    // If no overlap row can be revealed, land at the adjacent page edge.
     this.historyJump = direction === "earlier" ? "end" : "start";
+    this.historyRevision++;
+    this.historySettling = true;
     if (this.detail && !next.rows.some(r => r.key === this.detail?.key)) this.releaseDetail();
     cx.notify();
+    // A one-shot settle guard prevents a queued wheel event from paging on
+    // geometry belonging to the previous native layout.
+    const revision = this.historyRevision;
+    cx.timer.after(70, () => {
+      if (this.historyRevision === revision) this.historySettling = false;
+    });
+  }
+
+  /** @param {import("gpui-kit").ScrollWheelEvent} event @param {Context} cx */
+  scrollHistory(event, cx) {
+    if (!event.delta.y || this.historySettling || this.closing) return;
+    const direction = event.delta.y > 0 ? "earlier" : "later";
+    if (this.follow && direction === "earlier") {
+      this.freezeHistory();
+      cx.notify();
+    }
+    if (this.follow) return;
+    this.historyDirection = direction;
+    if (this.historyCheck) return;
+    const revision = this.historyRevision;
+    // The row receives the wheel before the native scroller. Read again
+    // after layout, so the gesture that reaches the edge can load history.
+    this.historyCheck = cx.timer.after(24, (cx) => {
+      this.historyCheck = null;
+      const direction = this.historyDirection;
+      this.historyDirection = null;
+      if (!direction || this.historyRevision !== revision || this.historySettling || this.follow || this.closing) return;
+      this.checkHistoryEdge(direction,cx);
+    });
+  }
+
+  /** @param {"earlier"|"later"} direction @param {Context} cx */
+  checkHistoryEdge(direction,cx) {
+    const page = historyWindow(this.rows(this.model.state), this.follow ? null : this.historyAnchor);
+    const g = this.historyGeometry();
+    if (historyEdge(page,g.y,g.viewport,g.content,direction)) this.stepHistory(direction,cx);
   }
 
   /**
-   * Only a bounded window is described to GPUI. All the rows remain in the
-   * model. The ordinary ScrollHandle still supports variable height Markdown,
-   * selectable text, tool clicks and the existing follow-to-end behavior.
+   * Only a bounded window is described to GPUI. Reaching either edge with
+   * the wheel/trackpad reveals more history automatically; the full model
+   * remains retained. There is no periodic redraw or growing DOM.
    * @param {Theme} t
    * @param {State} s
    */
@@ -1507,39 +1575,36 @@ export default class Acp extends View {
       return div().flex_1().min_h(0).p(18).text_color(t.dim).child(hint);
     }
     const page = historyWindow(rows, this.follow ? null : this.historyAnchor);
-    // There are three direct children: a start marker, the mixed-height rows,
-    // and an end marker. The handle reveals the relevant marker after layout.
-    if (this.follow || this.historyJump === "end") this.scroll.scroll_to_item(2);
+    const reveal = this.historyReveal ? page.rows.findIndex(r=>r.key===this.historyReveal) : -1;
+    // Direct children: start pad, each mixed-height row, end marker.
+    // The native handle can reveal a child but cannot set a pixel offset.
+    if (this.follow) this.scroll.scroll_to_item(page.rows.length+1);
+    else if (reveal>=0) this.scroll.scroll_to_item(reveal+1);
+    else if (this.historyJump === "end") this.scroll.scroll_to_item(page.rows.length+1);
     else if (this.historyJump === "start") this.scroll.scroll_to_item(0);
     this.historyJump = null;
-    return v_flex().id("acp-scroll").flex_1().min_h(0)
-      .when(page.rows.length < page.total, el => el.child(
-        h_flex().id("acp-history-nav").flex_none().h(32).px(12).gap(8).items_center()
-          .border_b(1).border_color(t.border).bg(t.surface)
-          .when(page.start > 0, v => v.child(this.button("acp-earlier","Earlier ↑",t,cx=>this.stepHistory("earlier",cx))))
-          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
-            .child(`Showing ${page.start+1}–${page.end} of ${page.total} items`))
-          .when(page.end < page.total, v => v.child(this.button("acp-later","Later ↓",t,cx=>this.stepHistory("later",cx))))
-          .when(!this.follow, v => v.child(this.button("acp-history-latest","Latest ↓",t,cx=>{this.latestHistory();cx.notify();})))
-      ))
-      .child(div().relative().flex_1().min_h(0)
-        .child(v_flex().id("acp-transcript").size_full().overflow_y_scroll().track_scroll(this.scroll)
-          .child(div().id("acp-start").flex_none().h(1))
-          .child(v_flex().flex_none().pt(10)
-            .on_scroll_wheel((e,cx)=>{
-              if (!this.follow || e.delta.y <= 0) return;
-              this.freezeHistory();
-              cx.notify();
-            })
-            .children(page.rows.map(r => this.row(t,r,s))))
-          .child(div().id("acp-end").flex_none().h(1)))
-        .child(Scrollbar.vertical("acp-transcript").absolute().inset_0())
-        .when(!this.follow && page.rows.length === page.total, el => el.child(
-          div().id("acp-latest").absolute().bottom(8).right(18).px(9).py(3).rounded(10)
-            .border(1).border_color(t.border).bg(t.background).text_size(11.5).text_color(t.dim)
-            .cursor_pointer().hover(st=>st.text_color(t.foreground))
-            .on_click((_e,cx)=>{this.latestHistory();cx.notify();})
-            .child("Latest ↓"))));
+    this.historyReveal = null;
+    // Keep measurements only for rows in the current bounded window.
+    const keys = new Set(page.rows.map(r=>r.key));
+    for (const key of this.historyHeights.keys()) if (!keys.has(key)) this.historyHeights.delete(key);
+    return div().id("acp-scroll").relative().flex_1().min_h(0)
+      .child(v_flex().id("acp-transcript").size_full().overflow_y_scroll().track_scroll(this.scroll)
+        .child(div().id("acp-start").flex_none().h(11).on_scroll_wheel((e,cx)=>this.scrollHistory(e,cx)))
+        .children(page.rows.map(r=>this.row(t,r,s).flex_none()
+          .on_size_change((size)=>{
+            const zoom = Number(settings().zoom) || 1;
+            this.historyHeights.set(r.key,size.height/zoom);
+          })
+          .on_scroll_wheel((e,cx)=>this.scrollHistory(e,cx))))
+        .child(div().id("acp-end").flex_none().h(1).on_scroll_wheel((e,cx)=>this.scrollHistory(e,cx))))
+      .child(Scrollbar.vertical("acp-transcript").absolute().inset_0())
+      .when(!this.follow, el => el.child(
+        div().id("acp-latest").absolute().bottom(8).right(18).px(9).py(3).rounded(10)
+          .border(1).border_color(t.border).bg(t.background).text_size(11.5).text_color(t.dim)
+          .cursor_pointer().hover(st=>st.text_color(t.foreground))
+          .on_click((_e,cx)=>{this.latestHistory();cx.notify();})
+          .tooltip(`Showing ${page.start+1}–${page.end} of ${page.total} retained items`)
+          .child("Latest ↓")));
   }
 
   /**
