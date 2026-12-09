@@ -1866,6 +1866,55 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
   with a template and says why, and `config` refuses a terminal that is
   not a bridge.
 
+## Model tiers
+
+A caller that picks `--model` has to know which models each agent offers
+and how good each is this month. A tier says what the work needs instead:
+tier 1 is the strongest, and any agent whose model sits in the tier will
+do. That also lets the same request land on whichever subscription still
+has tokens. `data/tiers.json` is the table a tier is resolved against; it
+is generated, committed, and rebuilt by `script/tiers`.
+
+- The unit is a model at an effort (`gpt-6-2-astra|low`), not a model:
+  the same model spans tiers across its efforts, at very different cost.
+  The effort is `unknown` where a source does not state it, which in
+  practice is the model's default.
+- Sources (`src/tiers/sources.ts`): Epoch AI's Benchmarking Hub (a ZIP of
+  one CSV per benchmark, keyed `<model>_<effort>`) and Vals AI (no export:
+  each benchmark page carries its table as an Astro island's props, with
+  cost and latency per test). Both are CC BY 4.0. Only results that are a
+  share or a percentage are used. A page or file that changes shape
+  yields nothing, and the build fails under fifty entries rather than
+  write a thin table.
+- Names: `modelKey` gives one spelling across sources (lower case, no
+  vendor prefix, `.` and `_` as `-`, no snapshot date). The same key is
+  what a model name an agent offers is matched against.
+- Ability (`fitFactor`): no model takes every benchmark, so raw averages
+  compare different tests. One factor is fitted under the table with
+  holes, `logit(score) ≈ loading[bench] × ability[unit] + offset[bench]`,
+  by alternating least squares; a unit is placed by the units that share
+  benchmarks with it. One factor is enough: fitted on coding-agent
+  benchmarks alone it ranks models the same (rank correlation 0.98 over
+  104 models, 2026-12-08). What a unit does beyond its ability on those
+  benchmarks is kept as `coding`, the mean residual.
+- Cost: log10 dollars per task, fitted the same way with every loading at
+  1, as an offset from each benchmark's mean. It is reported against the
+  median unit (`cost: 0.1` is a tenth). Latency likewise; it follows cost
+  only loosely (0.46), so it is its own field.
+- Tiers: natural breaks on ability into five (`abilityTier`). Then cost
+  moves a unit: a tenfold cost difference from the median is worth half a
+  tier (`--per-tenfold`), so a cheap unit high in tier 3 becomes tier 2
+  and a dear one low in tier 1 becomes tier 2. `tier` is the result.
+- A unit needs four benchmarks to be listed and two priced ones to have
+  a cost. `benchmarks` says how many it rests on; under eight is thin,
+  and thin units of one model can come out of order across efforts.
+- Only models released in the last nine months are fitted (`--since`). A
+  model no source dates is left out.
+
+Not built yet: resolving a tier to an agent, model and effort at `spawn`
+(against the agent cache, by `modelKey`); the weekly rebuild in CI;
+falling over to another agent in the tier when one is out of tokens.
+
 ## Decisions
 
 - TypeScript, Node >= 22.4, pnpm, ESM, one bundled `dist/herdr-swarm.js`.

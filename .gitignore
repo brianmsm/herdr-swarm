@@ -5,3 +5,4 @@ coverage
 
 # Herdr writes this into loaded mod folders (and a jsconfig.json, which is committed)
 mods/*/gpui-kit.d.ts
+.cache/

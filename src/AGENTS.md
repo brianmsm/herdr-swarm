@@ -22,6 +22,12 @@
   handled events held as notes, `due()`), and, when
   it exits, the interrupt and release of adopted members and the removal
   of its own role label (`leave`, started by `beginClose`).
+- `tiers/`: what `script/tiers` runs to write `data/tiers.json`; nothing
+  in the CLI imports it yet. `fit.ts`: the arithmetic, pure (`modelKey`,
+  `fitFactor`, `naturalBreaks`, `tierOf`, `costShift`). `sources.ts`: the
+  fetch into `.cache/tiers` and the parsers (`parseEpoch`, `parseVals`,
+  `parseCsv`). `build.ts`: `buildEntries` and the file's shape
+  (`TiersFile`, `TierEntry`). See "Model tiers" in `docs/design.md`.
 - `rpc-server.ts`: the bridge's TCP line-JSON-RPC server: token auth,
   broadcast.
 - `state.ts`: the merged session snapshot (`State`, `Entry`, `Shepherd`,

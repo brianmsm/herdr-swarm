@@ -1,0 +1,6 @@
+#!/usr/bin/env sh
+# Rebuild data/tiers.json from the benchmark sources. Needs the network and
+# unzip; --offline reuses .cache/tiers. Args pass through to src/tiers/build.ts.
+set -eu
+cd "$(dirname "$0")/.."
+exec node --experimental-strip-types --no-warnings src/tiers/build.ts "$@"
