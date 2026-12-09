@@ -251,8 +251,10 @@ turn starts after the last reconstructed historical turn.
 
 ### `update {update}`
 
-The ACP `session/update` params verbatim (`sessionId`, `update`). Every
-`sessionUpdate` variant passes through unchanged.
+Live ACP `session/update` params verbatim (`sessionId`, `update`). Every
+live `sessionUpdate` variant passes through unchanged. Historical updates
+during `session/load` are represented by the completed `session.loaded`
+snapshot instead.
 
 ### `status {state, kind?, msg?}`
 

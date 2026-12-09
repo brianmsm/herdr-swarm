@@ -54,6 +54,7 @@ import {
   StateStore,
   type ConfigOption,
   type PermissionRequest,
+  type SessionLoaded,
   type ShepherdEvent,
   type TurnSource,
 } from "./state.ts";
@@ -327,7 +328,7 @@ export class Bridge {
     this.startWatcher();
     if (this.opts.resume) {
       // Replay is a completed historical snapshot, not an active prompt.
-      this.server.broadcast("session.loaded", { state: this.snapshot() });
+      this.server.broadcast("session.loaded", { state: this.snapshot() } satisfies SessionLoaded);
       if (this.opts.task) {
         this.enqueue(this.opts.task, undefined, "task");
         return;

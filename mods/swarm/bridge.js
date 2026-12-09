@@ -1,6 +1,8 @@
 // The socket to one `herdr-swarm run` bridge (docs/bridge-protocol.md): the
 // Connection from mods/acp/bridge.js and a one-shot `call` for the board,
-// which only ever sends one request and reads its answer.
+// which only ever sends one request and reads its answer. It deliberately
+// ignores streaming notifications, including session.loaded: the one-shot
+// board reads the current state from the request result, not a replay.
 
 import { connect } from "net";
 import { Buffer } from "buffer";

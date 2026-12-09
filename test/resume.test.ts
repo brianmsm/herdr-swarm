@@ -12,12 +12,16 @@ import {
   type Sandbox,
 } from "./helpers.ts";
 import type { State } from "../src/state.ts";
+import { startFakeHc, type FakeHc } from "./fake-hc.ts";
 
 const exec = promisify(execFile);
 let sb: Sandbox;
 let bridge: RunningBridge | null;
-beforeEach(() => {
+let fake: FakeHc;
+beforeEach(async () => {
   sb = makeSandbox({ FAKE_RESUME: "1" });
+  fake = await startFakeHc(sb.dir, { env: sb.env });
+  sb.env.PATH = `${fake.binDir}${path.delimiter}${sb.env.PATH ?? ""}`;
   bridge = null;
 });
 afterEach(async () => {
@@ -25,6 +29,7 @@ afterEach(async () => {
     bridge.child.kill("SIGKILL");
     await bridge.exited;
   }
+  await fake.close();
   sb.cleanup();
 });
 
@@ -113,6 +118,19 @@ describe("native ACP history", () => {
     await second.c.call("close");
     second.c.end();
     await bridge.exited;
+  });
+
+  it("refuses a session already labelled by a running bridge", async () => {
+    await fake.run(
+      [process.execPath, "-e", "setInterval(() => {}, 1000)"],
+      ["--label", "herdr.swarm.session=fake-session-1"],
+    );
+    await expect(
+      exec(process.execPath, [CLI, "run", "fake", "--cwd", sb.work, "--resume", "fake-session-1"], {
+        env: sb.env,
+        timeout: 10_000,
+      }),
+    ).rejects.toMatchObject({ stderr: expect.stringContaining("Session is already open") });
   });
 
   it("fails closed for missing session or unsupported load, without creating a new session", async () => {

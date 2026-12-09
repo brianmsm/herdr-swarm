@@ -106,6 +106,8 @@ import { Buffer } from "buffer";
 /** @typedef {{ version: string, protocol: "1", terminal: string | null, agent: string, cwd: string, permissions: "bypass" | "parent", pid: number, port: number, shepherd?: boolean, gsd?: boolean, golden?: boolean, triage?: string | null }} Bridge */
 /** The result of `hello`. */
 /** @typedef {{ bridge: Bridge, state: State }} Hello */
+/** Completed history replay replaces the snapshot, not a live turn. */
+/** @typedef {{ state: State }} SessionLoaded */
 /** The result of `shepherd.stop`. */
 /** @typedef {{ interrupted: string[], failed: { terminal: string, error: string }[] }} Stopped */
 /** `exit`'s params. */
@@ -326,7 +328,7 @@ export class Model {
     const sh = this.shepherd;
     switch (method) {
       case "session.loaded":
-        this.reset(/** @type {Partial<State>} */ (p.state ?? {}));
+        this.reset(/** @type {SessionLoaded["state"]} */ (p.state ?? {}));
         return true;
       case "turn.start":
         s.turn = p.turn ?? s.turn + 1;
