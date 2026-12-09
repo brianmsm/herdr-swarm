@@ -325,6 +325,9 @@ export class Model {
     const s = this.state;
     const sh = this.shepherd;
     switch (method) {
+      case "session.loaded":
+        this.reset(/** @type {Partial<State>} */ (p.state ?? {}));
+        return true;
       case "turn.start":
         s.turn = p.turn ?? s.turn + 1;
         s.running = true;

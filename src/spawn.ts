@@ -24,6 +24,8 @@ export interface HcRunOptions {
 export interface SpawnOptions extends HcRunOptions {
   agent: string;
   task?: string;
+  resume?: string;
+  additionalDirectories?: string[];
   permissions?: Permissions;
   /** `--model`: a value of the agent's model option. */
   model?: string;
@@ -127,6 +129,8 @@ export function buildSpawnArgs(opts: SpawnOptions): string[] {
   // `--opt=value` forms: a task that starts with "-" must not look like a flag.
   args.push("--", "herdr-swarm", "run", opts.agent);
   if (cwd) args.push(`--cwd=${cwd}`);
+  if (opts.resume) args.push(`--resume=${opts.resume}`);
+  for (const dir of opts.additionalDirectories ?? []) args.push(`--additional-directory=${dir}`);
   if (opts.permissions) args.push(`--permissions=${opts.permissions}`);
   if (opts.model) args.push(`--model=${opts.model}`);
   if (opts.effort) args.push(`--effort=${opts.effort}`);

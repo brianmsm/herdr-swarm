@@ -1952,3 +1952,18 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
   - Children a shepherd spawns default to `parent` permissions (the user
     accepted this default).
   - After Stop the shepherd reports `idle` with the message `stopped`.
+
+
+## Native history recovery
+
+The registry remains the source of the agent command and environment.
+`sessions` opens a short-lived ACP connection, negotiates capabilities, and
+requests one `session/list` page without creating a session. A loaded bridge
+uses the selected session's ID and cwd with `session/load`, supplies its MCP
+servers, and buffers historical updates until its new snapshot is ready.
+An unsupported or failed load is not retried as session creation. The
+existing live bridge's label and a local per-session lock prevent duplicate
+Swarm resumes. Outside clients are not covered. The new-agent dialog filters
+and pages native session metadata and passes the selected cwd and additional
+roots; it does not read agent-specific history files. See the bridge protocol
+for the snapshot notification and README for limitations.

@@ -118,9 +118,64 @@ async function update(client: AgentContext, update: SessionUpdate): Promise<void
 const app = agent({ name: "fake-agent" })
   .onRequest(methods.agent.initialize, () => ({
     protocolVersion: PROTOCOL_VERSION,
-    agentCapabilities: { sessionCapabilities: { close: {} } },
+    agentCapabilities: {
+      ...(process.env.FAKE_RESUME === "1" ? { loadSession: true } : {}),
+      sessionCapabilities: {
+        close: {},
+        ...(process.env.FAKE_RESUME === "1" ? { list: {}, additionalDirectories: {} } : {}),
+      },
+    },
     agentInfo: { name: "fake-agent", version: "0.0.1" },
   }))
+  .onRequest(methods.agent.session.list, ({ params }) => {
+    if (process.env.FAKE_RESUME !== "1") throw new Error("list unsupported");
+    const cwd = params.cwd ?? process.cwd();
+    return {
+      sessions: [
+        {
+          sessionId: params.cursor ? "second-session" : SESSION,
+          cwd,
+          title: params.cursor ? "Second page" : "Historical conversation",
+          updatedAt: "2026-01-01T00:00:00Z",
+          additionalDirectories: [],
+        },
+      ],
+      ...(params.cursor ? {} : { nextCursor: "page-two" }),
+    };
+  })
+  .onRequest(methods.agent.session.load, async ({ params, client }) => {
+    if (process.env.FAKE_RESUME !== "1" || params.sessionId !== SESSION)
+      throw new Error("unknown session");
+    if (process.env.FAKE_RECORD_FILE)
+      writeFileSync(
+        process.env.FAKE_RECORD_FILE,
+        JSON.stringify({ method: "load", ...params }, null, 2),
+      );
+    await update(client, {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "historical " },
+    });
+    await update(client, {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "one" },
+    });
+    await update(client, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "first reply" },
+    });
+    await update(client, {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "historical two" },
+    });
+    await update(client, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "second reply" },
+    });
+    return {
+      modes: { currentModeId: mode, availableModes: MODES },
+      configOptions: configOptions(),
+    };
+  })
   .onRequest(methods.agent.session.new, ({ params, client }) => {
     if (process.env.FAKE_RECORD_FILE) {
       writeFileSync(process.env.FAKE_RECORD_FILE, JSON.stringify(params, null, 2));
