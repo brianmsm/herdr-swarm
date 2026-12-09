@@ -19,6 +19,12 @@ const history = (await import(
     direction: "earlier" | "later",
     stride?: number,
   ): Page;
+  nearHistoryEdge(
+    y: number,
+    viewport: number,
+    content: number,
+    direction: "earlier" | "later",
+  ): boolean;
   historyEdge(
     page: Page,
     y: number,
@@ -149,6 +155,23 @@ describe("automatic history scrolling", () => {
       p = later;
     }
     expect(p.rows).toEqual(historyWindow(rows).rows);
+  });
+
+  it("rejects interior or invalid scroll geometry before inspecting history rows", () => {
+    const near = history.nearHistoryEdge;
+    const edge = history.HISTORY_EDGE_PX;
+    expect(near(0, 500, 2000, "earlier")).toBe(true);
+    expect(near(edge + 1, 500, 2000, "earlier")).toBe(false);
+    expect(near(1500 - edge, 500, 2000, "later")).toBe(true);
+    expect(near(1500 - edge - 1, 500, 2000, "later")).toBe(false);
+    expect(near(0, 500, 500, "earlier")).toBe(true);
+    expect(near(0, 500, 500, "later")).toBe(true);
+    for (const direction of ["earlier", "later"] as const) {
+      expect(near(NaN, 500, 2000, direction)).toBe(false);
+      expect(near(0, 0, 2000, direction)).toBe(false);
+      expect(near(0, 500, Infinity, direction)).toBe(false);
+      expect(near(0, 500, 0, direction)).toBe(false);
+    }
   });
 
   it("only requests available history in the direction of a near-edge gesture", () => {

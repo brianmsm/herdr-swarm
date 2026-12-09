@@ -25,7 +25,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, EditorState, Editor, Popover, Scrollbar, ScrollHandle } from "gpui-base";
 import { terminals, focused, panes, spaces, theme, props, hc, exec, home, readTextFile, shared, setShared, nextCommand, settings, run } from "herdr";
 import { Connection, Model, textOf, diffLines, eventSummary, configOption, hcTrouble, noTunnel } from "./bridge.js";
-import { historyWindow, historyStep, historyEdge, historyReveal, HISTORY_SCROLL_STEP, briefTitle, detailPages, detailSlice, LARGE_MESSAGE } from "./history.js";
+import { historyWindow, historyStep, historyEdge, nearHistoryEdge, historyReveal, HISTORY_SCROLL_STEP, briefTitle, detailPages, detailSlice, LARGE_MESSAGE } from "./history.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("gpui-kit").AsyncContext} AsyncContext */
@@ -1556,8 +1556,9 @@ export default class Acp extends View {
 
   /** @param {"earlier"|"later"} direction @param {Context} cx */
   checkHistoryEdge(direction,cx) {
-    const page = historyWindow(this.rows(this.model.state), this.follow ? null : this.historyAnchor);
     const g = this.historyGeometry();
+    if (!nearHistoryEdge(g.y,g.viewport,g.content,direction)) return;
+    const page = historyWindow(this.rows(this.model.state), this.follow ? null : this.historyAnchor);
     if (historyEdge(page,g.y,g.viewport,g.content,direction)) this.stepHistory(direction,cx);
   }
 

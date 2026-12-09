@@ -1786,8 +1786,10 @@ working on the console without agents.
   and a bounded view of its rows (`mods/acp/history.js`). It draws at most
   64 items. A wheel/trackpad gesture near either end moves the window
   by at most 16 rows, keeping at least 48 rows in common. A one-shot
-  post-layout check reads the native scroll geometry, and a short settle
-  guard prevents reusing the old layout. Reading freezes by a stable
+  post-layout check reads the native scroll geometry before building
+  any rows: an interior gesture returns immediately. Only near an edge
+  does it inspect the current history, with no additional row cache.
+  A short settle guard prevents reusing the old layout. Reading freezes by a stable
   row key; if it is evicted, the earliest retained page is shown. Row
   heights are recorded without invalidating the view, and the native
   handle reveals the previous viewport's boundary row when possible.

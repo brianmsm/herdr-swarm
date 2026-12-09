@@ -62,6 +62,18 @@ export function historyStep(rows, endKey, direction, stride = HISTORY_LIMIT - HI
 }
 
 /**
+ * Cheap geometry-only gate; most scroll gestures are not at an edge.
+ * @param {number} y
+ * @param {number} viewport
+ * @param {number} content
+ * @param {"earlier"|"later"} direction
+ */
+export function nearHistoryEdge(y, viewport, content, direction) {
+  if (!Number.isFinite(y) || !Number.isFinite(viewport) || !Number.isFinite(content) || viewport <= 0 || content <= 0) return false;
+  return direction === "earlier" ? y <= HISTORY_EDGE_PX : Math.max(0, content - viewport) - y <= HISTORY_EDGE_PX;
+}
+
+/**
  * Only a gesture towards an available edge can request another window.
  * A programmatic reveal or a stationary pointer must not page repeatedly.
  * @param {{start:number,end:number,total:number}} page
@@ -72,11 +84,10 @@ export function historyStep(rows, endKey, direction, stride = HISTORY_LIMIT - HI
  * @returns {"earlier"|"later"|null}
  */
 export function historyEdge(page, y, viewport, content, direction) {
-  if (!Number.isFinite(y) || !Number.isFinite(viewport) || !Number.isFinite(content) || viewport <= 0 || content <= 0) return null;
-  const max = Math.max(0, content - viewport);
-  if (direction === "earlier" && page.start > 0 && y <= HISTORY_EDGE_PX) return "earlier";
-  if (direction === "later" && page.end < page.total && max - y <= HISTORY_EDGE_PX) return "later";
-  return null;
+  if (!nearHistoryEdge(y, viewport, content, direction)) return null;
+  return direction === "earlier"
+    ? (page.start > 0 ? direction : null)
+    : (page.end < page.total ? direction : null);
 }
 
 /**
