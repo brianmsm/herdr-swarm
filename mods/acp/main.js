@@ -25,6 +25,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, EditorState, Editor, Popover, Scrollbar, ScrollHandle } from "gpui-base";
 import { terminals, focused, panes, spaces, theme, props, hc, exec, home, readTextFile, shared, setShared, nextCommand, settings, run } from "herdr";
 import { Connection, Model, textOf, diffLines, eventSummary, configOption, hcTrouble, noTunnel } from "./bridge.js";
+import { historyWindow, historyStep, briefTitle, detailPages, detailSlice, LARGE_MESSAGE } from "./history.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("gpui-kit").AsyncContext} AsyncContext */
@@ -149,6 +150,10 @@ export default class Acp extends View {
     this.scroll = ScrollHandle.new();
     /** @type {boolean} */
     this.follow = true; // keep the end of the transcript in view; scrolling back stops it
+    /** @type {string|null} */
+    this.historyAnchor = null; // last row of the reader's frozen window
+    /** @type {"start"|"end"|null} */
+    this.historyJump = null;
     /** @type {Connection | null} */
     this.conn = null;
     /** @type {Bridge | null} */
@@ -173,8 +178,10 @@ export default class Acp extends View {
     this.spawnKey = null;
     /** @type {Set<string>} */
     this.open = new Set(); // thought items and event cards shown in full
-    /** @type {Map<string, { text: string, lines: number, state: EditorState }>} */
-    this.editors = new Map(); // toolCallId -> { text, lines, state }
+    /** @type {{key:string, kind:"tool"|"message", id?:string, section:"command"|"output"|"diff"|"message", page:number, text:string, editor:EditorState} | null} */
+    this.detail = null; // only the selected detail has a retained editor
+    /** @type {string|null} */
+    this.detailCopied = null;
     /** @type {boolean} */
     this.modeOpen = false;
     /** @type {"model" | "effort" | null} */
@@ -225,8 +232,7 @@ export default class Acp extends View {
     this.gen++;
     this.poll?.cancel();
     this.conn?.close("pane closed");
-    for (const e of this.editors.values()) e.state.release();
-    this.editors.clear();
+    this.releaseDetail();
     this.scroll.release();
   }
 
@@ -608,7 +614,7 @@ export default class Acp extends View {
           this.bridge = r?.bridge ?? null;
           if (this.bridge?.agent) this.agent = this.bridge.agent;
           this.model.reset(r?.state ?? {});
-          this.refreshEditors();
+          this.refreshDetail();
           this.phase = "connected";
           this.error = null;
           tries = 0;
@@ -680,46 +686,12 @@ export default class Acp extends View {
         let changed = false;
         for (const n of notes) changed = this.model.apply(n.method, n.params) || changed;
         if (changed) {
-          this.refreshEditors();
+          this.refreshDetail();
           cx.notify();
         }
       }
     } finally {
       conn.close();
-    }
-  }
-
-  // A read-only editor per tool call that carries a diff, remade when it changes.
-  refreshEditors() {
-    const t = theme();
-    const seen = new Set();
-    for (const tc of Object.values(this.model.state.toolCalls)) {
-      const d = (tc?.content ?? []).find(/** @returns {c is DiffItem} */ (c) => c?.type === "diff");
-      if (!d) continue;
-      seen.add(tc.toolCallId);
-      const text = diffLines(d.oldText ?? "", d.newText ?? "");
-      const cur = this.editors.get(tc.toolCallId);
-      if (cur?.text === text) continue;
-      cur?.state.release();
-      this.editors.set(tc.toolCallId, {
-        text,
-        lines: text.split("\n").length,
-        state: EditorState.new({
-          language: "diff",
-          value: text,
-          readonly: true,
-          line_numbers: false,
-          folding: false,
-          font_family: /** @type {string} */ (settings().font_family), // settings() says unknown; the look's font is a name
-          font_size: 11.5,
-          syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 },
-        }),
-      });
-    }
-    for (const [id, e] of this.editors) {
-      if (seen.has(id)) continue;
-      e.state.release();
-      this.editors.delete(id);
     }
   }
 
@@ -765,7 +737,7 @@ export default class Acp extends View {
     this.pick = 0;
     // `queue {queued}` from the bridge keeps the count; nothing to do with the result.
     this.send("prompt", { text }, cx);
-    this.follow = true;
+    this.latestHistory();
     this.input.focus();
     cx.notify();
   }
@@ -813,8 +785,10 @@ export default class Acp extends View {
     this.tunnelFails = 0;
     this.tunnelAt = 0;
     this.model = new Model();
+    this.open.clear();
+    this.releaseDetail();
+    this.latestHistory();
     this.bridge = null;
-    this.refreshEditors();
     this.address = null;
     this.error = null;
     this.phase = "starting";
@@ -1148,6 +1122,132 @@ export default class Acp extends View {
       );
   }
 
+  // Details are opened explicitly, not via a tooltip. The native read-only
+  // editor scrolls independently; a bounded page avoids shaping huge strings.
+  releaseDetail() {
+    this.detail?.editor.release();
+    this.detail = null;
+    this.detailCopied = null;
+  }
+
+  /** @param {ToolCall} tc */
+  toolOutput(tc) {
+    return (Array.isArray(tc.content) ? tc.content : [])
+      .filter(/** @returns {c is ContentItem} */ (c) => c?.type === "content")
+      .map(c => textOf(c.content)).filter(Boolean).join("\n");
+  }
+
+  /** @param {string} key @param {"tool"|"message"} kind @param {string|undefined} id
+   * @param {"command"|"output"|"diff"|"message"} section @param {string} text @param {number} page @param {Context} cx */
+  showDetail(key, kind, id, section, text, page, cx) {
+    this.releaseDetail();
+    const currentPage = Math.min(Math.max(0, page), detailPages(text) - 1);
+    const editor = EditorState.new({
+      language: section === "diff" ? "diff" : "txt", value: detailSlice(text, currentPage), readonly: true,
+      line_numbers: false, folding: false, soft_wrap: true,
+      font_size: 11.5, font_family: /** @type {string} */ (settings().font_family),
+      ...(section === "diff" ? { syntax: { keyword: theme().ansi5, string: theme().ansi2, comment: theme().dim,
+        function: theme().ansi4, type: theme().ansi3, number: theme().ansi1, constant: theme().ansi6 } } : {}),
+    });
+    this.detail = { key, kind, id, section, page: currentPage, text, editor };
+    this.freezeHistory();
+    cx.notify();
+  }
+
+  /** @param {ToolCall} tc @param {"command"|"output"|"diff"|"message"} section */
+  toolDetailText(tc, section) {
+    if (section === "output") return this.toolOutput(tc);
+    if (section === "diff") {
+      const diff = (tc.content ?? []).find(/** @returns {c is DiffItem} */ c => c?.type === "diff");
+      return diff ? diffLines(diff.oldText ?? "", diff.newText ?? "") : "";
+    }
+    return String(tc.title ?? tc.name ?? tc.toolCallId);
+  }
+
+  /** @param {ToolCall} tc @param {ToolItem} item @param {Context} cx */
+  toggleTool(tc, item, cx) {
+    if (this.detail?.key === item.key && this.detail.kind === "tool") {
+      this.releaseDetail();
+      cx.notify();
+      return;
+    }
+    // Diffs were visible in the original card; open them first for edit tools.
+    const section = (tc.content ?? []).some(c => c?.type === "diff") ? "diff" : "command";
+    this.showDetail(item.key, "tool", item.id, section, this.toolDetailText(tc,section), 0, cx);
+  }
+
+  /** @param {Theme} t @param {NonNullable<Acp["detail"]>} d */
+  detailPanel(t, d) {
+    const pages = detailPages(d.text);
+    const chunk = detailSlice(d.text, d.page);
+    const lines = Math.min(16, 1 + chunk.split("\n").length);
+    const prev = () => this.detail === d ? d : null;
+    return v_flex().flex_none().min_w(0).gap(5).px(10).py(7)
+      .child(h_flex().items_center().gap(6)
+        .child(div().flex_1().min_w(0).text_size(10.5).text_color(t.dim)
+          .child(pages > 1 ? `Page ${d.page+1} / ${pages} · full text available to copy` : "Read-only · full text"))
+        .when(d.page > 0, el => el.child(this.button(d.key+"-prev", "Previous", t, cx => {
+          if (prev()) this.showDetail(d.key,d.kind,d.id,d.section,d.text,d.page-1,cx);
+        })))
+        .when(d.page+1 < pages, el => el.child(this.button(d.key+"-next", "Next", t, cx => {
+          if (prev()) this.showDetail(d.key,d.kind,d.id,d.section,d.text,d.page+1,cx);
+        })))
+        .child(this.button(d.key+"-copy-detail", this.detailCopied === d.key+":"+d.section ? "Copied" : "Copy full", t, cx => {
+          // Explicit click only; never modify clipboard on hover or render.
+          if (!prev()) return;
+          cx.write_to_clipboard(d.text);
+          this.detailCopied = d.key+":"+d.section;
+          cx.notify();
+        })))
+      .child(div().h(Math.max(96,Math.min(280,lines*18+12))).min_w(0).child(Editor.new(d.editor).size_full()));
+  }
+
+  /** Refresh only the currently expanded detail, not every command's text. */
+  refreshDetail() {
+    const d = this.detail;
+    if (!d) return;
+    const tc = d.kind === "tool" && d.id ? this.model.state.toolCalls[d.id] : null;
+    let item;
+    for (const turn of this.model.turns) {
+      item = turn.items.find(i=>i.key===d.key);
+      if (item) break;
+    }
+    if (!item || (d.kind === "tool" && (item.kind !== "tool" || item.id !== d.id || !tc)) ||
+        (d.kind === "message" && item.kind === "tool")) {
+      this.releaseDetail();
+      return;
+    }
+    const text = tc ? this.toolDetailText(tc,d.section) : item.text ?? "";
+    if (text === d.text) return;
+    const oldPage = detailSlice(d.text,d.page);
+    d.text = text;
+    d.page = Math.min(d.page,detailPages(text)-1);
+    const newPage = detailSlice(text,d.page);
+    if (newPage !== oldPage) d.editor.set_value(newPage);
+    this.detailCopied = null;
+  }
+
+  /**
+   * Exceptionally large user/agent messages stay in the model but do not
+   * occupy an unbounded text node until the person requests their details.
+   * @param {Theme} t @param {import("./bridge.js").TextItem} item
+   */
+  largeMessage(t, item) {
+    const d = this.detail?.key === item.key && this.detail.kind === "message" ? this.detail : null;
+    const size = Math.round(item.text.length / 1024);
+    return v_flex().id(item.key+"-large").min_w(0).rounded(8).border_1().border_color(t.border).bg(t.surface)
+      .child(h_flex().id(item.key+"-large-head").h(30).px(10).gap(7).items_center().cursor_pointer()
+        .hover(h=>h.bg(t.hover))
+        .on_click((_e,cx)=>{
+          if(d){this.releaseDetail();cx.notify();}
+          else this.showDetail(item.key,"message",undefined,"message",item.text,0,cx);
+        })
+        .child(div().flex_none().text_color(t.dim).child(d?"▾":"▸"))
+        .child(div().flex_none().text_color(t.muted).child(`Large ${item.kind} message · ${size}K chars`))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(briefTitle(item.text))))
+      .when(Boolean(d), el=>el.child(this.detailPanel(t,d)));
+  }
+
   /**
    * @param {Theme} t
    * @param {ToolCall | undefined} tc
@@ -1155,62 +1255,38 @@ export default class Acp extends View {
    */
   toolCard(t, tc, item) {
     if (!tc) return div();
+    const title = String(tc.title ?? tc.name ?? tc.toolCallId);
+    const multiline = /[\r\n]/.test(title);
     const status = tc.status ?? "pending";
     const color = status === "completed" ? t.done : status === "failed" ? t.ansi1 : status === "in_progress" ? t.working : t.dim;
+    const d = this.detail?.key === item.key && this.detail.kind === "tool" ? this.detail : null;
     const content = Array.isArray(tc.content) ? tc.content : [];
-    const diff = content.find(/** @returns {c is DiffItem} */ (c) => c?.type === "diff");
-    const lines = content
-      .filter(/** @returns {c is ContentItem} */ (c) => c?.type === "content")
-      .map((c) => textOf(c.content))
-      .filter(Boolean)
-      .join("\n")
-      .replace(/\n+$/, "")
-      .split("\n");
-    const hasText = lines.length > 0 && lines[0] !== "";
-    const terminalId = content.find(/** @returns {c is TerminalItem} */ (c) => c?.type === "terminal")?.terminalId;
-    const editor = diff ? this.editors.get(tc.toolCallId) : null;
+    // Only the expanded card gets expensive content/output and native editors.
+    const diff = d ? content.find(/** @returns {c is DiffItem} */ (c) => c?.type === "diff") : null;
+    const hasOutput = Boolean(d && content.some(c => c?.type === "content" && textOf(c.content)));
+    const terminalId = d ? content.find(/** @returns {c is TerminalItem} */ (c) => c?.type === "terminal")?.terminalId : null;
     return v_flex()
       .id(`${item.key}-card`)
-      .rounded(8)
-      .border_1()
-      .border_color(t.border)
-      .bg(t.surface)
-      .overflow_hidden()
+      .rounded(8).border_1().border_color(t.border).bg(t.surface).overflow_hidden()
       .child(
-        h_flex()
-          .h(28)
-          .px(10)
-          .gap(8)
-          .items_center()
+        h_flex().id(`${item.key}-card-head`).h(28).px(10).gap(7).items_center()
+          .cursor_pointer().hover(h=>h.bg(t.hover))
+          .on_click((_e,cx)=>this.toggleTool(tc,item,cx))
+          .child(div().w(9).flex_none().text_color(t.dim).child(d?"▾":"▸"))
           .child(div().w(14).flex_none().text_center().text_color(t.muted).child(GLYPH[tc.kind] ?? GLYPH.other))
-          .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(tc.title ?? tc.name ?? tc.toolCallId))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(briefTitle(title) || tc.toolCallId))
+          .when(multiline, el=>el.child(div().flex_none().text_size(10).text_color(t.dim).child("multiline")))
           .child(status === "in_progress" ? svg("mods/acp/spinner.svg").size(11).flex_none().text_color(t.working).spin(900) : div().size(7).rounded(4).flex_none().bg(color))
           .child(div().flex_none().text_size(11).text_color(color).child(status.replace("_", " "))),
       )
-      .when(Boolean(diff), (el) =>
-        el.child(
-          v_flex()
-            .border_t(1)
-            .border_color(t.border)
-            .child(div().px(10).py(3).text_size(11).text_color(t.dim).truncate().child(diff.path ?? ""))
-            .when(Boolean(editor), (el) => el.child(div().h(Math.min(260, editor.lines * 17 + 12)).child(Editor.new(editor.state).size_full()))),
-        ),
-      )
-      .when(!diff && hasText, (el) =>
-        el.child(
-          v_flex()
-            .border_t(1)
-            .border_color(t.border)
-            .px(10)
-            .py(6)
-            .font_family(/** @type {string} */ (settings().font_family) ?? "JetBrains Mono")
-            .text_size(11.5)
-            .text_color(t.muted)
-            .children(lines.slice(0, 20).map((l) => div().truncate().child(l || " ")))
-            .when(lines.length > 20, (el) => el.child(div().text_color(t.dim).child(`… ${lines.length - 20} more lines`))),
-        ),
-      )
-      .when(!diff && !hasText && Boolean(terminalId), (el) => el.child(div().px(10).py(5).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(`terminal ${terminalId}`)));
+      .when(Boolean(d), el=>el.child(v_flex().border_t(1).border_color(t.border)
+        .child(h_flex().px(10).py(5).gap(5).items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(d.section === "diff" ? (diff?.path ?? "Diff") : d.section === "output" ? "Output" : tc.kind === "execute" ? "Command" : "Tool title"))
+          .when(hasOutput || Boolean(diff), v=>v.child(this.button(item.key+"-show-command",d.section==="command"?"• Command":"Command",t,cx=>this.showDetail(item.key,"tool",item.id,"command",title,0,cx))))
+          .when(hasOutput, v=>v.child(this.button(item.key+"-show-output",d.section==="output"?"• Output":"Output",t,cx=>this.showDetail(item.key,"tool",item.id,"output",this.toolDetailText(tc,"output"),0,cx))))
+          .when(Boolean(diff), v=>v.child(this.button(item.key+"-show-diff",d.section==="diff"?"• Diff":"Diff",t,cx=>this.showDetail(item.key,"tool",item.id,"diff",this.toolDetailText(tc,"diff"),0,cx)))))
+        .child(this.detailPanel(t,d))
+        .when(Boolean(terminalId), v=>v.child(div().px(10).py(5).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(`terminal ${terminalId}`)))));
   }
 
   /**
@@ -1315,6 +1391,7 @@ export default class Acp extends View {
    * @param {State} s
    */
   item(t, item, s) {
+    if (item.kind !== "tool" && item.text.length > LARGE_MESSAGE) return this.largeMessage(t,item);
     if (item.kind === "user" && item.source === "event") return this.eventCard(t, item);
     if (item.kind === "user") {
       return h_flex()
@@ -1389,7 +1466,37 @@ export default class Acp extends View {
     return div().id(r.key).px(12).pb(10).child(body);
   }
 
+  // Freeze by domain key, not by an index that would slide as new turns arrive.
+  freezeHistory() {
+    if (this.follow || !this.historyAnchor) {
+      this.historyAnchor = historyWindow(this.rows(this.model.state), this.historyAnchor).endKey;
+    }
+    this.follow = false;
+  }
+
+  latestHistory() {
+    this.follow = true;
+    this.historyAnchor = null;
+    this.historyJump = "end";
+    if (this.detail && !historyWindow(this.rows(this.model.state)).rows.some(r => r.key === this.detail?.key)) this.releaseDetail();
+  }
+
+  /** @param {"earlier"|"later"} direction @param {Context} cx */
+  stepHistory(direction, cx) {
+    const rows = this.rows(this.model.state);
+    const next = historyStep(rows, this.follow ? null : this.historyAnchor, direction);
+    this.follow = false;
+    this.historyAnchor = next.endKey;
+    // Keep an overlap with the preceding page, landing at its adjacent edge.
+    this.historyJump = direction === "earlier" ? "end" : "start";
+    if (this.detail && !next.rows.some(r => r.key === this.detail?.key)) this.releaseDetail();
+    cx.notify();
+  }
+
   /**
+   * Only a bounded window is described to GPUI. All the rows remain in the
+   * model. The ordinary ScrollHandle still supports variable height Markdown,
+   * selectable text, tool clicks and the existing follow-to-end behavior.
    * @param {Theme} t
    * @param {State} s
    */
@@ -1399,58 +1506,40 @@ export default class Acp extends View {
       const hint = this.phase === "connected" ? "Say something below." : this.phase === "error" ? (this.error ?? "error") : this.phase === "ended" ? "This agent has ended." : `${this.phase}…`;
       return div().flex_1().min_h(0).p(18).text_color(t.dim).child(hint);
     }
-    // The scroll area's children are the rows as one block, then an end mark to scroll to.
-    if (this.follow) this.scroll.scroll_to_item(1);
-    return div()
-      .id("acp-scroll")
-      .relative()
-      .flex_1()
-      .min_h(0)
-      .child(
-        v_flex()
-          .id("acp-transcript")
-          .size_full()
-          .overflow_y_scroll()
-          .track_scroll(this.scroll)
-          .child(
-            v_flex()
-              .flex_none()
-              .pt(10)
-              // A child hears the wheel before the scroll area does: scrolling back stops the following.
-              .on_scroll_wheel((e, cx) => {
-                if (!this.follow || e.delta.y <= 0) return;
-                this.follow = false;
-                cx.notify();
-              })
-              .children(rows.map((r) => this.row(t, r, s))),
-          )
-          .child(div().id("acp-end").flex_none().h(1)),
-      )
-      .child(Scrollbar.vertical("acp-transcript").absolute().inset_0())
-      .when(!this.follow, (el) =>
-        el.child(
-          div()
-            .id("acp-latest")
-            .absolute()
-            .bottom(8)
-            .right(18)
-            .px(9)
-            .py(3)
-            .rounded(10)
-            .border(1)
-            .border_color(t.border)
-            .bg(t.background)
-            .text_size(11.5)
-            .text_color(t.dim)
-            .cursor_pointer()
-            .hover((st) => st.text_color(t.foreground))
-            .on_click((_e, cx) => {
-              this.follow = true;
+    const page = historyWindow(rows, this.follow ? null : this.historyAnchor);
+    // There are three direct children: a start marker, the mixed-height rows,
+    // and an end marker. The handle reveals the relevant marker after layout.
+    if (this.follow || this.historyJump === "end") this.scroll.scroll_to_item(2);
+    else if (this.historyJump === "start") this.scroll.scroll_to_item(0);
+    this.historyJump = null;
+    return v_flex().id("acp-scroll").flex_1().min_h(0)
+      .when(page.rows.length < page.total, el => el.child(
+        h_flex().id("acp-history-nav").flex_none().h(32).px(12).gap(8).items_center()
+          .border_b(1).border_color(t.border).bg(t.surface)
+          .when(page.start > 0, v => v.child(this.button("acp-earlier","Earlier ↑",t,cx=>this.stepHistory("earlier",cx))))
+          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
+            .child(`Showing ${page.start+1}–${page.end} of ${page.total} items`))
+          .when(page.end < page.total, v => v.child(this.button("acp-later","Later ↓",t,cx=>this.stepHistory("later",cx))))
+          .when(!this.follow, v => v.child(this.button("acp-history-latest","Latest ↓",t,cx=>{this.latestHistory();cx.notify();})))
+      ))
+      .child(div().relative().flex_1().min_h(0)
+        .child(v_flex().id("acp-transcript").size_full().overflow_y_scroll().track_scroll(this.scroll)
+          .child(div().id("acp-start").flex_none().h(1))
+          .child(v_flex().flex_none().pt(10)
+            .on_scroll_wheel((e,cx)=>{
+              if (!this.follow || e.delta.y <= 0) return;
+              this.freezeHistory();
               cx.notify();
             })
-            .child("Latest ↓"),
-        ),
-      );
+            .children(page.rows.map(r => this.row(t,r,s))))
+          .child(div().id("acp-end").flex_none().h(1)))
+        .child(Scrollbar.vertical("acp-transcript").absolute().inset_0())
+        .when(!this.follow && page.rows.length === page.total, el => el.child(
+          div().id("acp-latest").absolute().bottom(8).right(18).px(9).py(3).rounded(10)
+            .border(1).border_color(t.border).bg(t.background).text_size(11.5).text_color(t.dim)
+            .cursor_pointer().hover(st=>st.text_color(t.foreground))
+            .on_click((_e,cx)=>{this.latestHistory();cx.notify();})
+            .child("Latest ↓"))));
   }
 
   /**
@@ -1541,6 +1630,7 @@ export default class Acp extends View {
     return v_flex()
       .id("root")
       .on_size_change((size, cx) => {
+        if (this.size.width === size.width && this.size.height === size.height) return;
         this.size = size;
         cx.notify();
       })

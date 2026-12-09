@@ -381,6 +381,13 @@ the vendor's call.
 The transcript runs oldest to newest and keeps its end in view. Scrolling
 back stops that, so you can read while the agent writes; **Latest ↓**, or
 sending a prompt, starts it again. This needs Herdr 0.1.16 or later.
+For long histories the pane draws at most 64 transcript items at once.
+**Earlier ↑** and **Later ↓** move through overlapping pages; **Latest ↓**
+returns to the live tail. Reading an earlier page does not follow new
+messages. Tool cards show a short title and status; click to inspect the
+command/title, text output or diff, and **Copy full** to copy the selected
+section. Exceptionally long messages open in the same paged read-only
+editor. This changes presentation only, not the retained bridge history.
 
 The message box of the agent pane and of the shepherd console wraps and
 grows with what you type, up to ten lines. Enter sends; Shift+Enter starts

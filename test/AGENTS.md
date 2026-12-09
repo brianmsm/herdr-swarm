@@ -79,6 +79,9 @@
 - `a2a-server.test.ts` (in-process daemon, SDK client over a real port),
   `a2a-client.test.ts` (against a scripted SDK server), `a2a-cli.test.ts`
   (`start`/`status`/`stop` under the fake hc).
+- `acp-history.test.ts`: the ACP pane's bounded history window, navigation
+  coverage and overlap, anchors under streaming/eviction and lossless text
+  paging (including UTF-16 boundaries), without a native window.
 - `mock-bridge.test.ts`: `tools/mock-bridge.mjs` as a process in the
   sandbox home, with and without `--shepherd`, and the shepherd mod's
   `Model` (`mods/shepherd/bridge.js`, imported at run time) folded from

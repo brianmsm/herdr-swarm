@@ -1782,6 +1782,24 @@ working on the console without agents.
   and terminal, that opens to the prompt as the agent got it. The source
   comes from `turn.start`, or from the user entry of the transcript for a
   client that connects later.
+- The ACP transcript uses an ordinary variable-height scroll container
+  and a bounded view of its rows (`mods/acp/history.js`). It draws at most
+  64 items; navigation overlaps 12, freezes by a stable row key while
+  reading, and falls back to the earliest retained page if the anchor is
+  evicted. The Latest control and a submitted prompt return to the tail.
+  The bridge and model retain their existing history limits; no protocol
+  or agent context changes. Native lazy lists on the supported Herdr API
+  cannot host the transcript's per-row interactive handlers and retained
+  controls; the measured GPUI list also lacks programmatic scroll
+  anchoring. Overlapping pages keep Markdown and the existing interaction
+  model without constructing every historical row each frame.
+- Tool cards are collapsed initially. Only the explicitly opened detail
+  allocates a retained read-only editor, including diffs. The detail
+  editor shows bounded 16 Ki UTF-16-code-unit pages, preserves surrogate
+  pairs and copies the full selected text only on demand. Long messages
+  use the same presentation. Neither tool titles nor full tool scripts
+  are attached as hover previews. The render path does not generate
+  hidden diff editors or eagerly lay out hidden tool output.
 - The spawn dialog has a Shepherd switch. On, the `spawn` props carry
   `shepherd: true` and the pane starts the bridge with `--shepherd` (the
   mock bridge too). The permissions choice is unchanged: it is the

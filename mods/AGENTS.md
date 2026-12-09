@@ -10,7 +10,9 @@ every start, so read them there.
 - `acp/`: the agent pane over one bridge. `main.js` is the UI; `bridge.js`
   is the socket `Connection` and the `Model` that folds notifications into
   a transcript, with `eventSummary` for the card of a shepherd's event
-  turn and `configOption` for the header's model and effort chips. Props
+  turn and `configOption` for the header's model and effort chips.
+  `history.js` is the pure bounded history navigation and detail paging
+  policy, tested independently of GPUI. Props
   `{ terminal }` attach, `{ spawn: {...} }` starts a bridge in the pane's
   tab (`spawn.shepherd`: with `--shepherd`; `spawn.model`, `spawn.effort`:
   with `--model`, `--effort`). In a space on another machine, and for
@@ -69,7 +71,12 @@ every start, so read them there.
   with the Shepherd switch on for `--shepherd`: the console and the event
   card) when no real agent is needed. To check a later state without Herdr, patch the scratch
   copy's `init` to set that state and run `herdr-app check --print-spec`
-  on it.
+  on it. For the ACP history renderer, run
+  `node tools/bench-transcript.mjs --baseline /path/to/clean/checkout`
+  to compare synthetic 100–5,000-item snapshots, including expanded
+  command, output, diff and oversized-message states. It uses scratch
+  copies and no live agent. Counts, description bytes and native check
+  times are construction/materialization metrics, not frame-rate tests.
 - All mods use `"place": "none"`: Herdr 0.1.14 does not dock a mod from its
   `mod.json` into shipped layouts. They are opened as panes, tabs or
   dialogs, or docked by a personal layout (`script/dock-swarm`).
