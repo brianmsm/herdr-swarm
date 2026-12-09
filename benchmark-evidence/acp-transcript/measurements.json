@@ -1,0 +1,2106 @@
+{
+  "method": "Three separate paired launches per mixed condition, alternating order AB/BA/AB. Three HUD readings per launch, manually transcribed; median of each run, then median across runs. HUD P95 values are not a pooled percentile. Instrumented JS times are inclusive. Stream condition is one exploratory launch. Synthetic snapshots only. Herdr App 0.1.21; Linux, isolated Xvfb 1280x900 screen, 1280x820 app window, software rendering, zoom 1. No inference or user history. Frame work is not display FPS.",
+  "runs": {
+    "mixed-500-original-1": {
+      "hud_samples": [
+        {
+          "frame_work_ms": 117.6,
+          "hud_p95_ms": 142.9,
+          "interval_ms": 146.7,
+          "hud_memory_mb": 218
+        },
+        {
+          "frame_work_ms": 116.4,
+          "hud_p95_ms": 120.5,
+          "interval_ms": 154.1,
+          "hud_memory_mb": 221
+        },
+        {
+          "frame_work_ms": 115.3,
+          "hud_p95_ms": 120.5,
+          "interval_ms": 128.1,
+          "hud_memory_mb": 226
+        }
+      ],
+      "hud_median": {
+        "frame_work_ms": 116.4,
+        "hud_p95_ms": 120.5,
+        "interval_ms": 146.7,
+        "hud_memory_mb": 221
+      },
+      "js_summary": {
+        "render": {
+          "calls": 3,
+          "total_ms": 93.43855500221252,
+          "mean_ms": 31.146185000737507
+        },
+        "rows": {
+          "calls": 3,
+          "total_ms": 0.6755239963531494,
+          "mean_ms": 0.2251746654510498
+        },
+        "checkHistoryEdge": {
+          "calls": 0,
+          "total_ms": 0,
+          "mean_ms": null
+        }
+      },
+      "js_samples": [
+        {
+          "metrics": {
+            "render": {
+              "calls": 2,
+              "total": 62.18936900049448,
+              "max": 31.50423699989915
+            },
+            "rows": {
+              "calls": 2,
+              "total": 0.3757289983332157,
+              "max": 0.22446399927139282
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 192207,
+          "content": 192858,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 1,
+              "total": 31.249186001718044,
+              "max": 31.249186001718044
+            },
+            "rows": {
+              "calls": 1,
+              "total": 0.2997949980199337,
+              "max": 0.2997949980199337
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 191667,
+          "content": 192858,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 191847,
+          "content": 192858,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 192087,
+          "content": 192858,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 192147,
+          "content": 192858,
+          "viewport": 651
+        }
+      ],
+      "app_errors": []
+    },
+    "mixed-500-original-2": {
+      "hud_samples": [
+        {
+          "frame_work_ms": 104.0,
+          "hud_p95_ms": 134.4,
+          "interval_ms": 151.5,
+          "hud_memory_mb": 217
+        },
+        {
+          "frame_work_ms": 105.5,
+          "hud_p95_ms": 130.5,
+          "interval_ms": 112.3,
+          "hud_memory_mb": 221
+        },
+        {
+          "frame_work_ms": 104.0,
+          "hud_p95_ms": 130.5,
+          "interval_ms": 116.3,
+          "hud_memory_mb": 225
+        }
+      ],
+      "hud_median": {
+        "frame_work_ms": 104.0,
+        "hud_p95_ms": 130.5,
+        "interval_ms": 116.3,
+        "hud_memory_mb": 221
+      },
+      "js_summary": {
+        "render": {
+          "calls": 3,
+          "total_ms": 86.57506499812007,
+          "mean_ms": 28.858354999373358
+        },
+        "rows": {
+          "calls": 3,
+          "total_ms": 0.5660170018672943,
+          "mean_ms": 0.18867233395576477
+        },
+        "checkHistoryEdge": {
+          "calls": 0,
+          "total_ms": 0,
+          "mean_ms": null
+        }
+      },
+      "js_samples": [
+        {
+          "metrics": {
+            "render": {
+              "calls": 2,
+              "total": 55.796918999403715,
+              "max": 28.490771997720003
+            },
+            "rows": {
+              "calls": 2,
+              "total": 0.30959299951791763,
+              "max": 0.17789500206708908
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 192207,
+          "content": 192858,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 1,
+              "total": 30.778145998716354,
+              "max": 30.778145998716354
+            },
+            "rows": {
+              "calls": 1,
+              "total": 0.2564240023493767,
+              "max": 0.2564240023493767
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 191427,
+          "content": 192858,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 191667,
+          "content": 192858,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 192147,
+          "content": 192858,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 192207,
+          "content": 192858,
+          "viewport": 651
+        }
+      ],
+      "app_errors": []
+    },
+    "mixed-500-original-3": {
+      "hud_samples": [
+        {
+          "frame_work_ms": 105.9,
+          "hud_p95_ms": 139.7,
+          "interval_ms": 126.3,
+          "hud_memory_mb": 217
+        },
+        {
+          "frame_work_ms": 103.1,
+          "hud_p95_ms": 117.0,
+          "interval_ms": 117.1,
+          "hud_memory_mb": 221
+        },
+        {
+          "frame_work_ms": 102.4,
+          "hud_p95_ms": 117.0,
+          "interval_ms": 129.9,
+          "hud_memory_mb": 226
+        }
+      ],
+      "hud_median": {
+        "frame_work_ms": 103.1,
+        "hud_p95_ms": 117.0,
+        "interval_ms": 126.3,
+        "hud_memory_mb": 221
+      },
+      "js_summary": {
+        "render": {
+          "calls": 3,
+          "total_ms": 92.46363900229335,
+          "mean_ms": 30.82121300076445
+        },
+        "rows": {
+          "calls": 3,
+          "total_ms": 0.6403370015323162,
+          "mean_ms": 0.21344566717743874
+        },
+        "checkHistoryEdge": {
+          "calls": 0,
+          "total_ms": 0,
+          "mean_ms": null
+        }
+      },
+      "js_samples": [
+        {
+          "metrics": {
+            "render": {
+              "calls": 2,
+              "total": 62.210551001131535,
+              "max": 32.41144900023937
+            },
+            "rows": {
+              "calls": 2,
+              "total": 0.36311399936676025,
+              "max": 0.23772799968719482
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 192207,
+          "content": 192858,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 1,
+              "total": 30.253088001161814,
+              "max": 30.253088001161814
+            },
+            "rows": {
+              "calls": 1,
+              "total": 0.27722300216555595,
+              "max": 0.27722300216555595
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 191487,
+          "content": 192858,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 191727,
+          "content": 192858,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 192027,
+          "content": 192858,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 192147,
+          "content": 192858,
+          "viewport": 651
+        }
+      ],
+      "app_errors": []
+    },
+    "mixed-500-gate-1": {
+      "hud_samples": [
+        {
+          "frame_work_ms": 7.8,
+          "hud_p95_ms": 8.7,
+          "interval_ms": 24.7,
+          "hud_memory_mb": 100
+        },
+        {
+          "frame_work_ms": 7.7,
+          "hud_p95_ms": 9.1,
+          "interval_ms": 41.7,
+          "hud_memory_mb": 101
+        },
+        {
+          "frame_work_ms": 7.4,
+          "hud_p95_ms": 9.1,
+          "interval_ms": 47.0,
+          "hud_memory_mb": 102
+        }
+      ],
+      "hud_median": {
+        "frame_work_ms": 7.7,
+        "hud_p95_ms": 9.1,
+        "interval_ms": 41.7,
+        "hud_memory_mb": 101
+      },
+      "js_summary": {
+        "render": {
+          "calls": 3,
+          "total_ms": 6.588203996419907,
+          "mean_ms": 2.1960679988066354
+        },
+        "rows": {
+          "calls": 5,
+          "total_ms": 0.9999250061810017,
+          "mean_ms": 0.19998500123620033
+        },
+        "checkHistoryEdge": {
+          "calls": 99,
+          "total_ms": 3.9923310056328773,
+          "mean_ms": 0.040326575814473506
+        }
+      },
+      "js_samples": [
+        {
+          "metrics": {
+            "render": {
+              "calls": 2,
+              "total": 4.051168996840715,
+              "max": 2.0923549979925156
+            },
+            "rows": {
+              "calls": 2,
+              "total": 0.3205830045044422,
+              "max": 0.19924500212073326
+            },
+            "checkHistoryEdge": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2639,
+          "content": 3290,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 1,
+              "total": 2.537034999579191,
+              "max": 2.537034999579191
+            },
+            "rows": {
+              "calls": 2,
+              "total": 0.43462999910116196,
+              "max": 0.2579769976437092
+            },
+            "checkHistoryEdge": {
+              "calls": 13,
+              "total": 0.4187379963696003,
+              "max": 0.03818200156092644
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 1859,
+          "content": 3290,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 1,
+              "total": 0.2447120025753975,
+              "max": 0.2447120025753975
+            },
+            "checkHistoryEdge": {
+              "calls": 27,
+              "total": 1.3363639935851097,
+              "max": 0.3809489980340004
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2039,
+          "content": 3290,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "checkHistoryEdge": {
+              "calls": 30,
+              "total": 1.2035900056362152,
+              "max": 0.08324700221419334
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2279,
+          "content": 3290,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "checkHistoryEdge": {
+              "calls": 29,
+              "total": 1.0336390100419521,
+              "max": 0.07001200318336487
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2459,
+          "content": 3290,
+          "viewport": 651
+        }
+      ],
+      "app_errors": []
+    },
+    "mixed-500-gate-2": {
+      "hud_samples": [
+        {
+          "frame_work_ms": 6.3,
+          "hud_p95_ms": 7.8,
+          "interval_ms": 26.1,
+          "hud_memory_mb": 99
+        },
+        {
+          "frame_work_ms": 6.4,
+          "hud_p95_ms": 7.9,
+          "interval_ms": 33.7,
+          "hud_memory_mb": 100
+        },
+        {
+          "frame_work_ms": 6.7,
+          "hud_p95_ms": 8.4,
+          "interval_ms": 45.7,
+          "hud_memory_mb": 101
+        }
+      ],
+      "hud_median": {
+        "frame_work_ms": 6.4,
+        "hud_p95_ms": 7.9,
+        "interval_ms": 33.7,
+        "hud_memory_mb": 100
+      },
+      "js_summary": {
+        "render": {
+          "calls": 3,
+          "total_ms": 5.013493996113539,
+          "mean_ms": 1.6711646653711796
+        },
+        "rows": {
+          "calls": 7,
+          "total_ms": 1.6782049983739853,
+          "mean_ms": 0.23974357119628362
+        },
+        "checkHistoryEdge": {
+          "calls": 104,
+          "total_ms": 5.038254003971815,
+          "mean_ms": 0.04844475003819053
+        }
+      },
+      "js_samples": [
+        {
+          "metrics": {
+            "render": {
+              "calls": 2,
+              "total": 3.1958459988236427,
+              "max": 1.6467450000345707
+            },
+            "rows": {
+              "calls": 2,
+              "total": 0.2311059981584549,
+              "max": 0.1185539998114109
+            },
+            "checkHistoryEdge": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2639,
+          "content": 3290,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 1,
+              "total": 1.817647997289896,
+              "max": 1.817647997289896
+            },
+            "rows": {
+              "calls": 2,
+              "total": 0.3832929991185665,
+              "max": 0.23568399995565414
+            },
+            "checkHistoryEdge": {
+              "calls": 15,
+              "total": 0.5208520069718361,
+              "max": 0.06715699657797813
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 1859,
+          "content": 3290,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 1,
+              "total": 0.2084829993546009,
+              "max": 0.2084829993546009
+            },
+            "checkHistoryEdge": {
+              "calls": 30,
+              "total": 1.326230999082327,
+              "max": 0.3183000013232231
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2099,
+          "content": 3290,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 1,
+              "total": 0.22591600194573402,
+              "max": 0.22591600194573402
+            },
+            "checkHistoryEdge": {
+              "calls": 27,
+              "total": 1.2312330082058907,
+              "max": 0.35975799709558487
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2279,
+          "content": 3290,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 1,
+              "total": 0.629406999796629,
+              "max": 0.629406999796629
+            },
+            "checkHistoryEdge": {
+              "calls": 32,
+              "total": 1.9599379897117615,
+              "max": 0.8372789993882179
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2519,
+          "content": 3290,
+          "viewport": 651
+        }
+      ],
+      "app_errors": []
+    },
+    "mixed-500-gate-3": {
+      "hud_samples": [
+        {
+          "frame_work_ms": 5.7,
+          "hud_p95_ms": 7.4,
+          "interval_ms": 24.9,
+          "hud_memory_mb": 99
+        },
+        {
+          "frame_work_ms": 6.1,
+          "hud_p95_ms": 8.0,
+          "interval_ms": 35.0,
+          "hud_memory_mb": 100
+        },
+        {
+          "frame_work_ms": 6.3,
+          "hud_p95_ms": 8.5,
+          "interval_ms": 47.9,
+          "hud_memory_mb": 100
+        }
+      ],
+      "hud_median": {
+        "frame_work_ms": 6.1,
+        "hud_p95_ms": 8.0,
+        "interval_ms": 35.0,
+        "hud_memory_mb": 100
+      },
+      "js_summary": {
+        "render": {
+          "calls": 3,
+          "total_ms": 5.232850003987551,
+          "mean_ms": 1.7442833346625168
+        },
+        "rows": {
+          "calls": 7,
+          "total_ms": 1.2343089990317822,
+          "mean_ms": 0.17632985700454032
+        },
+        "checkHistoryEdge": {
+          "calls": 108,
+          "total_ms": 4.635336995124817,
+          "mean_ms": 0.042919786991896455
+        }
+      },
+      "js_samples": [
+        {
+          "metrics": {
+            "render": {
+              "calls": 2,
+              "total": 3.3294600024819374,
+              "max": 1.7080620005726814
+            },
+            "rows": {
+              "calls": 2,
+              "total": 0.25269699841737747,
+              "max": 0.13058599829673767
+            },
+            "checkHistoryEdge": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2639,
+          "content": 3290,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 1,
+              "total": 1.9033900015056133,
+              "max": 1.9033900015056133
+            },
+            "rows": {
+              "calls": 2,
+              "total": 0.42427100241184235,
+              "max": 0.24528300017118454
+            },
+            "checkHistoryEdge": {
+              "calls": 14,
+              "total": 0.43314799293875694,
+              "max": 0.04039600118994713
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 1859,
+          "content": 3290,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 1,
+              "total": 0.18992799893021584,
+              "max": 0.18992799893021584
+            },
+            "checkHistoryEdge": {
+              "calls": 31,
+              "total": 1.360343985259533,
+              "max": 0.3047349974513054
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2039,
+          "content": 3290,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 1,
+              "total": 0.21123800054192543,
+              "max": 0.21123800054192543
+            },
+            "checkHistoryEdge": {
+              "calls": 32,
+              "total": 1.4908190071582794,
+              "max": 0.31822000071406364
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2279,
+          "content": 3290,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 1,
+              "total": 0.15617499873042107,
+              "max": 0.15617499873042107
+            },
+            "checkHistoryEdge": {
+              "calls": 31,
+              "total": 1.3510260097682476,
+              "max": 0.24379000067710876
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2459,
+          "content": 3290,
+          "viewport": 651
+        }
+      ],
+      "app_errors": []
+    },
+    "mixed-5000-current-1": {
+      "hud_samples": [
+        {
+          "frame_work_ms": 6.5,
+          "hud_p95_ms": 8.4,
+          "interval_ms": 30.4,
+          "hud_memory_mb": 105
+        },
+        {
+          "frame_work_ms": 6.5,
+          "hud_p95_ms": 8.8,
+          "interval_ms": 48.2,
+          "hud_memory_mb": 106
+        },
+        {
+          "frame_work_ms": 6.5,
+          "hud_p95_ms": 8.8,
+          "interval_ms": 47.8,
+          "hud_memory_mb": 107
+        }
+      ],
+      "hud_median": {
+        "frame_work_ms": 6.5,
+        "hud_p95_ms": 8.8,
+        "interval_ms": 47.8,
+        "hud_memory_mb": 106
+      },
+      "js_summary": {
+        "render": {
+          "calls": 3,
+          "total_ms": 12.786166999489069,
+          "mean_ms": 4.262055666496356
+        },
+        "rows": {
+          "calls": 88,
+          "total_ms": 165.38795898482203,
+          "mean_ms": 1.879408624827523
+        },
+        "checkHistoryEdge": {
+          "calls": 84,
+          "total_ms": 231.72700099274516,
+          "mean_ms": 2.7586547737231566
+        }
+      },
+      "js_samples": [
+        {
+          "metrics": {
+            "render": {
+              "calls": 2,
+              "total": 9.70796100050211,
+              "max": 6.586013000458479
+            },
+            "rows": {
+              "calls": 2,
+              "total": 5.7019249983131886,
+              "max": 4.51919399946928
+            },
+            "checkHistoryEdge": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2637,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 1,
+              "total": 3.0782059989869595,
+              "max": 3.0782059989869595
+            },
+            "rows": {
+              "calls": 14,
+              "total": 23.58628899231553,
+              "max": 2.2280020006000996
+            },
+            "checkHistoryEdge": {
+              "calls": 12,
+              "total": 31.211812991648912,
+              "max": 3.720286998897791
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 1977,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 24,
+              "total": 46.021946001797915,
+              "max": 3.009096000343561
+            },
+            "checkHistoryEdge": {
+              "calls": 24,
+              "total": 66.98180500417948,
+              "max": 4.297817002981901
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2157,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 24,
+              "total": 48.48463399335742,
+              "max": 3.2952160015702248
+            },
+            "checkHistoryEdge": {
+              "calls": 24,
+              "total": 71.86594499647617,
+              "max": 5.056486997753382
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2397,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 24,
+              "total": 41.59316499903798,
+              "max": 2.5520740002393723
+            },
+            "checkHistoryEdge": {
+              "calls": 24,
+              "total": 61.6674380004406,
+              "max": 4.187768999487162
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2637,
+          "content": 3288,
+          "viewport": 651
+        }
+      ],
+      "app_errors": []
+    },
+    "mixed-5000-current-2": {
+      "hud_samples": [
+        {
+          "frame_work_ms": 7.5,
+          "hud_p95_ms": 11.6,
+          "interval_ms": 27.3,
+          "hud_memory_mb": 105
+        },
+        {
+          "frame_work_ms": 7.1,
+          "hud_p95_ms": 10.8,
+          "interval_ms": 41.8,
+          "hud_memory_mb": 106
+        },
+        {
+          "frame_work_ms": 6.9,
+          "hud_p95_ms": 10.1,
+          "interval_ms": 48.1,
+          "hud_memory_mb": 107
+        }
+      ],
+      "hud_median": {
+        "frame_work_ms": 7.1,
+        "hud_p95_ms": 10.8,
+        "interval_ms": 41.8,
+        "hud_memory_mb": 106
+      },
+      "js_summary": {
+        "render": {
+          "calls": 3,
+          "total_ms": 10.22961699962616,
+          "mean_ms": 3.4098723332087197
+        },
+        "rows": {
+          "calls": 86,
+          "total_ms": 151.81383998319507,
+          "mean_ms": 1.7652772091069193
+        },
+        "checkHistoryEdge": {
+          "calls": 82,
+          "total_ms": 224.5938719920814,
+          "mean_ms": 2.738949658440017
+        }
+      },
+      "js_samples": [
+        {
+          "metrics": {
+            "render": {
+              "calls": 2,
+              "total": 7.161268997937441,
+              "max": 4.276205997914076
+            },
+            "rows": {
+              "calls": 2,
+              "total": 2.900340996682644,
+              "max": 1.784926999360323
+            },
+            "checkHistoryEdge": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2637,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 1,
+              "total": 3.068348001688719,
+              "max": 3.068348001688719
+            },
+            "rows": {
+              "calls": 14,
+              "total": 23.116967983543873,
+              "max": 2.174922998994589
+            },
+            "checkHistoryEdge": {
+              "calls": 12,
+              "total": 29.584561001509428,
+              "max": 3.261321999132633
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 1857,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 22,
+              "total": 41.71858900040388,
+              "max": 4.592091999948025
+            },
+            "checkHistoryEdge": {
+              "calls": 22,
+              "total": 68.28577700257301,
+              "max": 7.058095000684261
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2037,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 23,
+              "total": 38.77573300153017,
+              "max": 2.6647270023822784
+            },
+            "checkHistoryEdge": {
+              "calls": 23,
+              "total": 57.4407080039382,
+              "max": 3.7533699981868267
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2277,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 25,
+              "total": 45.3022090010345,
+              "max": 5.062188997864723
+            },
+            "checkHistoryEdge": {
+              "calls": 25,
+              "total": 69.28282598406076,
+              "max": 8.56487700343132
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2517,
+          "content": 3288,
+          "viewport": 651
+        }
+      ],
+      "app_errors": []
+    },
+    "mixed-5000-current-3": {
+      "hud_samples": [
+        {
+          "frame_work_ms": 6.0,
+          "hud_p95_ms": 7.9,
+          "interval_ms": 24.8,
+          "hud_memory_mb": 105
+        },
+        {
+          "frame_work_ms": 6.0,
+          "hud_p95_ms": 7.9,
+          "interval_ms": 41.0,
+          "hud_memory_mb": 106
+        },
+        {
+          "frame_work_ms": 6.2,
+          "hud_p95_ms": 8.4,
+          "interval_ms": 48.1,
+          "hud_memory_mb": 107
+        }
+      ],
+      "hud_median": {
+        "frame_work_ms": 6.0,
+        "hud_p95_ms": 7.9,
+        "interval_ms": 41.0,
+        "hud_memory_mb": 106
+      },
+      "js_summary": {
+        "render": {
+          "calls": 3,
+          "total_ms": 13.621708001941442,
+          "mean_ms": 4.540569333980481
+        },
+        "rows": {
+          "calls": 88,
+          "total_ms": 149.7079850062728,
+          "mean_ms": 1.701227102344009
+        },
+        "checkHistoryEdge": {
+          "calls": 84,
+          "total_ms": 202.44381600245833,
+          "mean_ms": 2.4100454286006943
+        }
+      },
+      "js_samples": [
+        {
+          "metrics": {
+            "render": {
+              "calls": 2,
+              "total": 8.832002002745867,
+              "max": 5.575899001210928
+            },
+            "rows": {
+              "calls": 2,
+              "total": 5.090082000941038,
+              "max": 3.820938002318144
+            },
+            "checkHistoryEdge": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2637,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 1,
+              "total": 4.789705999195576,
+              "max": 4.789705999195576
+            },
+            "rows": {
+              "calls": 14,
+              "total": 22.664298001676798,
+              "max": 2.2900100015103817
+            },
+            "checkHistoryEdge": {
+              "calls": 12,
+              "total": 28.92706200480461,
+              "max": 2.990371000021696
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 1917,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 24,
+              "total": 39.11079500988126,
+              "max": 2.008558999747038
+            },
+            "checkHistoryEdge": {
+              "calls": 24,
+              "total": 56.356608998030424,
+              "max": 3.5214629992842674
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2157,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 24,
+              "total": 41.04951799660921,
+              "max": 2.7903239987790585
+            },
+            "checkHistoryEdge": {
+              "calls": 24,
+              "total": 59.33199700713158,
+              "max": 4.2386760003864765
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2337,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 24,
+              "total": 41.79329199716449,
+              "max": 2.2566279992461205
+            },
+            "checkHistoryEdge": {
+              "calls": 24,
+              "total": 57.82814799249172,
+              "max": 3.015829998999834
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2577,
+          "content": 3288,
+          "viewport": 651
+        }
+      ],
+      "app_errors": []
+    },
+    "mixed-5000-gate-1": {
+      "hud_samples": [
+        {
+          "frame_work_ms": 6.8,
+          "hud_p95_ms": 8.5,
+          "interval_ms": 25.1,
+          "hud_memory_mb": 105
+        },
+        {
+          "frame_work_ms": 6.6,
+          "hud_p95_ms": 8.5,
+          "interval_ms": 43.8,
+          "hud_memory_mb": 106
+        },
+        {
+          "frame_work_ms": 6.6,
+          "hud_p95_ms": 8.5,
+          "interval_ms": 45.0,
+          "hud_memory_mb": 107
+        }
+      ],
+      "hud_median": {
+        "frame_work_ms": 6.6,
+        "hud_p95_ms": 8.5,
+        "interval_ms": 43.8,
+        "hud_memory_mb": 106
+      },
+      "js_summary": {
+        "render": {
+          "calls": 3,
+          "total_ms": 11.824503999203444,
+          "mean_ms": 3.9415013330678144
+        },
+        "rows": {
+          "calls": 6,
+          "total_ms": 11.012713000178337,
+          "mean_ms": 1.8354521666963894
+        },
+        "checkHistoryEdge": {
+          "calls": 101,
+          "total_ms": 7.898897998034954,
+          "mean_ms": 0.07820691087163321
+        }
+      },
+      "js_samples": [
+        {
+          "metrics": {
+            "render": {
+              "calls": 2,
+              "total": 8.880511000752449,
+              "max": 5.7748930007219315
+            },
+            "rows": {
+              "calls": 2,
+              "total": 5.142629999667406,
+              "max": 3.967153001576662
+            },
+            "checkHistoryEdge": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2637,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 1,
+              "total": 2.9439929984509945,
+              "max": 2.9439929984509945
+            },
+            "rows": {
+              "calls": 2,
+              "total": 2.441254999488592,
+              "max": 1.4799819998443127
+            },
+            "checkHistoryEdge": {
+              "calls": 14,
+              "total": 0.4665680006146431,
+              "max": 0.051958002150058746
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 1917,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 1,
+              "total": 2.059034001082182,
+              "max": 2.059034001082182
+            },
+            "checkHistoryEdge": {
+              "calls": 30,
+              "total": 3.6658960059285164,
+              "max": 2.786745999008417
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2157,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "checkHistoryEdge": {
+              "calls": 31,
+              "total": 1.00544598326087,
+              "max": 0.04737899824976921
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2397,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 1,
+              "total": 1.369793999940157,
+              "max": 1.369793999940157
+            },
+            "checkHistoryEdge": {
+              "calls": 26,
+              "total": 2.7609880082309246,
+              "max": 1.850601002573967
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2577,
+          "content": 3288,
+          "viewport": 651
+        }
+      ],
+      "app_errors": []
+    },
+    "mixed-5000-gate-2": {
+      "hud_samples": [
+        {
+          "frame_work_ms": 7.7,
+          "hud_p95_ms": 9.1,
+          "interval_ms": 30.0,
+          "hud_memory_mb": 105
+        },
+        {
+          "frame_work_ms": 7.0,
+          "hud_p95_ms": 8.9,
+          "interval_ms": 33.7,
+          "hud_memory_mb": 107
+        },
+        {
+          "frame_work_ms": 7.0,
+          "hud_p95_ms": 9.1,
+          "interval_ms": 47.9,
+          "hud_memory_mb": 108
+        }
+      ],
+      "hud_median": {
+        "frame_work_ms": 7.0,
+        "hud_p95_ms": 9.1,
+        "interval_ms": 33.7,
+        "hud_memory_mb": 107
+      },
+      "js_summary": {
+        "render": {
+          "calls": 3,
+          "total_ms": 14.925303000956774,
+          "mean_ms": 4.975101000318925
+        },
+        "rows": {
+          "calls": 7,
+          "total_ms": 15.934938006103039,
+          "mean_ms": 2.276419715157577
+        },
+        "checkHistoryEdge": {
+          "calls": 101,
+          "total_ms": 11.391794994473457,
+          "mean_ms": 0.11279004945023226
+        }
+      },
+      "js_samples": [
+        {
+          "metrics": {
+            "render": {
+              "calls": 2,
+              "total": 8.728384003043175,
+              "max": 5.411898002028465
+            },
+            "rows": {
+              "calls": 2,
+              "total": 4.926332000643015,
+              "max": 3.6735289990901947
+            },
+            "checkHistoryEdge": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2637,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 1,
+              "total": 6.196918997913599,
+              "max": 6.196918997913599
+            },
+            "rows": {
+              "calls": 2,
+              "total": 5.294537004083395,
+              "max": 2.7954430021345615
+            },
+            "checkHistoryEdge": {
+              "calls": 12,
+              "total": 0.43017299473285675,
+              "max": 0.04648800194263458
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 1857,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 1,
+              "total": 1.5847490020096302,
+              "max": 1.5847490020096302
+            },
+            "checkHistoryEdge": {
+              "calls": 28,
+              "total": 3.4834320060908794,
+              "max": 2.5145430006086826
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2037,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 1,
+              "total": 2.373507998883724,
+              "max": 2.373507998883724
+            },
+            "checkHistoryEdge": {
+              "calls": 31,
+              "total": 4.031949996948242,
+              "max": 3.0448839999735355
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2277,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 1,
+              "total": 1.7558120004832745,
+              "max": 1.7558120004832745
+            },
+            "checkHistoryEdge": {
+              "calls": 30,
+              "total": 3.446239996701479,
+              "max": 2.485589001327753
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2457,
+          "content": 3288,
+          "viewport": 651
+        }
+      ],
+      "app_errors": []
+    },
+    "mixed-5000-gate-3": {
+      "hud_samples": [
+        {
+          "frame_work_ms": 6.7,
+          "hud_p95_ms": 7.8,
+          "interval_ms": 25.4,
+          "hud_memory_mb": 105
+        },
+        {
+          "frame_work_ms": 6.7,
+          "hud_p95_ms": 8.4,
+          "interval_ms": 41.8,
+          "hud_memory_mb": 106
+        },
+        {
+          "frame_work_ms": 6.6,
+          "hud_p95_ms": 8.5,
+          "interval_ms": 47.8,
+          "hud_memory_mb": 107
+        }
+      ],
+      "hud_median": {
+        "frame_work_ms": 6.7,
+        "hud_p95_ms": 8.4,
+        "interval_ms": 41.8,
+        "hud_memory_mb": 106
+      },
+      "js_summary": {
+        "render": {
+          "calls": 3,
+          "total_ms": 11.423932999372482,
+          "mean_ms": 3.8079776664574942
+        },
+        "rows": {
+          "calls": 7,
+          "total_ms": 11.930266000330448,
+          "mean_ms": 1.704323714332921
+        },
+        "checkHistoryEdge": {
+          "calls": 100,
+          "total_ms": 10.236266989260912,
+          "mean_ms": 0.10236266989260911
+        }
+      },
+      "js_samples": [
+        {
+          "metrics": {
+            "render": {
+              "calls": 2,
+              "total": 8.357618000358343,
+              "max": 5.482893999665976
+            },
+            "rows": {
+              "calls": 2,
+              "total": 4.583538003265858,
+              "max": 3.476469002664089
+            },
+            "checkHistoryEdge": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2637,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 1,
+              "total": 3.066314999014139,
+              "max": 3.066314999014139
+            },
+            "rows": {
+              "calls": 2,
+              "total": 2.6566709987819195,
+              "max": 1.6179319992661476
+            },
+            "checkHistoryEdge": {
+              "calls": 13,
+              "total": 0.47901099920272827,
+              "max": 0.07444100081920624
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 1917,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 1,
+              "total": 2.0085889995098114,
+              "max": 2.0085889995098114
+            },
+            "checkHistoryEdge": {
+              "calls": 29,
+              "total": 4.015713986009359,
+              "max": 3.0557349994778633
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2157,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 1,
+              "total": 1.3512790016829967,
+              "max": 1.3512790016829967
+            },
+            "checkHistoryEdge": {
+              "calls": 27,
+              "total": 2.8602370098233223,
+              "max": 1.9311529994010925
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2337,
+          "content": 3288,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            },
+            "rows": {
+              "calls": 1,
+              "total": 1.3301889970898628,
+              "max": 1.3301889970898628
+            },
+            "checkHistoryEdge": {
+              "calls": 31,
+              "total": 2.881304994225502,
+              "max": 1.8503010012209415
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2577,
+          "content": 3288,
+          "viewport": 651
+        }
+      ],
+      "app_errors": []
+    },
+    "stream-500-gate-1": {
+      "hud_samples": [
+        {
+          "frame_work_ms": 8.4,
+          "hud_p95_ms": 10.8,
+          "interval_ms": 75.3,
+          "hud_memory_mb": 100
+        },
+        {
+          "frame_work_ms": 9.1,
+          "hud_p95_ms": 11.7,
+          "interval_ms": 46.4,
+          "hud_memory_mb": 102
+        },
+        {
+          "frame_work_ms": 9.5,
+          "hud_p95_ms": 12.5,
+          "interval_ms": 46.3,
+          "hud_memory_mb": 103
+        }
+      ],
+      "hud_median": {
+        "frame_work_ms": 9.1,
+        "hud_p95_ms": 11.7,
+        "interval_ms": 46.4,
+        "hud_memory_mb": 102
+      },
+      "js_summary": {
+        "render": {
+          "calls": 69,
+          "total_ms": 147.02848801016808,
+          "mean_ms": 2.1308476523212763
+        },
+        "rows": {
+          "calls": 69,
+          "total_ms": 16.40439599379897,
+          "mean_ms": 0.2377448694753474
+        },
+        "checkHistoryEdge": {
+          "calls": 0,
+          "total_ms": 0,
+          "mean_ms": null
+        }
+      },
+      "js_samples": [
+        {
+          "metrics": {
+            "render": {
+              "calls": 2,
+              "total": 4.332513999193907,
+              "max": 2.69429299980402
+            },
+            "rows": {
+              "calls": 2,
+              "total": 0.29286299645900726,
+              "max": 0.17972899973392487
+            },
+            "checkHistoryEdge": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 0,
+          "offset": 2639,
+          "content": 3290,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 3,
+              "total": 6.249451998621225,
+              "max": 2.426197998225689
+            },
+            "rows": {
+              "calls": 3,
+              "total": 0.6612379997968674,
+              "max": 0.34446999803185463
+            },
+            "checkHistoryEdge": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 5,
+          "offset": 2620,
+          "content": 3271,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 21,
+              "total": 42.63156100362539,
+              "max": 2.709221001714468
+            },
+            "rows": {
+              "calls": 21,
+              "total": 4.64656600728631,
+              "max": 0.38331300020217896
+            },
+            "checkHistoryEdge": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 42,
+          "offset": 2780,
+          "content": 3431,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 22,
+              "total": 49.498514004051685,
+              "max": 2.867509998381138
+            },
+            "rows": {
+              "calls": 22,
+              "total": 5.7225759960711,
+              "max": 0.4349000006914139
+            },
+            "checkHistoryEdge": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 79,
+          "offset": 2920,
+          "content": 3571,
+          "viewport": 651
+        },
+        {
+          "metrics": {
+            "render": {
+              "calls": 21,
+              "total": 44.316447004675865,
+              "max": 2.823317002505064
+            },
+            "rows": {
+              "calls": 21,
+              "total": 5.081152994185686,
+              "max": 0.3162669986486435
+            },
+            "checkHistoryEdge": {
+              "calls": 0,
+              "total": 0,
+              "max": 0
+            }
+          },
+          "streamUpdates": 115,
+          "offset": 3080,
+          "content": 3731,
+          "viewport": 651
+        }
+      ],
+      "app_errors": []
+    }
+  },
+  "summary": {
+    "mixed-500-original-": {
+      "independent_runs": 3,
+      "median_of_run_hud_medians": {
+        "frame_work_ms": 104.0,
+        "hud_p95_ms": 120.5,
+        "interval_ms": 126.3,
+        "hud_memory_mb": 221
+      },
+      "median_run_mean_check_ms": null,
+      "median_run_mean_render_ms": 30.82121300076445
+    },
+    "mixed-500-gate-": {
+      "independent_runs": 3,
+      "median_of_run_hud_medians": {
+        "frame_work_ms": 6.4,
+        "hud_p95_ms": 8.0,
+        "interval_ms": 35.0,
+        "hud_memory_mb": 100
+      },
+      "median_run_mean_check_ms": 0.042919786991896455,
+      "median_run_mean_render_ms": 1.7442833346625168
+    },
+    "mixed-5000-current-": {
+      "independent_runs": 3,
+      "median_of_run_hud_medians": {
+        "frame_work_ms": 6.5,
+        "hud_p95_ms": 8.8,
+        "interval_ms": 41.8,
+        "hud_memory_mb": 106
+      },
+      "median_run_mean_check_ms": 2.738949658440017,
+      "median_run_mean_render_ms": 4.262055666496356
+    },
+    "mixed-5000-gate-": {
+      "independent_runs": 3,
+      "median_of_run_hud_medians": {
+        "frame_work_ms": 6.7,
+        "hud_p95_ms": 8.5,
+        "interval_ms": 41.8,
+        "hud_memory_mb": 106
+      },
+      "median_run_mean_check_ms": 0.10236266989260911,
+      "median_run_mean_render_ms": 3.9415013330678144
+    },
+    "stream-500-gate-": {
+      "independent_runs": 1,
+      "median_of_run_hud_medians": {
+        "frame_work_ms": 9.1,
+        "hud_p95_ms": 11.7,
+        "interval_ms": 46.4,
+        "hud_memory_mb": 102
+      },
+      "median_run_mean_check_ms": null,
+      "median_run_mean_render_ms": 2.1308476523212763
+    }
+  }
+}
