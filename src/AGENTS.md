@@ -22,6 +22,8 @@
   handled events held as notes, `due()`), and, when
   it exits, the interrupt and release of adopted members and the removal
   of its own role label (`leave`, started by `beginClose`).
+- `prompt-files.ts`: validation and bounded reads of explicitly selected
+  local prompt files; maps them to ACP image blocks or resource links.
 - `rpc-server.ts`: the bridge's TCP line-JSON-RPC server: token auth,
   broadcast.
 - `state.ts`: the merged session snapshot (`State`, `Entry`, `Shepherd`,

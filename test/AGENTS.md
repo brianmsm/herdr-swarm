@@ -98,6 +98,9 @@
   end to end: a git checkout with the GSD marker, a stand-in
   `gsd-tools.cjs` in the sandbox home, `inputBoxArgv` as the member.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`, `util`: unit suites.
+- `prompt-files.test.ts`: attachment validation, size bounds, path/URI
+  encoding, capability negotiation and exact ACP prompt blocks through the
+  fake agent, without retaining media bytes in snapshots.
 - `paths.test.ts`: `ensureNodeOnPath` against shell scripts named `node`
   in temp dirs: one that starts, one that aborts.
 - `mcp-env.test.ts`: every `HERDR_SWARM_*` variable the source reads is

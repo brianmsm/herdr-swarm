@@ -23,7 +23,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, EditorState, Editor, Popover, Scrollbar, ScrollHandle } from "gpui-base";
-import { terminals, focused, panes, spaces, theme, props, hc, exec, home, readTextFile, shared, setShared, nextCommand, settings, run } from "herdr";
+import { terminals, focused, panes, spaces, theme, props, hc, exec, home, readTextFile, shared, setShared, nextCommand, settings, run, pickFiles } from "herdr";
+import { basename } from "path";
 import { Connection, Model, textOf, diffLines, eventSummary, configOption, hcTrouble, noTunnel } from "./bridge.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
@@ -182,6 +183,10 @@ export default class Acp extends View {
     this.pick = 0; // the highlighted slash command
     this.text = "";
     this.typing = false;
+    /** @type {string[]} */
+    this.files = [];
+    this.pickingFiles = false;
+    this.sendingFiles = false;
     this.closing = false;
     this.spawning = false; // a bridge is being started: a restart is not taken
     this.gen = 0; // bumps on restart and close so an older connect loop stops
@@ -198,6 +203,10 @@ export default class Acp extends View {
       if (e.shift) return;
       unbreak(this.input);
       this.submit(cx);
+    });
+    this.input.on("paste_other", (_e, cx) => {
+      this.error = "This Herdr mod API cannot read clipboard images. Save the image and use Attach or drag the file here.";
+      cx.notify();
     });
     this.input.on("focus", (_e, cx) => {
       this.typing = true;
@@ -749,10 +758,117 @@ export default class Acp extends View {
     });
   }
 
+  // File references address the bridge's own filesystem. A local picker or
+  // drop must never silently pass a local pathname to a remote bridge.
+  canAttach() {
+    return this.phase === "connected" && Boolean(this.model.state.fileAttachments) && !machineOf(this.address);
+  }
+
+  /** @param {string[]} paths @param {Context | AsyncContext} cx */
+  addFiles(paths, cx) {
+    if (!this.canAttach()) {
+      this.error = machineOf(this.address) ? "Local file attachments are not supported for remote bridges." : "This bridge does not advertise file attachments.";
+      return cx.notify();
+    }
+    if (this.sendingFiles) return;
+    const max = this.model.state.fileAttachments?.maxFiles ?? 8;
+    const next = [...new Set([...this.files, ...paths])];
+    if (next.length > max) {
+      this.error = `Attach up to ${max} files per message.`;
+      return cx.notify();
+    }
+    if (next.some(file => !file || file.length > 4096 || /[\x00-\x1f\x7f]/u.test(file))) {
+      this.error = "Invalid attachment path.";
+      return cx.notify();
+    }
+    this.files = next;
+    this.error = null;
+    cx.notify();
+  }
+
+  /** @param {Context} cx */
+  chooseFiles(cx) {
+    if (!this.canAttach() || this.pickingFiles || this.sendingFiles) return;
+    const gen = this.gen;
+    this.pickingFiles = true;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const paths = await pickFiles({prompt:"Attach",multiple:true});
+        if (paths && this.gen === gen && !this.closing) this.addFiles(paths,cx);
+      } catch(e) {
+        if(this.gen === gen) this.error = String(/** @type {Thrown} */(e)?.message ?? e);
+      } finally {
+        if (this.gen === gen && !this.closing) {
+          this.pickingFiles = false;
+          cx.notify();
+        }
+      }
+    });
+  }
+
+  /** @param {string} text @param {Context} cx */
+  submitFiles(text,cx) {
+    if (!this.conn || !this.canAttach()) {
+      this.error = "File attachments require a connected local bridge that supports them.";
+      return cx.notify();
+    }
+    const conn = this.conn;
+    const gen = this.gen;
+    const draft = this.input.value();
+    const files = [...this.files];
+    this.sendingFiles = true;
+    this.error = null;
+    cx.notify();
+    // Only clear the submitted draft after the bridge accepts the turn.
+    // A disconnected or rejected request is not retried automatically.
+    cx.spawn(async cx => {
+      try {
+        await conn.request("prompt",{text,files});
+        if (this.gen !== gen || this.closing) return;
+        this.files = [];
+        if (this.input.value() === draft) {
+          this.input.set_value("");
+          this.text = "";
+          this.pick = 0;
+        }
+        this.follow = true;
+        this.input.focus();
+      } catch(e) {
+        if (this.gen === gen && !this.closing) {
+          this.error = `prompt: ${/** @type {Thrown} */(e)?.message ?? e}. Draft kept; if disconnected, check the queue before retrying.`;
+        }
+      } finally {
+        if (this.gen === gen && !this.closing) {
+          this.sendingFiles = false;
+          cx.notify();
+        }
+      }
+    });
+  }
+
+  /** @param {Theme} t */
+  attachmentDraft(t) {
+    return v_flex().flex_none().px(8).pt(6).gap(3)
+      .children(this.files.map((file,i)=>{
+        const isImage = Boolean(this.model.state.fileAttachments?.image) && /\.(png|jpe?g|gif|webp)$/i.test(file);
+        return h_flex().id("attachment-"+i).min_w(0).gap(6).px(8).h(25)
+          .rounded(5).border_1().border_color(t.input).items_center()
+          .child(div().flex_none().text_size(10).text_color(t.dim).child(isImage ? "Image" : "File reference"))
+          .child(div().flex_1().min_w(0).truncate().child(basename(file)))
+          .when(!this.sendingFiles, el=>el.child(this.button("remove-attachment-"+i,"×",t,cx=>{
+            this.files = this.files.filter(path=>path!==file);
+            cx.notify();
+          })));
+      }));
+  }
+
   /** @param {Context} cx */
   submit(cx) {
+    if (this.sendingFiles || this.pickingFiles) return;
     const text = this.input.value().trim();
-    if (!text) return;
+    if (!text && !this.files.length) return;
+    if (this.files.length) return this.submitFiles(text,cx);
     const list = this.matches(text);
     if (list.length && !list.some((c) => `/${c.name}` === text.split(/\s+/)[0])) return this.complete(list[this.pick] ?? list[0], cx);
     if (!this.conn || this.phase !== "connected") {
@@ -801,6 +917,9 @@ export default class Acp extends View {
   restart(cx) {
     if (this.spawning) return;
     this.gen++;
+    this.files = [];
+    this.pickingFiles = false;
+    this.sendingFiles = false;
     this.poll?.cancel();
     this.poll = null;
     localStorage.removeItem("acp");
@@ -1474,6 +1593,7 @@ export default class Acp extends View {
     return v_flex()
       .id("acp-composer")
       .flex_none()
+      .when(this.files.length > 0, el=>el.child(this.attachmentDraft(t)))
       .border_t(1)
       .border_color(t.border)
       .bg(t.surface)
@@ -1509,6 +1629,7 @@ export default class Acp extends View {
           .p(8)
           .gap(8)
           .items_end()
+          .when(this.canAttach(), el=>el.child(this.button("acp-attach",this.pickingFiles ? "Choosing…" : "+ Attach",t,cx=>this.chooseFiles(cx))))
           .child(
             div()
               .id("acp-input")
@@ -1527,7 +1648,7 @@ export default class Acp extends View {
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .child(Textarea.new(this.input).w_full().text_size(12.5).text_color(t.foreground)),
           )
-          .child(this.button("acp-send", ended ? "Ended" : "Send", t, (cx) => this.submit(cx), ended ? "" : "primary")),
+          .child(this.button("acp-send", ended ? "Ended" : this.sendingFiles ? "Sending…" : "Send", t, (cx) => this.submit(cx), ended ? "" : "primary")),
       );
   }
 
@@ -1540,6 +1661,7 @@ export default class Acp extends View {
     const trouble = this.error || s.error || (this.model.exit ? `bridge exited: ${this.model.exit.reason ?? this.model.exit.code}` : null);
     return v_flex()
       .id("root")
+      .on_drop((event,cx)=>this.addFiles(event.paths,cx))
       .on_size_change((size, cx) => {
         this.size = size;
         cx.notify();

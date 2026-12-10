@@ -382,6 +382,15 @@ The transcript runs oldest to newest and keeps its end in view. Scrolling
 back stops that, so you can read while the agent writes; **Latest ↓**, or
 sending a prompt, starts it again. This needs Herdr 0.1.16 or later.
 
+In a local ACP chat, **+ Attach** opens the system file picker; dropping
+files into the pane also stages them in the draft. Remove any staged file
+before sending, or send only attachments. Supported images are sent as
+native image blocks; other files are references to their original paths,
+not copied uploads. The composer requires a bridge that advertises file
+attachments. Local file selection is not offered for remote bridges.
+Direct image paste requires a binary clipboard API for ordinary Herdr
+mods; save a clipboard image as a file and attach it instead.
+
 The message box of the agent pane and of the shepherd console wraps and
 grows with what you type, up to ten lines. Enter sends; Shift+Enter starts
 a new line.

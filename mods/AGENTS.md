@@ -19,7 +19,9 @@ every start, so read them there.
   (`ensureTunnel`); the other mods do not. It ends only a tunnel it
   started (`tunnelOwn`, kept in its localStorage record), and starts no
   agent on a machine no tunnel reaches (`noTunnelTo`, over `noTunnel`
-  in `bridge.js`).
+  in `bridge.js`). The composer stages local file paths using
+  `pickFiles` and external file drops; it sends only after explicit submit
+  and when the snapshot advertises `fileAttachments`.
 - `acp-new/`: the spawn dialog; opens an `acp` tab with `spawn` props.
   Its Model and Effort selectors read the chosen agent's record,
   `~/.herdr/swarm/agents/<agent>.json`. Props `{ shepherd: true }` open
