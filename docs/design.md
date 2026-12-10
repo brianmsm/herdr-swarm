@@ -1782,6 +1782,22 @@ working on the console without agents.
   and terminal, that opens to the prompt as the agent got it. The source
   comes from `turn.start`, or from the user entry of the transcript for a
   client that connects later.
+- The ACP transcript uses a variable-height scroll container and a
+  bounded window of at most 64 rows (`mods/acp/history.js`). A wheel or
+  trackpad gesture near either end shifts the window by 16 rows, clamped
+  at the ends. Interior gestures return after a geometry-only check.
+  Reading anchors the window to a stable row key; if that row is evicted,
+  the earliest retained window is shown. Row heights and Herdr's native
+  reveal-item operation preserve the previous viewport boundary when
+  possible, rather than guaranteeing an exact pixel offset. Latest and
+  a submitted prompt return to the tail. The full retained model and
+  protocol are unchanged. Bounded windows preserve interactive,
+  variable-height content that the native lazy-list API cannot host.
+- Tool cards show a compact title and status until opened. Only the
+  selected detail allocates a read-only editor, for commands, output,
+  diffs or oversized messages. It displays 16,384 UTF-16 code units per
+  page without splitting surrogate pairs; Copy full copies the selected
+  section in full. Full commands are not shown in hover previews.
 - The spawn dialog has a Shepherd switch. On, the `spawn` props carry
   `shepherd: true` and the pane starts the bridge with `--shepherd` (the
   mock bridge too). The permissions choice is unchanged: it is the
