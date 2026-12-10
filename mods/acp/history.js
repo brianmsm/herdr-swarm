@@ -1,10 +1,9 @@
 // The transcript model stays complete (subject to the bridge's existing cap).
 // This is only a bounded view of its rows, with a stable key while reading back.
 // Native lazy lists cannot contain the chat's own event handlers and retained
-// controls on the supported Herdr API, so keep eager, variable-height pages.
+// controls on the supported Herdr API, so use bounded, variable-height windows.
 export const HISTORY_LIMIT = 64;
-export const HISTORY_OVERLAP = 12;
-// Smaller edge-driven steps retain most of the preceding window, giving
+// Edge-driven steps retain most of the preceding window, giving
 // variable-height rows room to preserve the viewport's boundary item.
 export const HISTORY_SCROLL_STEP = 16;
 export const HISTORY_EDGE_PX = 28;
@@ -42,17 +41,16 @@ export function historyWindow(rows, endKey = null) {
 }
 
 /**
- * Move by a bounded page, retaining an overlap so the reader has context.
+ * Move the window by up to 16 rows, retaining the preceding context.
  * @template {{key: string, kind?:string}} T
  * @param {T[]} rows
  * @param {string|null} endKey
  * @param {"earlier"|"later"} direction
- * @param {number} [stride]
  */
-export function historyStep(rows, endKey, direction, stride = HISTORY_LIMIT - HISTORY_OVERLAP) {
+export function historyStep(rows, endKey, direction) {
   const current = historyWindow(rows, endKey);
   if (!current.total) return current;
-  const step = Math.max(1, Math.min(HISTORY_LIMIT - HISTORY_OVERLAP, Math.floor(stride)));
+  const step = HISTORY_SCROLL_STEP;
   const end = direction === "earlier"
     ? (current.start === 0 ? current.end : Math.max(Math.min(HISTORY_LIMIT, current.total), current.end - step))
     : Math.min(current.total, current.end + step);
@@ -91,7 +89,7 @@ export function historyEdge(page, y, viewport, content, direction) {
 }
 
 /**
- * Select the old viewport's far boundary row. With the larger overlap,
+ * Select the old viewport's far boundary row. With overlapping windows,
  * revealing that row in the next window keeps the reading position close
  * to where it was. Herdr exposes reveal-item, not set-offset.
  * Heights are supplied in scroll units; if they are missing/stale, return

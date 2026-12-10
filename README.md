@@ -378,16 +378,17 @@ the vendor's call.
   and `--effort`, answers `config.set` and records what it offers, so the
   chips and the dialog's selectors can be tried on it.
 
-The transcript runs oldest to newest and keeps its end in view. Scrolling
-back stops that, so you can read while the agent writes; **Latest ↓**, or
-sending a prompt, starts it again. This needs Herdr 0.1.16 or later.
-For long histories the pane draws at most 64 transcript items at once.
-Scroll towards the top or bottom with the wheel/trackpad to reveal
-earlier or later items automatically; **Latest ↓** returns to the live
-tail. Reading earlier history does not follow new messages. Tool cards show a short title and status; click to inspect the
-command/title, text output or diff, and **Copy full** to copy the selected
-section. Exceptionally long messages open in the same paged read-only
-editor. This changes presentation only, not the retained bridge history.
+The transcript runs oldest to newest, keeping its end in view. For long
+histories the pane draws at most 64 items at once; scroll near either end
+with the wheel or trackpad to reveal earlier or later items automatically.
+Scrolling back stops following new messages, so you can read while the
+agent writes. **Latest ↓**, or sending a prompt, returns to the live tail.
+This needs Herdr 0.1.16 or later.
+
+Tool cards show a short title and status. Click to inspect the command,
+text output or diff; **Copy full** copies the selected section. Very long
+messages open in the same paged read-only editor. The display limits do
+not change the retained bridge history.
 
 The message box of the agent pane and of the shepherd console wraps and
 grows with what you type, up to ten lines. Enter sends; Shift+Enter starts

@@ -1782,33 +1782,22 @@ working on the console without agents.
   and terminal, that opens to the prompt as the agent got it. The source
   comes from `turn.start`, or from the user entry of the transcript for a
   client that connects later.
-- The ACP transcript uses an ordinary variable-height scroll container
-  and a bounded view of its rows (`mods/acp/history.js`). It draws at most
-  64 items. A wheel/trackpad gesture near either end moves the window
-  by at most 16 rows, keeping at least 48 rows in common. A one-shot
-  post-layout check reads the native scroll geometry before building
-  any rows: an interior gesture returns immediately. Only near an edge
-  does it inspect the current history, with no additional row cache.
-  A short settle guard prevents reusing the old layout. Reading freezes by a stable
-  row key; if it is evicted, the earliest retained page is shown. Row
-  heights are recorded without invalidating the view, and the native
-  handle reveals the previous viewport's boundary row when possible.
-  Herdr exposes reveal-item rather than exact scroll-offset restoration,
-  so this is approximate position preservation, not pixel-exact continuous
-  virtualization. The Latest control and a submitted prompt return to the tail.
-  The bridge and model retain their existing history limits; no protocol
-  or agent context changes. Native lazy lists on the supported Herdr API
-  cannot host the transcript's per-row interactive handlers and retained
-  controls; the measured GPUI list also lacks programmatic scroll
-  anchoring. Overlapping windows keep Markdown and the existing interaction
-  model without constructing every historical row each frame.
-- Tool cards are collapsed initially. Only the explicitly opened detail
-  allocates a retained read-only editor, including diffs. The detail
-  editor shows bounded 16 Ki UTF-16-code-unit pages, preserves surrogate
-  pairs and copies the full selected text only on demand. Long messages
-  use the same presentation. Neither tool titles nor full tool scripts
-  are attached as hover previews. The render path does not generate
-  hidden diff editors or eagerly lay out hidden tool output.
+- The ACP transcript uses a variable-height scroll container and a
+  bounded window of at most 64 rows (`mods/acp/history.js`). A wheel or
+  trackpad gesture near either end shifts the window by 16 rows, clamped
+  at the ends. Interior gestures return after a geometry-only check.
+  Reading anchors the window to a stable row key; if that row is evicted,
+  the earliest retained window is shown. Row heights and Herdr's native
+  reveal-item operation preserve the previous viewport boundary when
+  possible, rather than guaranteeing an exact pixel offset. Latest and
+  a submitted prompt return to the tail. The full retained model and
+  protocol are unchanged. Bounded windows preserve interactive,
+  variable-height content that the native lazy-list API cannot host.
+- Tool cards show a compact title and status until opened. Only the
+  selected detail allocates a read-only editor, for commands, output,
+  diffs or oversized messages. It displays 16,384 UTF-16 code units per
+  page without splitting surrogate pairs; Copy full copies the selected
+  section in full. Full commands are not shown in hover previews.
 - The spawn dialog has a Shepherd switch. On, the `spawn` props carry
   `shepherd: true` and the pane starts the bridge with `--shepherd` (the
   mock bridge too). The permissions choice is unchanged: it is the

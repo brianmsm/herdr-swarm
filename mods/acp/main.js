@@ -25,7 +25,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, EditorState, Editor, Popover, Scrollbar, ScrollHandle } from "gpui-base";
 import { terminals, focused, panes, spaces, theme, props, hc, exec, home, readTextFile, shared, setShared, nextCommand, settings, run } from "herdr";
 import { Connection, Model, textOf, diffLines, eventSummary, configOption, hcTrouble, noTunnel } from "./bridge.js";
-import { historyWindow, historyStep, historyEdge, nearHistoryEdge, historyReveal, HISTORY_SCROLL_STEP, briefTitle, detailPages, detailSlice, LARGE_MESSAGE } from "./history.js";
+import { historyWindow, historyStep, historyEdge, nearHistoryEdge, historyReveal, briefTitle, detailPages, detailSlice, LARGE_MESSAGE } from "./history.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("gpui-kit").AsyncContext} AsyncContext */
@@ -1512,7 +1512,7 @@ export default class Acp extends View {
   stepHistory(direction, cx) {
     const rows = this.rows(this.model.state);
     const current = historyWindow(rows, this.follow ? null : this.historyAnchor);
-    const next = historyStep(rows, current.endKey, direction, HISTORY_SCROLL_STEP);
+    const next = historyStep(rows, current.endKey, direction);
     if (current.start === next.start && current.end === next.end) return;
     this.historyReveal = historyReveal(current, next, this.historyHeights, this.historyGeometry(), direction);
     this.follow = false;

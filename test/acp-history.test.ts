@@ -8,17 +8,11 @@ const history = (await import(
   pathToFileURL(path.resolve(import.meta.dirname, "../mods/acp/history.js")).href
 )) as {
   HISTORY_LIMIT: number;
-  HISTORY_OVERLAP: number;
   HISTORY_SCROLL_STEP: number;
   HISTORY_EDGE_PX: number;
   DETAIL_PAGE: number;
   historyWindow(rows: Row[], endKey?: string | null): Page;
-  historyStep(
-    rows: Row[],
-    endKey: string | null,
-    direction: "earlier" | "later",
-    stride?: number,
-  ): Page;
+  historyStep(rows: Row[], endKey: string | null, direction: "earlier" | "later"): Page;
   nearHistoryEdge(
     y: number,
     viewport: number,
@@ -43,7 +37,8 @@ const history = (await import(
   detailPages(text: string): number;
   detailSlice(text: string, page: number): string;
 };
-const { HISTORY_LIMIT: limit, HISTORY_OVERLAP: overlap, historyWindow, historyStep } = history;
+const { HISTORY_LIMIT: limit, HISTORY_SCROLL_STEP: step, historyWindow, historyStep } = history;
+const overlap = limit - step;
 const rowsOf = (n: number) => Array.from({ length: n }, (_, i) => ({ key: `row-${i}` }));
 
 describe("bounded ACP history", () => {
@@ -60,7 +55,7 @@ describe("bounded ACP history", () => {
     },
   );
 
-  it.each([65, 116, 117, 500, 706, 1000, 5000])(
+  it.each([65, 116, 117, 200, 500, 706, 1000, 5000])(
     "can reach every retained item in both directions for %i rows without gaps",
     (count) => {
       const rows = rowsOf(count);
@@ -69,6 +64,7 @@ describe("bounded ACP history", () => {
       while (page.start > 0) {
         const previous = historyStep(rows, page.endKey, "earlier");
         expect(previous.start).toBeLessThan(page.start);
+        expect(page.start - previous.start).toBeLessThanOrEqual(step);
         expect(previous.end - page.start).toBeGreaterThanOrEqual(overlap);
         expect(previous.rows.length).toBeLessThanOrEqual(limit);
         for (const r of previous.rows) earlier.add(r.key);
@@ -79,6 +75,7 @@ describe("bounded ACP history", () => {
       while (page.end < count) {
         const next = historyStep(rows, page.endKey, "later");
         expect(next.end).toBeGreaterThan(page.end);
+        expect(next.end - page.end).toBeLessThanOrEqual(step);
         expect(page.end - next.start).toBeGreaterThanOrEqual(overlap);
         expect(next.rows.length).toBeLessThanOrEqual(limit);
         for (const r of next.rows) later.add(r.key);
@@ -113,7 +110,9 @@ describe("bounded ACP history", () => {
     const frozen = historyWindow(rows);
     expect(frozen.endKey).toBe("row-79");
     expect(historyWindow(rows, frozen.endKey).rows).toEqual(frozen.rows);
-    expect(historyStep(rows, frozen.endKey, "earlier").start).toBe(0);
+    const previous = historyStep(rows, frozen.endKey, "earlier");
+    expect(previous.start).toBe(1);
+    expect(historyStep(rows, previous.endKey, "earlier").start).toBe(0);
   });
 
   it("recovers an evicted anchor without inventing or losing retained rows", () => {
@@ -134,29 +133,6 @@ describe("bounded ACP history", () => {
 });
 
 describe("automatic history scrolling", () => {
-  it.each([65, 200, 706, 5000])("reaches both ends with at most 64 rows: %i", (count) => {
-    const rows = rowsOf(count);
-    let p = historyWindow(rows);
-    const visited = new Set(p.rows.map((r) => r.key));
-    for (let i = 0; p.start > 0 && i < count; i++) {
-      const earlier = historyStep(rows, p.endKey, "earlier", history.HISTORY_SCROLL_STEP);
-      expect(earlier.start).toBeLessThan(p.start);
-      expect(earlier.end - p.start).toBeGreaterThanOrEqual(limit - history.HISTORY_SCROLL_STEP);
-      expect(earlier.rows.length).toBeLessThanOrEqual(limit);
-      earlier.rows.forEach((r) => visited.add(r.key));
-      p = earlier;
-    }
-    expect(p.start).toBe(0);
-    expect(visited.size).toBe(count);
-    for (let i = 0; p.end < count && i < count; i++) {
-      const later = historyStep(rows, p.endKey, "later", history.HISTORY_SCROLL_STEP);
-      expect(later.end).toBeGreaterThan(p.end);
-      expect(p.end - later.start).toBeGreaterThanOrEqual(limit - history.HISTORY_SCROLL_STEP);
-      p = later;
-    }
-    expect(p.rows).toEqual(historyWindow(rows).rows);
-  });
-
   it("rejects interior or invalid scroll geometry before inspecting history rows", () => {
     const near = history.nearHistoryEdge;
     const edge = history.HISTORY_EDGE_PX;
@@ -190,13 +166,13 @@ describe("automatic history scrolling", () => {
   it("reveals the former far viewport boundary inside an overlapping window", () => {
     const rows = rowsOf(200);
     const p = historyWindow(rows);
-    const prev = historyStep(rows, p.endKey, "earlier", history.HISTORY_SCROLL_STEP);
+    const prev = historyStep(rows, p.endKey, "earlier");
     const heights = new Map(p.rows.map((r) => [r.key, 40]));
     // At the old top, a 500px viewport ends in row 148.
     expect(
       history.historyReveal(p, prev, heights, { y: 0, viewport: 500, content: 2572 }, "earlier"),
     ).toBe("row-148");
-    const back = historyStep(rows, prev.endKey, "later", history.HISTORY_SCROLL_STEP);
+    const back = historyStep(rows, prev.endKey, "later");
     const prevHeights = new Map(prev.rows.map((r) => [r.key, 40]));
     expect(
       history.historyReveal(
@@ -212,7 +188,7 @@ describe("automatic history scrolling", () => {
   it("uses a retained overlap row when measurements are missing or stale", () => {
     const rows = rowsOf(200);
     const p = historyWindow(rows);
-    const prev = historyStep(rows, p.endKey, "earlier", history.HISTORY_SCROLL_STEP);
+    const prev = historyStep(rows, p.endKey, "earlier");
     const g = { y: 0, viewport: 500, content: 2572 };
     expect(history.historyReveal(p, prev, new Map(), g, "earlier")).toBe("row-183");
     expect(
