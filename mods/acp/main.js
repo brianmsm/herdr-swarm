@@ -72,7 +72,8 @@ const REPO = (h) => `${TOKENS(h)}/repo`;
 const BACKOFF = [1000, 2000, 5000, 10000];
 // `hello` gets this long to answer; then the attempt is given up and made again.
 const HELLO_MS = 15000;
-// How often a connected pane checks the bridge still answers, and how long it waits for a sign of it.
+// The complete ping cycle includes its response window. Stay safely below
+// Herdr's 30-second per-read timeout, even when the bridge is idle.
 const PING_MS = 20000;
 const PING_WAIT_MS = 10000;
 
@@ -670,7 +671,7 @@ export default class Acp extends View {
    */
   async watch(conn, cx, gen) {
     for (;;) {
-      await cx.sleep(PING_MS);
+      await cx.sleep(PING_MS - PING_WAIT_MS);
       if (conn.closed || gen !== this.gen) return;
       const before = conn.heard;
       // Any answer counts, an older bridge's "method not found" too.

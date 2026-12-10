@@ -123,7 +123,9 @@ export class Connection {
     this.nextId = 1;
     /** @type {Map<number, Pending>} */
     this.pending = new Map();
-    this.rest = new Uint8Array(0);
+    /** @type {Uint8Array[]} */
+    this.parts = []; // the unfinished line, retained as chunks until its newline
+    this.partBytes = 0;
     this.closed = false;
     // Reads that brought bytes: a count that stands still says nothing is arriving.
     this.heard = 0;
@@ -135,7 +137,12 @@ export class Connection {
 
   /** @param {number} port */
   async open(port) {
-    this.sock = await connect("127.0.0.1", port);
+    const sock = await connect("127.0.0.1", port);
+    if (this.closed) {
+      sock.close();
+      throw new Error("connection closed");
+    }
+    this.sock = sock;
   }
 
   /**
@@ -160,22 +167,34 @@ export class Connection {
    * @returns {Promise<Note[] | null>} null once the peer closed the socket
    */
   async read() {
+    if (this.closed || !this.sock) return null;
     const bytes = await this.sock.read(65536);
-    if (bytes === null) return null;
+    if (this.closed || bytes === null) return null;
     this.heard++;
-    let all = bytes;
-    if (this.rest.length) {
-      all = new Uint8Array(this.rest.length + bytes.length);
-      all.set(this.rest);
-      all.set(bytes, this.rest.length);
-    }
     /** @type {Note[]} */
     const notes = [];
     let start = 0;
-    for (let i = 0; i < all.length; i++) {
-      if (all[i] !== 0x0a) continue;
-      const line = Buffer.from(all.subarray(start, i)).toString("utf8").trim();
-      start = i + 1;
+    // Scan only this read's bytes. Assemble a fragmented line just once,
+    // when its terminating newline arrives; decode after assembly so a
+    // multibyte UTF-8 character may safely straddle socket reads.
+    for (;;) {
+      const end = bytes.indexOf(0x0a, start);
+      if (end < 0) break;
+      const segment = bytes.subarray(start, end);
+      let lineBytes = segment;
+      if (this.partBytes) {
+        lineBytes = new Uint8Array(this.partBytes + segment.length);
+        let at = 0;
+        for (const part of this.parts) {
+          lineBytes.set(part, at);
+          at += part.length;
+        }
+        lineBytes.set(segment, at);
+      }
+      this.parts = [];
+      this.partBytes = 0;
+      start = end + 1;
+      const line = Buffer.from(lineBytes).toString("utf8").trim();
       if (!line) continue;
       /** @type {any} */ // JSON.parse: the line's shape is checked field by field below.
       let msg;
@@ -193,7 +212,11 @@ export class Connection {
         notes.push({ method: msg.method, params: msg.params ?? {} });
       }
     }
-    this.rest = start < all.length ? all.slice(start) : new Uint8Array(0);
+    if (start < bytes.length) {
+      const segment = bytes.subarray(start);
+      this.parts.push(segment);
+      this.partBytes += segment.length;
+    }
     return notes;
   }
 
@@ -202,9 +225,12 @@ export class Connection {
     this.closed = true;
     for (const p of this.pending.values()) p.reject(new Error(reason));
     this.pending.clear();
+    this.parts = [];
+    this.partBytes = 0;
     try {
       this.sock?.close();
     } catch {}
+    this.sock = null;
     this.finish();
   }
 }

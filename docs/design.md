@@ -1774,6 +1774,16 @@ working on the console without agents.
 
 ### The other mods
 
+The ACP pane, Shepherd console and one-shot Swarm requests share the same
+newline-delimited JSON-RPC connection implementation. Each socket read
+scans only its own bytes. An unfinished line retains byte fragments until
+its newline arrives, then assembles and UTF-8-decodes them once. Closing
+a connection discards unfinished data and rejects pending requests; a
+socket that finishes opening after close is closed as well. The ACP and
+Shepherd watchdogs leave ten seconds to receive a ping response within
+a twenty-second cycle, safely below Herdr's thirty-second per-read
+timeout. No wire protocol or snapshot shape changes.
+
 - The `acp` pane shows a `shepherd` badge when `hello` says
   `shepherd: true`, with a Console button that opens the shepherd mod for
   that terminal to its right (`pane.split` with `mod: "shepherd"`). A

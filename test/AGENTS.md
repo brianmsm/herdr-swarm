@@ -109,6 +109,9 @@
 - `mods.test.ts`: the code the mods copy from each other (`Connection`,
   `call`, `configOption`, `labelShepherd`, `noTunnel`, `spinner.svg`) is the same in every copy. Also:
   `tools/mock-bridge.mjs` answers every method `src/bridge.ts` does.
+- `mod-transport.test.ts`: fragmented JSON-RPC, multi-megabyte responses,
+  split UTF-8, pending requests and socket close races, plus the ACP and
+  Shepherd watchdog schedule using the actual mod code and fake sockets.
 
 ## Conventions
 
