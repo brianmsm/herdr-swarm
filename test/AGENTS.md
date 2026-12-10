@@ -102,6 +102,16 @@
   end to end: a git checkout with the GSD marker, a stand-in
   `gsd-tools.cjs` in the sandbox home, `inputBoxArgv` as the member.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`, `util`: unit suites.
+- `preview-ledger.test.ts`: durable per-turn records, concurrent writes, bridge
+  identity isolation, metadata-only persistence, expiry and path safety.
+- `attachment-preview.test.ts`: bridge-incarnation turn association,
+  summary rendering, preview ownership/expiry and bounded raster creation.
+- `clipboard.test.ts`: structured file URI validation, owned temporary
+  cleanup, byte-preserving small images and optional native reduction
+  of oversized PNGs across the aggregate image budget.
+- `prompt-files.test.ts`: attachment validation, size bounds, path/URI
+  encoding, capability negotiation and exact ACP prompt blocks through the
+  fake agent, without retaining media bytes in snapshots.
 - `paths.test.ts`: `ensureNodeOnPath` against shell scripts named `node`
   in temp dirs: one that starts, one that aborts.
 - `mcp-env.test.ts`: every `HERDR_SWARM_*` variable the source reads is

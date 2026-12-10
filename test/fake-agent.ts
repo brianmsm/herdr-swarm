@@ -8,6 +8,7 @@
  * exits the process with code 3 when a prompt contains that text;
  * FAKE_SET_MODE_DELAY_MS=N makes session/set_mode take N ms;
  * FAKE_RECORD_FILE=path writes the session/new params there as JSON;
+ * FAKE_IMAGE_CAP=1 advertises image support; FAKE_PROMPT_FILE=path records prompt blocks;
  * FAKE_NO_CONFIG=1 offers no configOptions (session/set_config_option then
  * fails); FAKE_CONFIG_FAIL=<value> fails session/set_config_option for that
  * value; FAKE_CONFIG_UPDATE_ON=<text> switches the model to `large` and
@@ -124,6 +125,7 @@ const app = agent({ name: "fake-agent" })
         close: {},
         ...(process.env.FAKE_RESUME === "1" ? { list: {}, additionalDirectories: {} } : {}),
       },
+      ...(process.env.FAKE_IMAGE_CAP === "1" ? { promptCapabilities: { image: true } } : {}),
     },
     agentInfo: { name: "fake-agent", version: "0.0.1" },
   }))
@@ -251,6 +253,9 @@ const app = agent({ name: "fake-agent" })
   })
   .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
     turn += 1;
+    if (process.env.FAKE_PROMPT_FILE) {
+      writeFileSync(process.env.FAKE_PROMPT_FILE, JSON.stringify(params.prompt));
+    }
     const text = params.prompt.map((b) => (b.type === "text" ? b.text : "")).join("");
     if (process.env.FAKE_EXIT_ON && text.includes(process.env.FAKE_EXIT_ON)) {
       process.stderr.write("fake-agent: exiting on request\n");

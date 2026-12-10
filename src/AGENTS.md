@@ -23,6 +23,14 @@
   handled events held as notes, `due()`), and, when
   it exits, the interrupt and release of adopted members and the removal
   of its own role label (`leave`, started by `beginClose`).
+- `attachment-preview.ts`, `preview-ledger.ts`: bounded private raster
+  copies and atomic acknowledged-turn display metadata for local previews;
+  separate from ACP payloads and keyed to the exact bridge incarnation.
+- `clipboard.ts`, `native-worker.ts`, `image-normalize.ts`: one-shot local
+  paste staging and bounded optional image reduction, outside agent RPC
+  clipboard access. Native helpers live in `tools/clipboard/`.
+- `prompt-files.ts`: validation and bounded reads of explicitly selected
+  local prompt files; maps them to ACP image blocks or resource links.
 - `rpc-server.ts`: the bridge's TCP line-JSON-RPC server: token auth,
   broadcast.
 - `state.ts`: the merged session snapshot (`State`, `Entry`, `Shepherd`,

@@ -79,6 +79,7 @@ import { Buffer } from "buffer";
 /**
  * The bridge's merged snapshot, so a late client sees everything.
  * @typedef {object} State
+ * @property {{ image: boolean, maxFiles: number, maxImageBytes: number, maxTotalImageBytes: number }} [fileAttachments]
  * @property {Status} status
  * @property {string | null} sessionId
  * @property {number} turn the last turn number started
@@ -447,6 +448,9 @@ export class Model {
         s.lastStopReason = n.stopReason ?? null;
         return true;
       }
+      case "file_attachments":
+        s.fileAttachments = /** @type {NonNullable<State["fileAttachments"]>} */ (/** @type {unknown} */ (p));
+        return true;
       case "status": {
         const n = /** @type {Status} */ (p);
         s.status = { state: n.state ?? "idle", kind: n.kind, msg: n.msg };

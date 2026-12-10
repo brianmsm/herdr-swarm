@@ -112,6 +112,7 @@ const answer = (text) =>
 
 let exiting = false;
 const state = {
+  fileAttachments: { image: true, maxFiles: 8, maxImageBytes: 4194304, maxTotalImageBytes: 8388608 },
   status: { state: "idle" },
   sessionId: resume ? null : `mock-${crypto.randomBytes(4).toString("hex")}`,
   turn: 0,
@@ -661,7 +662,8 @@ function handle(sock, line) {
     case "prompt":
       if (!state.sessionId) return fail(-32003, "no_session");
       if (typeof params.text !== "string") return fail(-32602, "invalid params");
-      return reply({ turn: enqueue(params.text) });
+      if (params.files !== undefined && (!Array.isArray(params.files) || params.files.length > 8 || !params.files.every(f=>typeof f==="string"))) return fail(-32602, "invalid files");
+      return reply({ turn: enqueue([params.text, ...(params.files?.length ? ["Attachments:\n"+params.files.map(f=>"- "+JSON.stringify(f.split(/[\\/]/).at(-1))).join("\n")] : [])].filter(Boolean).join("\n\n")) });
     case "cancel":
       cancel();
       return reply(null);

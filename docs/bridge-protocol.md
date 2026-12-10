@@ -107,12 +107,31 @@ Result: `null`. A client that hears nothing after it takes the connection
 as dead and connects again. A bridge from before `ping` answers with
 `-32601`, which is an answer too.
 
-### `prompt {text, images?}`
+### `prompt {text, images?, files?}`
 
 Queues a user turn. `images`: `[{mimeType, data(base64)}]`, optional.
-Result: `{turn: number}` at once. The turn runs when the agent is idle;
-turns run one at a time in order. `turn.start` and `turn.end` report
-progress.
+`files` is an optional list of absolute paths on the bridge's machine;
+when present, the bridge validates up to eight regular files before
+accepting the turn. PNG, JPEG, GIF and WebP files become native ACP image
+blocks when the agent advertises image support (4 MiB each, 8 MiB total).
+PNG/JPEG sources up to 16 MiB may be reduced by a bounded, optional
+local native worker; originals are not modified. The total image budget
+is apportioned across selected images. Oversized GIF/WebP are rejected
+rather than silently discarding animation.
+Other files, or images without that capability, become ACP
+`resource_link` blocks with file URIs. These are references, not uploads.
+The transcript contains attachment names, not the submitted image bytes.
+
+Clients discover this extension through the optional `State.fileAttachments`
+object (`image`, `maxFiles`, `maxImageBytes`, `maxTotalImageBytes`).
+It is announced as a `file_attachments` notification once the agent is
+ready, so early clients also receive the capability. A missing object
+means that file attachments are unavailable. A failed validation does not
+enqueue a turn. An attachment-only prompt may have empty `text`.
+
+Result: `{turn: number}` once accepted. The turn runs when the agent is
+idle; queued turns run one at a time in order. `turn.start` and `turn.end`
+report progress.
 
 ### `cancel`
 
@@ -320,6 +339,7 @@ everything. The transcript is bounded (2 MiB; oldest entries drop).
 State = {
   status: { state, kind?, msg? },
   sessionId: string|null,
+  fileAttachments?: { image: boolean, maxFiles: number, maxImageBytes: number, maxTotalImageBytes: number },
   turn: number,                     // last turn number started
   running: boolean,                 // a turn is in progress
   queued: number,                   // turns waiting

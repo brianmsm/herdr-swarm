@@ -92,6 +92,7 @@ import { Buffer } from "buffer";
 /**
  * The bridge's snapshot, as far as the console reads it.
  * @typedef {object} State
+ * @property {{ image: boolean, maxFiles: number, maxImageBytes: number, maxTotalImageBytes: number }} [fileAttachments]
  * @property {Status} status
  * @property {number} turn the last turn number started
  * @property {boolean} running a turn is in progress
@@ -370,6 +371,9 @@ export class Model {
         // A cancel ends the queued turns first: the running one is still running.
         if (p.turn != null && p.turn !== s.turn) return false;
         s.running = false;
+        return true;
+      case "file_attachments":
+        s.fileAttachments = /** @type {NonNullable<State["fileAttachments"]>} */ (/** @type {unknown} */ (p));
         return true;
       case "status":
         s.status = { state: p.state ?? "idle", kind: p.kind, msg: p.msg };

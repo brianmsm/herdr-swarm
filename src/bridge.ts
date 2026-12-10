@@ -33,6 +33,12 @@ import { ERASE_LINE, MarkdownStream, STYLE, styled } from "./render.ts";
 import { RingBuffer } from "./ring.ts";
 import { ERR, RpcError, RpcServer } from "./rpc-server.ts";
 import { ORIGIN_LABEL, originName } from "./membership.ts";
+import {
+  MAX_FILES,
+  MAX_IMAGE_BYTES,
+  MAX_TOTAL_IMAGE_BYTES,
+  preparePromptFiles,
+} from "./prompt-files.ts";
 import { shepherdRules } from "./rules.ts";
 import { assertSessionNotLive, lockSession } from "./sessions.ts";
 import {
@@ -197,6 +203,7 @@ export class Bridge {
   private supportsClose = false;
   private replaying = false;
   private replayUser = false;
+  private supportsPromptImages = false;
   private port = 0;
 
   private queue: QueuedTurn[] = [];
@@ -325,6 +332,13 @@ export class Bridge {
     // (it rejected the pending request, which startAgent may have swallowed): the
     // session must not be reported idle or pumped on the way out.
     if (this.closing) return;
+    this.store.state.fileAttachments = {
+      image: this.supportsPromptImages,
+      maxFiles: MAX_FILES,
+      maxImageBytes: MAX_IMAGE_BYTES,
+      maxTotalImageBytes: MAX_TOTAL_IMAGE_BYTES,
+    };
+    this.server.broadcast("file_attachments", this.store.state.fileAttachments);
     this.startWatcher();
     if (this.opts.resume) {
       // Replay is a completed historical snapshot, not an active prompt.
@@ -390,6 +404,7 @@ export class Bridge {
       clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: true },
     });
     this.supportsClose = Boolean(init.agentCapabilities?.sessionCapabilities?.close);
+    this.supportsPromptImages = init.agentCapabilities?.promptCapabilities?.image === true;
 
     const sessionParams = {
       cwd: this.opts.cwd,
@@ -664,11 +679,13 @@ export class Bridge {
     text: string,
     images: PromptParams["images"] | undefined,
     source: Exclude<TurnSource, "event">,
+    files: ContentBlock[] = [],
   ): number {
     const turn = this.nextTurn++;
     const blocks: ContentBlock[] = [{ type: "text", text }];
     for (const img of images ?? [])
       blocks.push({ type: "image", mimeType: img.mimeType, data: img.data });
+    blocks.push(...files);
     this.queue.push({ turn, text, blocks, source });
     this.setQueued();
     this.pump();
@@ -1027,7 +1044,21 @@ export class Bridge {
         if (images !== undefined && !isImageList(images)) {
           throw new RpcError(ERR.invalidParams, "images must be [{mimeType, data}]");
         }
-        return { turn: this.enqueue(p.text, images as PromptParams["images"], "socket") };
+        const prepared =
+          p.files === undefined
+            ? { blocks: [], labels: [] }
+            : await preparePromptFiles(p.files, this.supportsPromptImages);
+        // Keep only small, human-readable names in the transcript. The
+        // actual image bytes are held by the queued turn, never the snapshot.
+        const text = prepared.labels.length
+          ? [p.text, "Attachments:\n" + prepared.labels.map((label) => "- " + label).join("\n")]
+              .filter(Boolean)
+              .join("\n\n")
+          : p.text;
+        this.requireSession();
+        return {
+          turn: this.enqueue(text, images as PromptParams["images"], "socket", prepared.blocks),
+        };
       }
       case "cancel":
         this.requireSession();

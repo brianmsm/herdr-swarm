@@ -186,7 +186,16 @@ export function isSessionModels(value: unknown): value is SessionModels {
   );
 }
 
+/** Optional, advertised after the ACP session has initialized. */
+export interface FileAttachmentCapabilities {
+  image: boolean;
+  maxFiles: number;
+  maxImageBytes: number;
+  maxTotalImageBytes: number;
+}
+
 export interface State {
+  fileAttachments?: FileAttachmentCapabilities;
   status: Status;
   sessionId: string | null;
   turn: number;
