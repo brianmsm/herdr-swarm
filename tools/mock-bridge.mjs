@@ -11,6 +11,8 @@
 // with text output, then `turn.end end_turn`. With `--permissions parent` the
 // edit asks for permission first (all four option kinds) and waits.
 // `--pace 2` runs the turn at half speed.
+// `--resume ID` simulates ACP history replay: sends one session.loaded snapshot
+// after startup, with that session ID and a canned historical turn.
 //
 // It offers config options as an agent does (`State.config`): a model in two
 // groups, an effort and a mode; `config.set` changes one, `--model` and
@@ -51,6 +53,7 @@ const flag = (name, fallback) => {
 const agent = flag("--agent", "mock");
 const permissions = flag("--permissions", "bypass") === "parent" ? "parent" : "bypass";
 const task = flag("--task", null);
+const resume = flag("--resume", null);
 const cwd = flag("--cwd", process.cwd());
 const pace = Number(flag("--pace", "1")) || 1;
 const shepherd = argv.includes("--shepherd");
@@ -110,7 +113,7 @@ const answer = (text) =>
 let exiting = false;
 const state = {
   status: { state: "idle" },
-  sessionId: `mock-${crypto.randomBytes(4).toString("hex")}`,
+  sessionId: resume ? null : `mock-${crypto.randomBytes(4).toString("hex")}`,
   turn: 0,
   running: false,
   queued: 0,
@@ -227,7 +230,7 @@ function enqueue(text, source = "socket") {
   const turn = ++nextTurn;
   queue.push({ turn, text, source });
   setQueued(queue.length);
-  if (!state.running) void runQueue();
+  if (!state.running && state.sessionId) void runQueue();
   return turn;
 }
 
@@ -656,6 +659,7 @@ function handle(sock, line) {
     case "ping":
       return reply(null);
     case "prompt":
+      if (!state.sessionId) return fail(-32003, "no_session");
       if (typeof params.text !== "string") return fail(-32602, "invalid params");
       return reply({ turn: enqueue(params.text) });
     case "cancel":
@@ -752,14 +756,32 @@ server.listen(0, "127.0.0.1", () => {
   if (terminal) {
     spawnSync(
       "hc",
-      ["label", terminal, "herdr.swarm=acp", `herdr.swarm.agent=${agent}`, `herdr.swarm.port=${port}`, `herdr.swarm.permissions=${permissions}`, `herdr.swarm.session=${state.sessionId}`, ...(shepherd ? ["herdr.swarm.role=shepherd", "herdr.swarm.origin=mock"] : [])],
+      ["label", terminal, "herdr.swarm=acp", `herdr.swarm.agent=${agent}`, `herdr.swarm.port=${port}`, `herdr.swarm.permissions=${permissions}`, ...(!resume ? [`herdr.swarm.session=${state.sessionId}`] : []), ...(shepherd ? ["herdr.swarm.role=shepherd", "herdr.swarm.origin=mock"] : [])],
       { stdio: "ignore" },
     );
   }
   out(`herdr-swarm ${VERSION} · ${agent} · ${cwd} · port ${port}\n`);
-  report("idle");
-  if (task) setTimeout(() => enqueue(task, "task"), 300);
-  if (shepherd) void trickle();
+  const ready = () => {
+    if (exiting) return;
+    if (resume) {
+      state.sessionId = resume;
+      state.turn = 1;
+      state.transcript = [
+        { turn: 1, role: "user", text: "A historical question" },
+        { turn: 1, role: "agent", text: "A historical answer" },
+      ];
+      nextTurn = state.turn;
+      for (const queued of queue) queued.turn = ++nextTurn;
+      if (terminal) spawnSync("hc", ["label", terminal, `herdr.swarm.session=${resume}`], { stdio: "ignore" });
+      notify("session.loaded", { state });
+    }
+    report("idle");
+    if (queue.length) void runQueue();
+    if (task) setTimeout(() => enqueue(task, "task"), 300);
+    if (shepherd) void trickle();
+  };
+  if (resume) setTimeout(ready, 300 * pace);
+  else ready();
 });
 
 readline.createInterface({ input: process.stdin }).on("line", (line) => {

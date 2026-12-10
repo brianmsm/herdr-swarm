@@ -237,10 +237,24 @@ loses the label and stays a member, with no event.
 
 ## Notifications (bridge → client)
 
+### `session.loaded {state}`
+
+For a bridge started with `--resume ID`, ACP `session/load` replays history
+before the session is published. The bridge merges those historical updates
+into its usual bounded State, separating contiguous user chunks from later
+turns, without emitting live `turn.start` or prompting the model.
+After loading and configuring the session, it sends this complete snapshot
+once. A client replaces its transcript and configuration with the snapshot,
+then handles live events normally. A later `hello` or `state` already contains
+the loaded history. The original session ID is preserved. The next live
+turn starts after the last reconstructed historical turn.
+
 ### `update {update}`
 
-The ACP `session/update` params verbatim (`sessionId`, `update`). Every
-`sessionUpdate` variant passes through unchanged.
+Live ACP `session/update` params verbatim (`sessionId`, `update`). Every
+live `sessionUpdate` variant passes through unchanged. Historical updates
+during `session/load` are represented by the completed `session.loaded`
+snapshot instead.
 
 ### `status {state, kind?, msg?}`
 

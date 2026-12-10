@@ -99,6 +99,8 @@ import { Buffer } from "buffer";
 /** @typedef {{ version: string, protocol: "1", terminal: string | null, agent: string, cwd: string, permissions: "bypass" | "parent", pid: number, port: number, shepherd?: boolean, gsd?: boolean, golden?: boolean, triage?: string | null }} Bridge */
 /** The result of `hello`. */
 /** @typedef {{ bridge: Bridge, state: State }} Hello */
+/** Completed history replay replaces the snapshot, not a live turn. */
+/** @typedef {{ state: State }} SessionLoaded */
 
 // Notification params, by method (`status` carries a `Status`).
 /** @typedef {{ turn: number, text: string, source?: TurnSource }} TurnStart */
@@ -399,6 +401,9 @@ export class Model {
   apply(method, p = {}) {
     const s = this.state;
     switch (method) {
+      case "session.loaded":
+        this.reset(/** @type {SessionLoaded["state"]} */ (p.state ?? {}));
+        return true;
       case "turn.start": {
         const n = /** @type {TurnStart} */ (p);
         s.turn = n.turn ?? s.turn + 1;

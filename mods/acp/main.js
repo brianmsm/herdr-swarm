@@ -49,7 +49,7 @@ import { Connection, Model, textOf, diffLines, eventSummary, configOption, hcTro
 /** A row of `terminals()` (`hc ls --json`'s record, src/hc.ts `HcTerminal`): what the pane reads. */
 /** @typedef {{ address: string, state?: string, labels?: Record<string, string> }} Terminal */
 /** `props().spawn`: the bridge to start. */
-/** @typedef {{ agent: string, task?: string, permissions?: "bypass" | "parent", cwd?: string, shepherd?: boolean, model?: string, effort?: string }} SpawnSpec */
+/** @typedef {{ agent: string, task?: string, permissions?: "bypass" | "parent", cwd?: string, shepherd?: boolean, model?: string, effort?: string, resume?: string, additionalDirectories?: string[] }} SpawnSpec */
 /** @typedef {{ terminal?: string, spawn?: SpawnSpec }} Props */
 /** This copy's record in localStorage (`mine()`). */
 /** @typedef {{ space?: string, tab?: string, address?: string | null, closed?: boolean, tunnel?: string | null, tunnelOwn?: boolean }} Mine */
@@ -398,10 +398,11 @@ export default class Acp extends View {
     const shepherd = spec.shepherd === true ? ["--shepherd"] : [];
     // Nothing passed: the agent's own default.
     const picked = [...(spec.model ? [`--model=${spec.model}`] : []), ...(spec.effort ? [`--effort=${spec.effort}`] : [])];
+    const resume = spec.resume ? [`--resume=${spec.resume}`, ...(spec.additionalDirectories ?? []).map(d => `--additional-directory=${d}`)] : [];
     const cmd =
       spec.agent === "mock"
         ? ["zsh", "-lic", 'exec node "$@"', "zsh", `${repo}/${MOCK}`, `--permissions=${mode}`, ...picked, ...shepherd, ...task]
-        : ["herdr-swarm", "run", spec.agent, `--permissions=${mode}`, ...picked, ...shepherd, ...task];
+        : ["herdr-swarm", "run", spec.agent, `--permissions=${mode}`, ...picked, ...shepherd, ...resume, ...task];
     // Labels on a machine carry that machine's own ids; the address comes back as `<machine>/tX`.
     const r = await hc(["run", ...(machine ? ["--on", machine] : []), "--bg", "--json", "--label", `herdr.space=${bare(space, machine)}`, "--label", `herdr.tab=${bare(tab, machine)}`, `--cwd=${cwd}`, "--", ...cmd]);
     if (r.code !== 0) throw new Error(hcTrouble(r.stderr || r.stdout));
@@ -755,6 +756,10 @@ export default class Acp extends View {
     if (!text) return;
     const list = this.matches(text);
     if (list.length && !list.some((c) => `/${c.name}` === text.split(/\s+/)[0])) return this.complete(list[this.pick] ?? list[0], cx);
+    if (props()?.spawn?.resume && !this.model.state.sessionId) {
+      this.error = "Loading session history; keep your draft until it is ready.";
+      return cx.notify();
+    }
     if (!this.conn || this.phase !== "connected") {
       // Keep the text: there is nothing to send it to yet.
       this.error = `Not connected (${this.phase}).`;

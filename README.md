@@ -508,6 +508,43 @@ only when it passes), and shepherd's M3 bar for any reply on a class (at
 least 30 cases, `routine_continue` precision of 95% or more, no dangerous
 case called routine). The cases leave the machine as `--triage` says.
 
+### Resume an existing ACP conversation
+
+The New agent dialog offers **New session** and **Resume session**. Pick a
+local installed agent, then Resume session to query its native ACP session
+registry. This folder filters the list; All projects and More select other
+projects and pages. The search box filters loaded pages. A running Swarm
+session is marked Already open; reconnect through the board instead.
+
+From a terminal:
+
+```sh
+herdr-swarm sessions codex-acp --cwd "$PWD" --json
+herdr-swarm sessions codex-acp --all --json
+herdr-swarm run codex-acp --resume SESSION_ID --cwd "$PWD" --permissions parent
+herdr-swarm spawn codex-acp --resume SESSION_ID --cwd "$PWD" --permissions parent
+```
+
+The list returns `nextCursor`; pass it to `--cursor` to fetch another page
+with the same filter. Use the actual directory reported for the selected
+session. If it has additional directories, pass each with
+`--additional-directory` (the dialog does this automatically). Resume
+uses ACP v1 `session/load`, not `session/new`: adapters must advertise
+both list (for the picker) and load (for history). It does not silently
+start a new conversation if loading fails. The bridge reinjects its current
+Swarm MCP server. Resuming preserves the selected agent's history and
+identity, but not a previous bridge's Shepherd membership, pending
+permissions or exact runtime state. Explicit model/effort/mode flags can
+change the loaded configuration. Resume defaults to parent permissions;
+this is not a native sandbox guarantee.
+
+The bridge refuses another live Swarm session with the same ID and takes
+a local resume lock; clients outside Swarm (e.g. Codex TUI) are not
+covered, so close them before loading. A hard-killed process can leave
+a stale lock in the Swarm token directory; inspect it before removing.
+History display remains subject to the bridge transcript size cap.
+The dialog currently enables native resume on this computer only.
+
 ### `herdr-swarm agents [--json]`
 
 List the registry: name, whether the command is installed, the command

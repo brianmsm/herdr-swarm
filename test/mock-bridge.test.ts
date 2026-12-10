@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { makeSandbox, sleep, TestClient, type Sandbox } from "./helpers.ts";
+import type { SessionLoaded, State as BridgeState } from "../src/state.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const MOCK = path.join(ROOT, "tools", "mock-bridge.mjs");
@@ -103,6 +104,24 @@ async function until(what: string, ok: () => boolean | Promise<boolean>): Promis
 }
 
 describe("tools/mock-bridge.mjs", () => {
+  it("provides a completed native-history snapshot and starts the next turn after it", async () => {
+    const { c, hello } = await startMock(["--resume", "mock-history", "--pace", "2"]);
+    const initial = hello.state as unknown as BridgeState;
+    const loaded = initial.sessionId
+      ? initial
+      : ((await c.notification("session.loaded")).params as SessionLoaded).state;
+    expect(loaded.sessionId).toBe("mock-history");
+    expect(loaded.turn).toBe(1);
+    expect(loaded.running).toBe(false);
+    expect(loaded.transcript.map((e) => [e.role, e.text])).toEqual([
+      ["user", "A historical question"],
+      ["agent", "A historical answer"],
+    ]);
+    expect(((await c.call("state")) as BridgeState).transcript).toEqual(loaded.transcript);
+    expect(await c.call("prompt", { text: "continue" })).toEqual({ turn: 2 });
+    c.end();
+  });
+
   it("offers a model and an effort, sets them with config.set and records what it offers", async () => {
     interface Option {
       id: string;

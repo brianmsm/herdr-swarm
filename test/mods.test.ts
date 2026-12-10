@@ -102,6 +102,30 @@ describe("a mod's model", () => {
     expect(model.state.running).toBe(false);
   });
 
+  it.each(["acp", "shepherd"])(
+    "%s: loaded history resets the snapshot before a new turn",
+    async (mod) => {
+      const model = await load(mod);
+      expect(
+        model.apply("session.loaded", {
+          state: {
+            sessionId: "old",
+            turn: 3,
+            running: false,
+            transcript: [
+              { turn: 1, role: "user", text: "history" },
+              { turn: 1, role: "agent", text: "reply" },
+            ],
+          },
+        }),
+      ).toBe(true);
+      expect(model.state.turn).toBe(3);
+      expect(model.state.running).toBe(false);
+      model.apply("turn.start", { turn: 4, text: "continue", source: "socket" });
+      expect(model.state.turn).toBe(4);
+    },
+  );
+
   it("acp: hc's JSON error reads as a sentence", async () => {
     const { hcTrouble } = (await import(
       pathToFileURL(path.join(MODS, "acp", "bridge.js")).href

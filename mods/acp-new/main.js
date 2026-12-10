@@ -13,7 +13,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { exec, hc, focused, panes, spaces, home, run, props, closeOverlay, theme, readTextFile } from "herdr";
+import { exec, hc, focused, panes, spaces, home, run, props, closeOverlay, theme, readTextFile, terminals } from "herdr";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("gpui-kit").AsyncContext} AsyncContext */
@@ -31,6 +31,8 @@ import { exec, hc, focused, panes, spaces, home, run, props, closeOverlay, theme
 /** @typedef {{ value: string, name: string, description?: string, group?: string }} ConfigValue */
 /** One of an agent's session config options, as the bridge recorded it (src/state.ts `ConfigOption`). */
 /** @typedef {{ id: string, name: string, category: string | null, type: "select" | "boolean", current: string | boolean, options: ConfigValue[] }} ConfigOption */
+/** @typedef {{sessionId:string, cwd:string, title:string|null, updatedAt:string|null, additionalDirectories:string[]}} SessionRow */
+/** @typedef {{loadSession:boolean,sessions:SessionRow[],nextCursor:string|null}} SessionPage */
 /** What the dialog lets the person pick; the bridge finds the option by its category. */
 /** @typedef {"model" | "effort"} Pick */
 /** What a `catch` holds: an Error, or whatever was thrown. */
@@ -138,6 +140,20 @@ export default class AcpNew extends View {
     this.filter = ""; // what is typed in the value picker's filter box
     this.filterFocused = false;
     this.error = "";
+    this.resumeMode = false;
+    this.resumeAll = false;
+    this.resumeSupported = false;
+    this.resumeLoading = false;
+    this.resumeGeneration = 0;
+    this.resumeQueryCwd = "";
+    /** @type {SessionRow[]} */
+    this.resumeRows = [];
+    /** @type {string|null} */
+    this.resumeCursor = null;
+    /** @type {SessionRow|null} */
+    this.resumeSelected = null;
+    this.resumeSearch = InputState.new({ placeholder: "Filter loaded sessions…" });
+    this.resumeSearch.on("change", (_e,cx) => cx.notify());
     this.noPane = ""; // why the pane could not reach an agent on this machine: nothing is spawned there
     const f = focused();
     const tab = f?.tab;
@@ -260,7 +276,95 @@ export default class AcpNew extends View {
   }
 
   close() {
+    this.resumeGeneration++;
     closeOverlay(props().overlay);
+  }
+
+  /** @param {Context} cx */
+  newSession(cx) {
+    this.resumeMode = false;
+    this.resumeGeneration++;
+    this.resumeLoading = false;
+    this.resumeSelected = null;
+    this.error = "";
+    cx.notify();
+  }
+
+  /** @param {Context} cx @param {boolean} [more] */
+  loadSessions(cx, more = false) {
+    if (!this.agent || this.agent === "mock" || this.machine) return;
+    if (more && (!this.resumeCursor || this.resumeLoading)) return;
+    const generation = ++this.resumeGeneration;
+    const agent = this.agent;
+    this.resumeMode = true;
+    this.resumeLoading = true;
+    this.error = "";
+    this.choosing = null;
+    if (!more) {
+      this.resumeRows = [];
+      this.resumeSelected = null;
+      this.resumeSupported = false;
+      this.resumeCursor = null;
+      this.resumeSearch.set_value("");
+      this.resumeQueryCwd = (this.folder.value().trim() || home()).replace(/^~(?=\/|$)/, home());
+    }
+    const cursor = this.resumeCursor;
+    const args = ["sessions", agent, "--json", "--cwd", this.resumeQueryCwd];
+    if (this.resumeAll) args.push("--all");
+    if (more && cursor) args.push("--cursor", cursor);
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const r = await exec("herdr-swarm", args);
+        if (generation !== this.resumeGeneration) return;
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || "Session listing failed");
+        const page = /** @type {SessionPage} */ (JSON.parse(r.stdout));
+        if (!Array.isArray(page.sessions)) throw new Error("Invalid session list");
+        this.resumeSupported = page.loadSession === true;
+        const existing = new Set(this.resumeRows.map(s => s.sessionId));
+        this.resumeRows.push(...page.sessions.filter(s => s.sessionId && s.cwd && !existing.has(s.sessionId)));
+        this.resumeCursor = page.nextCursor ?? null;
+        if (!this.resumeSupported) this.error = "This agent cannot load prior history via ACP.";
+      } catch (e) {
+        if (generation === this.resumeGeneration) this.error = String(/** @type {Thrown} */ (e)?.message ?? e);
+      } finally {
+        if (generation === this.resumeGeneration) { this.resumeLoading = false; cx.notify(); }
+      }
+    });
+  }
+
+  /** @param {string} id */
+  liveSession(id) {
+    return terminals().find(t => t.state === "live" && t.labels?.["herdr.swarm.session"] === id);
+  }
+
+  /** @param {Theme} t @param {(id:string,label:string,primary:boolean,action:(cx:Context)=>void,off?:boolean)=>any} button */
+  sessionPicker(t, button) {
+    const query = this.resumeSearch.value().trim().toLowerCase();
+    const rows = this.resumeRows.filter(s => !query || [s.title ?? "", s.cwd, s.sessionId].some(v=>v.toLowerCase().includes(query)));
+    return v_flex().flex_none().min_h(0).gap(4)
+      .child(h_flex().items_center().gap(6)
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(this.resumeAll ? "All projects" : this.resumeQueryCwd))
+        .child(button("session-scope", this.resumeAll ? "This folder" : "All projects", false, cx=>{ this.resumeAll=!this.resumeAll; this.loadSessions(cx); }, this.resumeLoading))
+        .child(button("session-refresh","Refresh",false,cx=>this.loadSessions(cx),this.resumeLoading)))
+      .child(div().h(28).px(6).rounded(6).border_1().border_color(t.input).child(Input.new(this.resumeSearch).w_full().h_full()))
+      .child(v_flex().id("resume-list").h(132).overflow_y_scrollbar().gap(2)
+        .when(!rows.length,el=>el.child(div().px(8).py(6).text_color(t.dim).text_size(11.5).child(this.resumeLoading ? "Listing sessions…" : "No matching sessions on loaded pages.")))
+        .children(rows.map(s => {
+          const live = this.liveSession(s.sessionId), on = this.resumeSelected?.sessionId === s.sessionId;
+          return v_flex().id("resume-"+s.sessionId).flex_none().min_h(34).px(7).py(3).rounded(5)
+            .when(on,el=>el.bg(t.selected))
+            .when(!live && this.resumeSupported,el=>el.cursor_pointer().hover(h=>h.bg(t.hover)).on_click((_e,cx)=>{
+              this.resumeSelected=s; this.folder.set_value(s.cwd); this.error=""; cx.notify();
+            }))
+            .child(h_flex().items_center().gap(5)
+              .child(div().flex_1().min_w(0).truncate().text_color(live?t.dim:t.foreground).child(s.title || s.sessionId))
+              .when(Boolean(live),el=>el.child(div().text_size(10).text_color(t.dim).child("Already open"))))
+            .child(div().text_size(10).text_color(t.dim).truncate().child(s.cwd + (s.updatedAt ? " · "+s.updatedAt.slice(0,10) : "")));
+        })))
+      .child(h_flex().items_center().gap(5)
+        .child(div().flex_1().text_size(10.5).text_color(t.dim).child(this.resumeLoading ? "Loading…" : this.resumeRows.length+" sessions loaded"))
+        .when(Boolean(this.resumeCursor),el=>el.child(button("session-more","More",false,cx=>this.loadSessions(cx,true),this.resumeLoading))));
   }
 
   /** @param {Context} cx */
@@ -272,16 +376,25 @@ export default class AcpNew extends View {
       this.error = "Pick an agent.";
       return cx.notify();
     }
-    const task = this.task.value().trim();
+    const selected = this.resumeMode ? this.resumeSelected : null;
+    if (this.resumeMode && (!selected || !this.resumeSupported || this.resumeLoading)) {
+      this.error = "Select a session that can be loaded.";
+      return cx.notify();
+    }
+    if (selected && this.liveSession(selected.sessionId)) {
+      this.error = "This session is already running. Open its existing view from Swarm.";
+      return cx.notify();
+    }
+    const task = selected ? "" : this.task.value().trim();
     // "~" on a machine whose home is not known yet stays "~": the pane expands it there.
-    const cwd = (this.folder.value().trim() || "~").replace(/^~(?=\/|$)/, this.there ?? "~");
+    const cwd = selected?.cwd ?? (this.folder.value().trim() || "~").replace(/^~(?=\/|$)/, this.there ?? "~");
     const f = focused();
-    const name = `${this.shepherd ? "shepherd " : ""}${agent} ${task.slice(0, 24)}`.trim();
+    const name = `${this.shepherd ? "shepherd " : ""}${agent} ${selected ? "resume · " + (selected.title || selected.sessionId).slice(0,24) : task.slice(0, 24)}`.trim();
     // Only what this agent offers: a choice made for another agent is not passed on.
-    const model = this.option("model") ? (this.model ?? undefined) : undefined;
-    const effort = this.option("effort") ? (this.effort ?? undefined) : undefined;
+    const model = !selected && this.option("model") ? (this.model ?? undefined) : undefined;
+    const effort = !selected && this.option("effort") ? (this.effort ?? undefined) : undefined;
     this.close();
-    run("tab.new", { name, space: f?.space, mod: "acp", props: { spawn: { agent, task: task || undefined, permissions: this.permissions, cwd, shepherd: this.shepherd || undefined, model, effort } } });
+    run("tab.new", { name, space: f?.space, mod: "acp", props: { spawn: { agent, task: task || undefined, permissions: this.permissions, cwd, shepherd: this.shepherd || undefined, model, effort, resume: selected?.sessionId, additionalDirectories: selected?.additionalDirectories } } });
   }
 
   /** Empties the value picker's filter box. */
@@ -424,7 +537,10 @@ export default class AcpNew extends View {
                 .hover((h) => h.bg(t.hover))
                 .on_click((_e, cx) => {
                   // Another agent offers other values: back to its defaults.
-                  if (this.agent !== a.name) this.model = this.effort = null;
+                  if (this.agent !== a.name) {
+                    this.model = this.effort = null;
+                    this.newSession(cx);
+                  }
                   this.agent = a.name;
                   this.error = "";
                   cx.notify();
@@ -663,9 +779,14 @@ export default class AcpNew extends View {
           ? div().flex_1().min_h(120).flex().child(this.valueList(t, choosing).w_full())
           : div().h(this.agents ? Math.min(5, this.agents.length) * 27 + 4 : 30).flex_none().flex().child(this.agentList(t).w_full()),
       )
-      .child(this.selectors(t))
-      .child(this.field(t, "Task"))
-      .child(box(this.taskFocused).flex_none().px(8).py(4).child(Textarea.new(this.task).w_full().text_size(12.5).text_color(t.foreground)))
+      .child(h_flex().gap(6).items_center()
+        .child(this.field(t,"Session"))
+        .child(button("session-new","New session",!this.resumeMode,cx=>this.newSession(cx)))
+        .child(button("session-resume","Resume session",this.resumeMode,cx=>this.loadSessions(cx),!this.agent || this.agent==="mock" || Boolean(this.machine))))
+      .when(!this.resumeMode, el=>el.child(this.selectors(t))
+        .child(this.field(t,"Task"))
+        .child(box(this.taskFocused).flex_none().px(8).py(4).child(Textarea.new(this.task).w_full().text_size(12.5).text_color(t.foreground))))
+      .when(this.resumeMode,el=>el.child(this.sessionPicker(t,button)))
       .child(
         h_flex()
           .gap(16)
@@ -696,7 +817,7 @@ export default class AcpNew extends View {
           .child(this.shepherdSwitch(t))
           .child(div().flex_1().min_w(0).truncate().text_right().text_size(11).text_color(t.dim).child(this.noPane ? "esc close" : "⌘↵ spawn · esc close"))
           .child(button("acp-new-cancel", "Cancel", false, () => this.close()))
-          .child(button("acp-new-spawn", "Spawn", true, (cx) => this.spawn(cx), Boolean(this.noPane))),
+          .child(button("acp-new-spawn", this.resumeMode ? "Resume" : "Spawn", true, (cx) => this.spawn(cx), Boolean(this.noPane) || (this.resumeMode && (!this.resumeSelected || this.resumeLoading || !this.resumeSupported)))),
       );
   }
 }

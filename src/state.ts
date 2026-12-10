@@ -207,6 +207,11 @@ export interface State {
   shepherd: Shepherd | null;
 }
 
+/** `session.loaded`: the completed, bounded snapshot after native history replay. */
+export interface SessionLoaded {
+  state: State;
+}
+
 export const TRANSCRIPT_CAP = 2 * 1024 * 1024;
 
 /** One line of text for a content block; non-text blocks become placeholders. */

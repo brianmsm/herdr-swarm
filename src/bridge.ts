@@ -11,6 +11,7 @@ import {
   type ClientConnection,
   type ContentBlock,
   type InitializeResponse,
+  type NewSessionResponse,
   type McpServerStdio,
   type PermissionOption,
   type RequestPermissionOutcome,
@@ -33,6 +34,7 @@ import { RingBuffer } from "./ring.ts";
 import { ERR, RpcError, RpcServer } from "./rpc-server.ts";
 import { ORIGIN_LABEL, originName } from "./membership.ts";
 import { shepherdRules } from "./rules.ts";
+import { assertSessionNotLive, lockSession } from "./sessions.ts";
 import {
   AdoptRefused,
   formatEventPrompt,
@@ -52,6 +54,7 @@ import {
   StateStore,
   type ConfigOption,
   type PermissionRequest,
+  type SessionLoaded,
   type ShepherdEvent,
   type TurnSource,
 } from "./state.ts";
@@ -66,6 +69,8 @@ export interface RunOptions {
   cwd: string;
   permissions: Permissions;
   task?: string;
+  resume?: string;
+  additionalDirectories?: string[];
   mode?: string;
   /** A value of the agent's `model` option, set before the first turn. */
   model?: string;
@@ -190,6 +195,8 @@ export class Bridge {
   private conn: ClientConnection | null = null;
   private sessionId: string | null = null;
   private supportsClose = false;
+  private replaying = false;
+  private replayUser = false;
   private port = 0;
 
   private queue: QueuedTurn[] = [];
@@ -287,7 +294,7 @@ export class Bridge {
     this.raw(PASTE_ON);
     // Queue the task before the port label goes out: a parent that waits for the
     // label and then calls `wait` must never see an idle agent with nothing queued.
-    if (this.opts.task) this.enqueue(this.opts.task, undefined, "task");
+    if (this.opts.task && !this.opts.resume) this.enqueue(this.opts.task, undefined, "task");
     await this.label({
       "herdr.swarm": "acp",
       "herdr.swarm.agent": this.app,
@@ -319,6 +326,14 @@ export class Bridge {
     // session must not be reported idle or pumped on the way out.
     if (this.closing) return;
     this.startWatcher();
+    if (this.opts.resume) {
+      // Replay is a completed historical snapshot, not an active prompt.
+      this.server.broadcast("session.loaded", { state: this.snapshot() } satisfies SessionLoaded);
+      if (this.opts.task) {
+        this.enqueue(this.opts.task, undefined, "task");
+        return;
+      }
+    }
     this.report({ state: "idle" });
     this.pump();
   }
@@ -376,7 +391,7 @@ export class Bridge {
     });
     this.supportsClose = Boolean(init.agentCapabilities?.sessionCapabilities?.close);
 
-    const session = await conn.agent.request(methods.agent.session.new, {
+    const sessionParams = {
       cwd: this.opts.cwd,
       mcpServers: this.swarmToolsEnabled()
         ? [
@@ -391,14 +406,51 @@ export class Bridge {
             ),
           ]
         : [],
-    });
+    };
+    let session: NewSessionResponse | import("@agentclientprotocol/sdk").LoadSessionResponse;
+    let sessionId: string;
+    if (this.opts.resume) {
+      if (!init.agentCapabilities?.loadSession)
+        throw new Error(
+          `${this.app} does not advertise ACP session/load; cannot resume with history`,
+        );
+      if (
+        this.opts.additionalDirectories?.length &&
+        !init.agentCapabilities.sessionCapabilities?.additionalDirectories
+      )
+        throw new Error("The agent cannot restore the session's additional directories");
+      this.replaying = true;
+      try {
+        session =
+          (await withTimeout(
+            conn.agent.request(methods.agent.session.load, {
+              ...sessionParams,
+              sessionId: this.opts.resume,
+              ...(this.opts.additionalDirectories?.length
+                ? { additionalDirectories: this.opts.additionalDirectories }
+                : {}),
+            }),
+            120_000,
+          )) ?? {};
+      } finally {
+        this.replaying = false;
+      }
+      sessionId = this.opts.resume;
+      this.nextTurn = this.store.state.turn + 1;
+      // Input typed in the PTY before loading finished belongs after the replay.
+      for (const queued of this.queue) queued.turn = this.nextTurn++;
+    } else {
+      session = await conn.agent.request(methods.agent.session.new, sessionParams);
+      sessionId = (session as NewSessionResponse).sessionId;
+    }
     if (session.modes) {
       this.store.state.modes = {
         available: session.modes.availableModes,
         current: session.modes.currentModeId,
       };
     }
-    this.store.setConfig(session.configOptions);
+    if (session.configOptions != null || !this.opts.resume)
+      this.store.setConfig(session.configOptions);
     // Some agents list their models as ACP session models instead of a config option (Hermes).
     const models = (session as { models?: unknown }).models;
     if (isSessionModels(models)) this.store.setSessionModels(models);
@@ -408,11 +460,11 @@ export class Bridge {
     } catch {
       /* the record is a convenience: the session does not depend on it */
     }
-    await this.label({ "herdr.swarm.session": session.sessionId });
+    await this.label({ "herdr.swarm.session": sessionId });
 
     // The model first: the efforts an agent offers can depend on it.
-    await this.startOption(session.sessionId, "model", this.opts.model);
-    await this.startOption(session.sessionId, "effort", this.opts.effort);
+    await this.startOption(sessionId, "model", this.opts.model);
+    await this.startOption(sessionId, "effort", this.opts.effort);
 
     const wanted =
       this.opts.mode ?? (this.opts.permissions === "bypass" ? this.entry.bypassMode : undefined);
@@ -421,7 +473,7 @@ export class Bridge {
       if (listed || this.opts.mode) {
         try {
           await conn.agent.request(methods.agent.session.setMode, {
-            sessionId: session.sessionId,
+            sessionId,
             modeId: wanted,
           });
           this.store.setMode(wanted);
@@ -431,8 +483,8 @@ export class Bridge {
       }
     }
     // Publish the session only now, so a `hello` never sees it before its mode is set.
-    this.sessionId = session.sessionId;
-    this.store.state.sessionId = session.sessionId;
+    this.sessionId = sessionId;
+    this.store.state.sessionId = sessionId;
   }
 
   /**
@@ -504,6 +556,21 @@ export class Bridge {
   }
 
   private onUpdate(update: SessionUpdate, sessionId: string): void {
+    if (this.replaying) {
+      if (sessionId !== this.opts.resume) return;
+      if (update.sessionUpdate === "user_message_chunk") {
+        if (!this.replayUser) this.store.state.turn++;
+        this.replayUser = true;
+      } else if (
+        ["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].includes(
+          update.sessionUpdate,
+        )
+      ) {
+        this.replayUser = false;
+      }
+      this.store.apply(update, this.store.state.turn);
+      return;
+    }
     const turn = this.running?.turn ?? this.store.state.turn;
     // Either update can change the config: a mode change moves the `mode` option.
     const tracked =
@@ -524,6 +591,7 @@ export class Bridge {
     params: RequestPermissionRequest,
     signal: AbortSignal,
   ): Promise<{ outcome: RequestPermissionOutcome }> {
+    if (this.replaying) return { outcome: { outcome: "cancelled" } };
     if (this.opts.permissions === "bypass") {
       const option = pickBypassOption(params.options);
       if (!option) return { outcome: { outcome: "cancelled" } };
@@ -1384,8 +1452,15 @@ export class Bridge {
 }
 
 export async function runBridge(opts: RunOptions): Promise<void> {
-  const bridge = new Bridge(opts);
-  await bridge.run();
+  const release = opts.resume ? lockSession(opts.agent, opts.resume) : undefined;
+  try {
+    if (opts.resume) await assertSessionNotLive(opts.resume);
+    const bridge = new Bridge(opts);
+    await bridge.run();
+  } catch (error) {
+    release?.();
+    throw error;
+  }
   await new Promise<never>(() => {
     /* the bridge exits through process.exit */
   });
