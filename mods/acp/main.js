@@ -21,10 +21,12 @@
 // refused before the agent starts. The pane ends only a tunnel it started
 // (`tunnelOwn`, kept in its record); one it found is somebody else's.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, EditorState, Editor, Popover, Scrollbar, ScrollHandle } from "gpui-base";
-import { terminals, focused, panes, spaces, theme, props, hc, exec, home, readTextFile, shared, setShared, nextCommand, settings, run, pickFiles } from "herdr";
+import { terminals, focused, panes, spaces, theme, props, hc, exec, home, readTextFile, shared, setShared, nextCommand, settings, run, pickFiles, appHome, openOverlay } from "herdr";
 import { basename } from "path";
+import { previewAsset, validPreview, readSent, displayAttachmentText } from "./attachments.js";
+/** @typedef {import("./attachments.js").Attachment} Attachment */
 import { Connection, Model, textOf, diffLines, eventSummary, configOption, hcTrouble, noTunnel } from "./bridge.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
@@ -192,6 +194,17 @@ export default class Acp extends View {
     this.files = [];
     /** @type {Map<string,{bytes:number,originalBytes:number,resized:boolean}>} */
     this.clipboardFiles = new Map();
+    /** @type {Map<string,string>} */
+    this.draftPreviews = new Map();
+    /** @type {Set<string>} */
+    this.previewQueue = new Set();
+    /** @type {Set<string>} */
+    this.availablePreviews = new Set();
+    /** @type {Map<number,Attachment[]>} */
+    this.sentAttachments = new Map();
+    this.previewBusy = false;
+    /** @type {string} */
+    this.previewIdentity = "";
     this.pasting = false;
     this.pickingFiles = false;
     this.sendingFiles = false;
@@ -213,7 +226,7 @@ export default class Acp extends View {
     });
     this.input.on("submit", (e, cx) => {
       if (e.shift) return;
-      if (this.pasting || this.pickingFiles || this.sendingFiles) { unbreak(this.input); return; }
+      if (this.pasting || this.pickingFiles || this.sendingFiles || this.previewBusy) { unbreak(this.input); return; }
       unbreak(this.input);
       this.submit(cx);
     });
@@ -250,6 +263,7 @@ export default class Acp extends View {
     this.gen++;
     this.poll?.cancel();
     this.conn?.close("pane closed");
+    if (!this.sendingFiles) await this.discardDraftPreviews([...this.draftPreviews.keys()]);
     if (!this.sendingFiles) await this.discardOwned([...this.clipboardFiles.keys()]);
     for (const e of this.editors.values()) e.state.release();
     this.editors.clear();
@@ -634,6 +648,7 @@ export default class Acp extends View {
           this.bridge = r?.bridge ?? null;
           if (this.bridge?.agent) this.agent = this.bridge.agent;
           this.model.reset(r?.state ?? {});
+          this.restoreSentAttachments(cx);
           this.refreshEditors();
           this.phase = "connected";
           this.error = null;
@@ -803,8 +818,164 @@ export default class Acp extends View {
     }
     this.files = next;
     this.error = null;
+    this.queuePreviews(paths,cx);
     cx.notify();
     return true;
+  }
+
+  // The same bridge can reconnect or its pane can reload without losing the
+  // locally acknowledged turn association. Never apply it to a new bridge
+  // or to native replay, whose turn numbering may be different.
+  previewBridgeIdentity() {
+    const b=this.bridge,s=this.model.state;
+    const sessionId=s.sessionId || this.term()?.labels?.["herdr.swarm.session"];
+    return b && sessionId && Number.isSafeInteger(b.pid) && Number.isSafeInteger(b.port)
+      ? JSON.stringify([this.address,b.agent,b.pid,b.port,sessionId]) : "";
+  }
+
+  /** @param {Context|AsyncContext} cx */
+  restoreSentAttachments(cx) {
+    const identity=this.previewBridgeIdentity();
+    this.previewIdentity=identity;
+    try {
+      this.sentAttachments=identity?readSent(JSON.parse(localStorage.getItem("acp-attachment-previews")??"null"),identity):new Map();
+    }catch{this.sentAttachments=new Map();}
+    if(this.sentAttachments.size)cx.spawn(async cx=>{
+      await this.refreshAvailablePreviews();
+      if(this.previewIdentity===identity && !this.closing)cx.notify();
+    });
+  }
+
+  async refreshAvailablePreviews(){
+    try{
+      const r=await exec("herdr-swarm",["clipboard","preview-list",appHome()],{timeout:5000});
+      if(r.code===0){
+        const ids=JSON.parse(r.stdout);
+        if(Array.isArray(ids))this.availablePreviews=new Set(ids.filter(validPreview));
+      }
+    }catch{/* The filename remains visible if its preview is unavailable. */}
+  }
+
+  /** @param {number} turn @param {Attachment[]} files @param {string} identity */
+  rememberSentAttachments(turn,files,identity){
+    if(!identity || identity!==this.previewBridgeIdentity() || !Number.isSafeInteger(turn) || turn<1)return;
+    if(this.previewIdentity!==identity){
+      this.previewIdentity=identity;
+      try{this.sentAttachments=readSent(JSON.parse(localStorage.getItem("acp-attachment-previews")??"null"),identity);}
+      catch{this.sentAttachments=new Map();}
+    }
+    this.sentAttachments.set(turn,files);
+    while(this.sentAttachments.size>128)this.sentAttachments.delete(this.sentAttachments.keys().next().value);
+    try{localStorage.setItem("acp-attachment-previews",JSON.stringify({
+      identity,records:[...this.sentAttachments].map(([turn,files])=>({turn,files}))
+    }));}catch{/* The current pane still has the metadata. */}
+  }
+
+  /** @param {string[]} paths @param {Context|AsyncContext} cx */
+  queuePreviews(paths,cx){
+    if(!this.model.state.fileAttachments?.image)return;
+    for(const file of paths){
+      if(/\.(png|jpe?g|gif|webp)$/i.test(file) && !this.draftPreviews.has(file))this.previewQueue.add(file);
+    }
+    if(this.previewBusy || !this.previewQueue.size)return;
+    this.previewBusy=true;
+    const gen=this.gen;
+    cx.spawn(async cx=>{
+      try{
+        while(this.gen===gen && !this.closing && this.previewQueue.size){
+          const file=this.previewQueue.values().next().value;
+          this.previewQueue.delete(file);
+          if(!this.files.includes(file) || this.draftPreviews.has(file))continue;
+          let id=null;
+          try{
+            const r=await exec("herdr-swarm",["clipboard","preview",appHome(),file],{timeout:15000});
+            if(r.code===0){const value=JSON.parse(r.stdout);if(validPreview(value.id))id=value.id;}
+          }catch{/* Preview failure must never prevent an attachment. */}
+          if(id){
+            if(this.gen===gen && !this.closing && this.files.includes(file)){
+              this.draftPreviews.set(file,id);
+              this.availablePreviews.add(id);
+            }else await this.discardPreview(id);
+          }
+          if(this.gen===gen && !this.closing)cx.notify();
+        }
+        await this.refreshAvailablePreviews();
+      }finally{
+        if(this.gen===gen && !this.closing){this.previewBusy=false;cx.notify();}
+      }
+    });
+  }
+
+  /** @param {string} id */
+  async discardPreview(id){
+    if(!validPreview(id))return;
+    this.availablePreviews.delete(id);
+    try{await exec("herdr-swarm",["clipboard","preview-discard",appHome(),id],{timeout:5000});}
+    catch{/* Private orphan expires in the bounded cache. */}
+  }
+
+  /** @param {string[]} paths */
+  async discardDraftPreviews(paths){
+    for(const file of paths){
+      this.previewQueue.delete(file);
+      const id=this.draftPreviews.get(file);
+      this.draftPreviews.delete(file);
+      if(id)await this.discardPreview(id);
+    }
+  }
+
+  /** @param {string} file @returns {Attachment} */
+  attachmentInfo(file){
+    const clip=this.clipboardFiles.get(file);
+    const kind=this.model.state.fileAttachments?.image && /\.(png|jpe?g|gif|webp)$/i.test(file)?"image":"file";
+    const preview=this.draftPreviews.get(file);
+    return {name:basename(file),kind,...(preview?{preview}:{}),...(clip?{clipboard:true,bytes:clip.bytes,originalBytes:clip.originalBytes}:{})};
+  }
+
+  /** @param {Attachment} file @param {Context} cx */
+  openAttachmentPreview(file,cx){
+    if(!validPreview(file.preview))return;
+    const id=file.preview;
+    cx.spawn(async cx=>{
+      await this.refreshAvailablePreviews();
+      if(this.closing)return;
+      if(this.availablePreviews.has(id)){
+        openOverlay({mod:"acp-preview",kind:"dialog",width:0.82,height:0.8,props:{id,name:file.name}});
+      }else cx.notify();
+    });
+  }
+
+  /** @param {Theme} t @param {Attachment} file @param {string} key @param {string} [draftPath] */
+  attachmentCard(t,file,key,draftPath){
+    const asset=validPreview(file.preview) && this.availablePreviews.has(file.preview)?previewAsset(file.preview):null;
+    const title=file.clipboard?"Clipboard image":file.name;
+    const size=file.bytes==null?"":file.bytes>=1048576?`${(file.bytes/1048576).toFixed(2)} MiB`:file.bytes>=1024?`${Math.round(file.bytes/1024)} KiB`:`${file.bytes} B`;
+    const reduced=file.originalBytes!=null && file.bytes!=null && file.originalBytes>file.bytes;
+    const detail=[file.kind==="file"?"File reference":size||"Image",reduced?"Reduced":""].filter(Boolean).join(" · ");
+    const side=draftPath?104:156;
+    const card=v_flex().id(key).w(asset?side+12:160).min_w(0).flex_none().gap(5).p(5).rounded(7).border_1().border_color(t.input).bg(t.surface);
+    if(asset)card.child(div().id(key+"-preview").size(side).flex_none().rounded(5).overflow_hidden().bg(t.background).cursor_pointer().tooltip("Open image preview")
+      .on_click((_e,cx)=>this.openAttachmentPreview(file,cx))
+      .child(image(asset).id(key+"-image").size(side).flex_none()));
+    return card.child(h_flex().flex_none().items_center().gap(5).min_w(0)
+      .when(!asset,el=>el.child(svg("mods/acp/paperclip.svg").size(14).flex_none().text_color(t.muted)))
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(div().truncate().text_size(11.5).text_color(t.foreground).tooltip(title).child(title))
+        .child(div().truncate().text_size(10).text_color(t.dim).child(detail)))
+      .when(Boolean(draftPath) && !this.sendingFiles,el=>el.child(div().id(key+"-remove").size(22).flex_none().flex().items_center().justify_center().rounded(4).cursor_pointer().tooltip("Remove attachment").hover(h=>h.bg(t.hover))
+        .on_click((_e,cx)=>{
+          this.files=this.files.filter(path=>path!==draftPath);
+          cx.spawn(async()=>{await this.discardDraftPreviews([draftPath]);await this.discardOwned([draftPath]);});
+          cx.notify();
+        }).child("×"))));
+  }
+
+  /** @param {Theme} t */
+  attachButton(t){
+    return div().id("acp-attach").size(30).flex_none().flex().items_center().justify_center().rounded(6).border_1().border_color(t.input).bg(t.raised).cursor_pointer()
+      .tooltip("Attach files (or paste an image with Ctrl+V)").hover(h=>h.bg(t.hover))
+      .on_click((_e,cx)=>this.chooseFiles(cx))
+      .child(svg("mods/acp/paperclip.svg").size(16).text_color(t.foreground));
   }
 
   /** Only paste-created paths are owned by this composer. @param {string[]} files */
@@ -903,6 +1074,8 @@ export default class Acp extends View {
     const gen = this.gen;
     const draft = this.input.value();
     const files = [...this.files];
+    const previews=files.map(file=>this.attachmentInfo(file));
+    const identity=this.previewBridgeIdentity();
     this.sendingFiles = true;
     this.error = null;
     cx.notify();
@@ -910,8 +1083,12 @@ export default class Acp extends View {
     // A disconnected or rejected request is not retried automatically.
     cx.spawn(async cx => {
       try {
-        await conn.request("prompt",{text,files});
+        const result=/** @type {{turn?:number}} */(await conn.request("prompt",{text,files}));
         // The bridge has copied image bytes into the queued prompt by now.
+        // Transfer preview ownership to the acknowledged turn, rather than
+        // retaining the original temporary clipboard image.
+        this.rememberSentAttachments(result.turn,previews,identity);
+        for(const file of files)this.draftPreviews.delete(file);
         await this.discardOwned(files);
         if (this.gen !== gen || this.closing) return;
         this.files = [];
@@ -937,25 +1114,13 @@ export default class Acp extends View {
 
   /** @param {Theme} t */
   attachmentDraft(t) {
-    return v_flex().flex_none().px(8).pt(6).gap(3)
-      .children(this.files.map((file,i)=>{
-        const isImage = Boolean(this.model.state.fileAttachments?.image) && /\.(png|jpe?g|gif|webp)$/i.test(file);
-        const clip = this.clipboardFiles.get(file);
-        return h_flex().id("attachment-"+i).min_w(0).gap(6).px(8).h(25)
-          .rounded(5).border_1().border_color(t.input).items_center()
-          .child(div().flex_none().text_size(10).text_color(t.dim).child(isImage ? "Image" : "File reference"))
-          .child(div().flex_1().min_w(0).truncate().child(clip ? `Clipboard image · ${(clip.bytes/1048576).toFixed(2)} MiB${clip.resized ? ` (reduced from ${(clip.originalBytes/1048576).toFixed(2)} MiB)` : ""}` : basename(file)))
-          .when(!this.sendingFiles, el=>el.child(this.button("remove-attachment-"+i,"×",t,cx=>{
-            this.files = this.files.filter(path=>path!==file);
-            cx.spawn(async ()=>{await this.discardOwned([file]);});
-            cx.notify();
-          })));
-      }));
+    return h_flex().flex_none().flex_wrap().px(8).pt(6).gap(6)
+      .children(this.files.map((file,i)=>this.attachmentCard(t,this.attachmentInfo(file),"attachment-"+i,file)));
   }
 
   /** @param {Context} cx */
   submit(cx) {
-    if (this.sendingFiles || this.pickingFiles || this.pasting) return;
+    if (this.sendingFiles || this.pickingFiles || this.pasting || this.previewBusy) return;
     const text = this.input.value().trim();
     if (!text && !this.files.length) return;
     if (this.files.length) return this.submitFiles(text,cx);
@@ -990,6 +1155,7 @@ export default class Acp extends View {
   /** @param {Context} cx */
   closeBridge(cx) {
     this.closing = true;
+    if (!this.sendingFiles) cx.spawn(async()=>{await this.discardDraftPreviews([...this.draftPreviews.keys()]);});
     if (!this.sendingFiles) cx.spawn(async()=>{await this.discardOwned([...this.clipboardFiles.keys()]);});
     const mine = this.mine();
     if (mine?.tab) this.remember({ ...mine, address: this.address, closed: true });
@@ -1008,6 +1174,13 @@ export default class Acp extends View {
   restart(cx) {
     if (this.spawning) return;
     this.gen++;
+    const oldPreviews=[...this.draftPreviews.values()];
+    this.draftPreviews.clear();
+    if (!this.sendingFiles) cx.spawn(async()=>{for(const id of oldPreviews)await this.discardPreview(id);});
+    this.previewQueue.clear();
+    this.previewBusy=false;
+    this.sentAttachments.clear();
+    this.previewIdentity="";
     if (!this.sendingFiles) cx.spawn(async()=>{await this.discardOwned([...this.clipboardFiles.keys()]);});
     this.files = [];
     this.pasting = false;
@@ -1529,9 +1702,14 @@ export default class Acp extends View {
   item(t, item, s) {
     if (item.kind === "user" && item.source === "event") return this.eventCard(t, item);
     if (item.kind === "user") {
-      return h_flex()
-        .justify_end()
-        .child(div().max_w("85%").px(10).py(6).rounded(8).bg(t.raised).text_color(t.foreground).child(item.text));
+      const match=/^acp-(\d+)-\d+$/.exec(item.key??"");
+      const turn=match?Number(match[1]):0;
+      const attachments=this.model.byTurn.get(turn)?.items.find(i=>i.kind==="user")===item?this.sentAttachments.get(turn):null;
+      const text=attachments?displayAttachmentText(item.text,attachments):item.text;
+      return h_flex().justify_end().child(v_flex().max_w("85%").px(10).py(6).gap(6).rounded(8).bg(t.raised).text_color(t.foreground)
+        .when(Boolean(text),el=>el.child(div().child(text)))
+        .when(Boolean(attachments?.length),el=>el.child(h_flex().flex_wrap().gap(6)
+          .children(attachments.map((file,i)=>this.attachmentCard(t,file,item.key+"-sent-"+i))))));
     }
     if (item.kind === "thought") {
       const open = this.open.has(item.key);
@@ -1722,7 +1900,7 @@ export default class Acp extends View {
           .p(8)
           .gap(8)
           .items_end()
-          .when(this.canAttach(), el=>el.child(this.button("acp-attach",this.pickingFiles ? "Choosing…" : "+ Attach",t,cx=>this.chooseFiles(cx))))
+          .when(this.canAttach(), el=>el.child(this.attachButton(t)))
           .child(
             div()
               .id("acp-input")
@@ -1747,7 +1925,7 @@ export default class Acp extends View {
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .child(Textarea.new(this.input).w_full().text_size(12.5).text_color(t.foreground)),
           )
-          .child(this.button("acp-send", ended ? "Ended" : this.pasting ? "Pasting…" : this.sendingFiles ? "Sending…" : "Send", t, (cx) => this.submit(cx), ended ? "" : "primary")),
+          .child(this.button("acp-send", ended ? "Ended" : this.pasting ? "Pasting…" : this.previewBusy ? "Preparing…" : this.sendingFiles ? "Sending…" : "Send", t, (cx) => this.submit(cx), ended ? "" : "primary")),
       );
   }
 

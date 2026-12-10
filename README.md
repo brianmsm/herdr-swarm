@@ -382,14 +382,24 @@ The transcript runs oldest to newest and keeps its end in view. Scrolling
 back stops that, so you can read while the agent writes; **Latest ↓**, or
 sending a prompt, starts it again. This needs Herdr 0.1.16 or later.
 
-In a local ACP chat, **+ Attach** opens the system file picker; dropping
+In a local ACP chat, the **paperclip** opens the system file picker; dropping
 files into the pane also stages them in the draft. Remove any staged file
 before sending, or send only attachments. Supported images are sent as
 native image blocks; other files are references to their original paths,
 not copied uploads. The composer requires a bridge that advertises file
 attachments. Local file selection is not offered for remote bridges.
 In Linux local ACP chats, Ctrl+V also stages clipboard images or copied
-file lists, without sending until you submit. Text paste retains its usual
+file lists, without sending until you submit. Images have small previews
+in the draft and in acknowledged messages in the same live bridge.
+Click a thumbnail for a larger, bounded local preview; previews may differ
+from the image after transport compression. Files use compact reference
+cards. Preview data is kept separately from the transcript and ACP payload,
+in a private bounded cache under the Herdr app home. The cache expires
+after seven days or when it reaches its size/count limits; removed draft
+previews are discarded. Native session replay into a new bridge does not
+reconstruct these local previews; the existing text summary remains.
+If preview generation is unavailable, the filename stays visible and the
+attachment can still be sent. Text paste retains its usual
 undo behavior. Wayland uses the system data-control protocol; X11 uses a
 local socket reader. Wayland and optional PNG/JPEG reduction require
 Node 26.1+ with experimental FFI and the system libraries

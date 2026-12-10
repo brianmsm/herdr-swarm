@@ -22,6 +22,8 @@
   handled events held as notes, `due()`), and, when
   it exits, the interrupt and release of adopted members and the removal
   of its own role label (`leave`, started by `beginClose`).
+- `attachment-preview.ts`: bounded private raster copies for local
+  composer and acknowledged-turn previews; separate from ACP payloads.
 - `clipboard.ts`, `native-worker.ts`, `image-normalize.ts`: one-shot local
   paste staging and bounded optional image reduction, outside agent RPC
   clipboard access. Native helpers live in `tools/clipboard/`.
