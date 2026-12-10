@@ -953,12 +953,22 @@ export default class Acp extends View {
     const reduced=file.originalBytes!=null && file.bytes!=null && file.originalBytes>file.bytes;
     const detail=[file.kind==="file"?"File reference":size||"Image",reduced?"Reduced":""].filter(Boolean).join(" · ");
     const side=draftPath?104:156;
-    const card=v_flex().id(key).w(asset?side+12:160).min_w(0).flex_none().gap(5).p(5).rounded(7).border_1().border_color(t.input).bg(t.surface);
-    if(asset)card.child(div().id(key+"-preview").size(side).flex_none().rounded(5).overflow_hidden().bg(t.background).cursor_pointer().tooltip("Open image preview")
-      .on_click((_e,cx)=>this.openAttachmentPreview(file,cx))
-      .child(image(asset).id(key+"-image").size(side).flex_none()));
+    // Draft image tiles reserve their final footprint immediately. Preparing
+    // a preview is asynchronous, and must not turn a short file row into a
+    // tall image card (which also moves the transcript and composer).
+    const hasTile=Boolean(asset) || (Boolean(draftPath) && file.kind==="image");
+    const card=v_flex().id(key).w(hasTile?side+12:160).min_w(0).flex_none().gap(5).p(5).rounded(7).border_1().border_color(t.input).bg(t.surface);
+    if(hasTile){
+      const tile=div().id(key+"-preview").size(side).flex_none().rounded(5).overflow_hidden().bg(t.background);
+      if(asset)tile.cursor_pointer().tooltip("Open image preview")
+        .on_click((_e,cx)=>this.openAttachmentPreview(file,cx))
+        .child(image(asset).id(key+"-image").size(side).flex_none());
+      else tile.flex().items_center().justify_center()
+        .child(div().text_size(10).text_color(t.dim).text_center().child(this.previewBusy?"Preparing…":"Preview unavailable"));
+      card.child(tile);
+    }
     return card.child(h_flex().flex_none().items_center().gap(5).min_w(0)
-      .when(!asset,el=>el.child(svg("mods/acp/paperclip.svg").size(14).flex_none().text_color(t.muted)))
+      .when(!hasTile,el=>el.child(svg("mods/acp/paperclip.svg").size(14).flex_none().text_color(t.muted)))
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(div().truncate().text_size(11.5).text_color(t.foreground).tooltip(title).child(title))
         .child(div().truncate().text_size(10).text_color(t.dim).child(detail)))
