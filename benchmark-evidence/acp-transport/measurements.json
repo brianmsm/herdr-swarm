@@ -1,0 +1,93 @@
+{
+  "method": "Herdr 0.1.21, one isolated Xvfb window, loopback TCP, 4,023,749 wire bytes, three AB/BA/AB pairs. JS read processing measured after native read returns. 16 ms timer maximum interval is a responsiveness proxy, not a displayed frame interval.",
+  "baseline": "72948ae",
+  "candidate": "ed462ea",
+  "runs": [
+    {
+      "kind": "old",
+      "n": 4023700,
+      "elapsed_ms": 6831.548419997096,
+      "parse_ms": 6770.656204983592,
+      "largest_chunk_ms": 162.0043930001557,
+      "reads": 82,
+      "bytes": 4023749,
+      "scanned_bytes": 172612037,
+      "max_timer_gap_ms": 163.24484900012612
+    },
+    {
+      "kind": "linear",
+      "n": 4023700,
+      "elapsed_ms": 22.748259000480175,
+      "parse_ms": 5.294449020177126,
+      "largest_chunk_ms": 5.155528999865055,
+      "reads": 65,
+      "bytes": 4023749,
+      "scanned_bytes": 4023749,
+      "max_timer_gap_ms": 17.085559997707605
+    },
+    {
+      "kind": "linear",
+      "n": 4023700,
+      "elapsed_ms": 23.072831999510527,
+      "parse_ms": 8.142849005758762,
+      "largest_chunk_ms": 7.8794110007584095,
+      "reads": 64,
+      "bytes": 4023749,
+      "scanned_bytes": 4023749,
+      "max_timer_gap_ms": 18.8411299996078
+    },
+    {
+      "kind": "old",
+      "n": 4023700,
+      "elapsed_ms": 6473.908541999757,
+      "parse_ms": 6410.740605980158,
+      "largest_chunk_ms": 162.11738399788737,
+      "reads": 82,
+      "bytes": 4023749,
+      "scanned_bytes": 172612037,
+      "max_timer_gap_ms": 162.43496499955654
+    },
+    {
+      "kind": "old",
+      "n": 4023700,
+      "elapsed_ms": 6562.454057998955,
+      "parse_ms": 6517.997339997441,
+      "largest_chunk_ms": 168.15246700122952,
+      "reads": 82,
+      "bytes": 4023749,
+      "scanned_bytes": 172612037,
+      "max_timer_gap_ms": 168.7343770004809
+    },
+    {
+      "kind": "linear",
+      "n": 4023700,
+      "elapsed_ms": 20.606338001787663,
+      "parse_ms": 6.011595007032156,
+      "largest_chunk_ms": 5.825026001781225,
+      "reads": 83,
+      "bytes": 4023749,
+      "scanned_bytes": 4023749,
+      "max_timer_gap_ms": 16.879370000213385
+    }
+  ],
+  "medians": {
+    "old": {
+      "elapsed_ms": 6562.454057998955,
+      "parse_ms": 6517.997339997441,
+      "largest_chunk_ms": 162.11738399788737,
+      "reads": 82,
+      "bytes": 4023749,
+      "scanned_bytes": 172612037,
+      "max_timer_gap_ms": 163.24484900012612
+    },
+    "linear": {
+      "elapsed_ms": 22.748259000480175,
+      "parse_ms": 6.011595007032156,
+      "largest_chunk_ms": 5.825026001781225,
+      "reads": 65,
+      "bytes": 4023749,
+      "scanned_bytes": 4023749,
+      "max_timer_gap_ms": 17.085559997707605
+    }
+  }
+}
