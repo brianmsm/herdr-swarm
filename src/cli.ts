@@ -2,6 +2,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 
 import { runA2a } from "./a2a.ts";
+import { runClipboard } from "./clipboard.ts";
 import { formatAgents, listAgents } from "./agents.ts";
 import { runBridge, type Permissions } from "./bridge.ts";
 import { parseCtlArgs, runCtl } from "./ctl.ts";
@@ -153,6 +154,8 @@ async function main(argv: string[]): Promise<number> {
       );
       return result.score.passes_veto_bar ? 0 : 1;
     }
+    case "clipboard":
+      return runClipboard(rest);
     case "ctl":
       return runCtl(parseCtlArgs(rest));
     case "mcp":

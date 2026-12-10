@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MAX_FILES, MAX_IMAGE_BYTES, preparePromptFiles } from "../src/prompt-files.ts";
 import type { State } from "../src/state.ts";
+import { MAX_IMAGE_INPUT_BYTES } from "../src/image-normalize.ts";
 import {
   connectBridge,
   makeSandbox,
@@ -78,14 +79,14 @@ describe("file attachment preparation", () => {
     writeFileSync(image, "not an image");
     await expect(preparePromptFiles([image], true)).rejects.toMatchObject({ code: -32602 });
     writeFileSync(image, png);
-    truncateSync(image, MAX_IMAGE_BYTES + 1);
+    truncateSync(image, MAX_IMAGE_INPUT_BYTES + 1);
     await expect(preparePromptFiles([image], true)).rejects.toMatchObject({ code: -32602 });
   });
 
-  it("bounds the aggregate image payload", async () => {
-    const files = [0, 1, 2].map((n) => path.join(dir, "figure-" + n + ".png"));
+  it("rejects oversized animated images rather than dropping animation to fit the budget", async () => {
+    const files = [0, 1, 2].map((n) => path.join(dir, "figure-" + n + ".gif"));
     for (const file of files) {
-      writeFileSync(file, png);
+      writeFileSync(file, Buffer.from("GIF89a"));
       truncateSync(file, MAX_IMAGE_BYTES);
     }
     await expect(preparePromptFiles(files, true)).rejects.toMatchObject({ code: -32602 });

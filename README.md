@@ -388,8 +388,24 @@ before sending, or send only attachments. Supported images are sent as
 native image blocks; other files are references to their original paths,
 not copied uploads. The composer requires a bridge that advertises file
 attachments. Local file selection is not offered for remote bridges.
-Direct image paste requires a binary clipboard API for ordinary Herdr
-mods; save a clipboard image as a file and attach it instead.
+In Linux local ACP chats, Ctrl+V also stages clipboard images or copied
+file lists, without sending until you submit. Text paste retains its usual
+undo behavior. Wayland uses the system data-control protocol; X11 uses a
+local socket reader. Wayland and optional PNG/JPEG reduction require
+Node 26.1+ with experimental FFI and the system libraries
+`libwayland-client` and `libgdk-pixbuf-2.0` respectively. If the main CLI
+uses an older Node, set `HERDR_SWARM_CLIPBOARD_NODE` or put the absolute path
+to a compatible Node executable in `$XDG_CONFIG_HOME/herdr-swarm/clipboard-node`
+(default `~/.config/herdr-swarm/clipboard-node`). Without that runtime, the
+file picker and ordinary text paste remain available. No clipboard program
+is required. Temporary clipboard images are private, removed on send or
+discard; abandoned files expire on a subsequent paste after 24 hours.
+
+PNG/JPEG input up to 16 MiB can be reduced automatically to fit the 4 MiB
+per-image and 8 MiB per-message budgets. Small images are kept unchanged;
+oversized images preserve their aspect ratio, prefer PNG, and may use
+JPEG or reduced resolution. Original files are never modified. Oversized
+GIF/WebP are rejected rather than silently dropping animation.
 
 The message box of the agent pane and of the shepherd console wraps and
 grows with what you type, up to ten lines. Enter sends; Shift+Enter starts

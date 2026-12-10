@@ -114,6 +114,10 @@ Queues a user turn. `images`: `[{mimeType, data(base64)}]`, optional.
 when present, the bridge validates up to eight regular files before
 accepting the turn. PNG, JPEG, GIF and WebP files become native ACP image
 blocks when the agent advertises image support (4 MiB each, 8 MiB total).
+PNG/JPEG sources up to 16 MiB may be reduced by a bounded, optional
+local native worker; originals are not modified. The total image budget
+is apportioned across selected images. Oversized GIF/WebP are rejected
+rather than silently discarding animation.
 Other files, or images without that capability, become ACP
 `resource_link` blocks with file URIs. These are references, not uploads.
 The transcript contains attachment names, not the submitted image bytes.

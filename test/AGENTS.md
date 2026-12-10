@@ -98,6 +98,9 @@
   end to end: a git checkout with the GSD marker, a stand-in
   `gsd-tools.cjs` in the sandbox home, `inputBoxArgv` as the member.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`, `util`: unit suites.
+- `clipboard.test.ts`: structured file URI validation, owned temporary
+  cleanup, byte-preserving small images and optional native reduction
+  of oversized PNGs across the aggregate image budget.
 - `prompt-files.test.ts`: attachment validation, size bounds, path/URI
   encoding, capability negotiation and exact ACP prompt blocks through the
   fake agent, without retaining media bytes in snapshots.

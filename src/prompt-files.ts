@@ -4,12 +4,17 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ContentBlock } from "@agentclientprotocol/sdk";
 import { ERR, RpcError } from "./rpc-server.ts";
+import {
+  MAX_IMAGE_INPUT_BYTES,
+  normalizeImage,
+  imageMatches,
+  type ImageMime,
+} from "./image-normalize.ts";
 
 export const MAX_FILES = 8;
 export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 export const MAX_TOTAL_IMAGE_BYTES = 8 * 1024 * 1024;
 
-type ImageMime = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
 const IMAGE_MIMES: Record<string, ImageMime> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -22,25 +27,9 @@ function invalid(message: string): never {
   throw new RpcError(ERR.invalidParams, message);
 }
 
-function imageMatches(bytes: Buffer, mime: ImageMime): boolean {
-  switch (mime) {
-    case "image/png":
-      return bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-    case "image/jpeg":
-      return bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
-    case "image/gif":
-      return ["GIF87a", "GIF89a"].includes(bytes.subarray(0, 6).toString("ascii"));
-    case "image/webp":
-      return (
-        bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
-        bytes.subarray(8, 12).toString("ascii") === "WEBP"
-      );
-  }
-}
-
 /** Read a bounded regular image. Never read a FIFO, device, or an unbounded file. */
-async function imageBytes(file: string, mime: ImageMime, budget: number): Promise<Buffer> {
-  const max = Math.min(budget, MAX_IMAGE_BYTES);
+async function imageBytes(file: string, mime: ImageMime): Promise<Buffer> {
+  const max = MAX_IMAGE_INPUT_BYTES;
   // The caller already checked stat; check the opened handle as well.
   const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
@@ -97,20 +86,54 @@ export async function preparePromptFiles(
   const blocks: ContentBlock[] = [];
   const labels: string[] = [];
   let budget = MAX_TOTAL_IMAGE_BYTES;
-  for (const file of new Set(files)) {
+  // Share the total budget across the selected images without reducing
+  // small inputs unnecessarily. Validate file sizes again on the open handle.
+  const entries = [...new Set(files)];
+  const sizes: number[] = [];
+  if (supportsImages) {
+    for (const file of entries) {
+      if (!IMAGE_MIMES[path.extname(file).toLowerCase()]) continue;
+      const info = await stat(file).catch(() =>
+        invalid(`Cannot read attachment ${JSON.stringify(path.basename(file))}`),
+      );
+      if (!info.isFile() || info.size === 0 || info.size > MAX_IMAGE_INPUT_BYTES)
+        invalid("Invalid image file or input exceeds 16 MiB");
+      sizes.push(info.size);
+    }
+  }
+  let lo = 1,
+    hi = MAX_IMAGE_BYTES;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (sizes.reduce((total, size) => total + Math.min(size, mid), 0) <= MAX_TOTAL_IMAGE_BYTES)
+      lo = mid;
+    else hi = mid - 1;
+  }
+  const imageBudget = lo;
+  for (const file of entries) {
     const name = path.basename(file);
     try {
       const info = await stat(file);
       if (!info.isFile()) invalid("Attachment is not a regular file");
       const mime = IMAGE_MIMES[path.extname(file).toLowerCase()];
       if (mime && supportsImages) {
-        if (info.size > Math.min(budget, MAX_IMAGE_BYTES)) {
-          invalid("Images exceed the attachment size limit");
+        if (info.size > MAX_IMAGE_INPUT_BYTES) invalid("Image input exceeds 16 MiB");
+        const bytes = await imageBytes(file, mime);
+        let prepared;
+        try {
+          prepared = await normalizeImage(bytes, mime, Math.min(budget, imageBudget));
+        } catch (e) {
+          invalid(e instanceof Error ? e.message : "Cannot prepare image");
         }
-        const bytes = await imageBytes(file, mime, budget);
-        budget -= bytes.length;
-        blocks.push({ type: "image", mimeType: mime, data: bytes.toString("base64") });
-        labels.push(`image: ${JSON.stringify(name)}`);
+        budget -= prepared.bytes.length;
+        blocks.push({
+          type: "image",
+          mimeType: prepared.mimeType,
+          data: prepared.bytes.toString("base64"),
+        });
+        labels.push(
+          `image: ${JSON.stringify(name)}${prepared.resized ? " (automatically reduced)" : ""}`,
+        );
       } else {
         blocks.push({
           type: "resource_link",

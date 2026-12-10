@@ -140,6 +140,11 @@ function unbreak(state) {
   if (v[at - 1] === "\n") state.set_value(v.slice(0, at - 1) + v.slice(at));
 }
 
+// One scoped binding per loaded module, shared by every ACP pane.
+let pasteBindingInstalled = false;
+
+/** @typedef {{kind:"native-text"}|{kind:"files",paths:string[]}|{kind:"image",path:string,bytes:number,originalBytes:number,resized:boolean}|{kind:"error",message:string,fallbackText?:boolean}} ClipboardResult */
+
 export default class Acp extends View {
   /**
    * @param {import("gpui-shell").Props | undefined} _props
@@ -185,6 +190,9 @@ export default class Acp extends View {
     this.typing = false;
     /** @type {string[]} */
     this.files = [];
+    /** @type {Map<string,{bytes:number,originalBytes:number,resized:boolean}>} */
+    this.clipboardFiles = new Map();
+    this.pasting = false;
     this.pickingFiles = false;
     this.sendingFiles = false;
     this.closing = false;
@@ -194,6 +202,10 @@ export default class Acp extends View {
     this.handle = cx.focus_handle();
     this.input = TextareaState.new({ placeholder: "Message the agent…  ( / for commands, Shift+Enter for a new line )", rows: 1 });
     this.input.set_auto_grow(1, 10);
+    if (!pasteBindingInstalled) {
+      cx.bind_keys([{keystroke:"ctrl-v",action:"swarmAcpClipboardPaste",context:"SwarmAcpClipboard > Input"}]);
+      pasteBindingInstalled = true;
+    }
     this.input.on("change", (_e, cx) => {
       this.text = this.input.value();
       this.pick = 0;
@@ -201,12 +213,16 @@ export default class Acp extends View {
     });
     this.input.on("submit", (e, cx) => {
       if (e.shift) return;
+      if (this.pasting || this.pickingFiles || this.sendingFiles) { unbreak(this.input); return; }
       unbreak(this.input);
       this.submit(cx);
     });
     this.input.on("paste_other", (_e, cx) => {
-      this.error = "This Herdr mod API cannot read clipboard images. Save the image and use Attach or drag the file here.";
-      cx.notify();
+      if (this.canAttach()) this.pasteClipboard(cx);
+      else {
+        this.error = "Connect a local attachment-capable bridge to paste images.";
+        cx.notify();
+      }
     });
     this.input.on("focus", (_e, cx) => {
       this.typing = true;
@@ -234,6 +250,7 @@ export default class Acp extends View {
     this.gen++;
     this.poll?.cancel();
     this.conn?.close("pane closed");
+    if (!this.sendingFiles) await this.discardOwned([...this.clipboardFiles.keys()]);
     for (const e of this.editors.values()) e.state.release();
     this.editors.clear();
     this.scroll.release();
@@ -768,27 +785,92 @@ export default class Acp extends View {
   addFiles(paths, cx) {
     if (!this.canAttach()) {
       this.error = machineOf(this.address) ? "Local file attachments are not supported for remote bridges." : "This bridge does not advertise file attachments.";
-      return cx.notify();
+      cx.notify();
+      return false;
     }
-    if (this.sendingFiles) return;
+    if (this.sendingFiles) return false;
     const max = this.model.state.fileAttachments?.maxFiles ?? 8;
     const next = [...new Set([...this.files, ...paths])];
     if (next.length > max) {
       this.error = `Attach up to ${max} files per message.`;
-      return cx.notify();
+      cx.notify();
+      return false;
     }
     if (next.some(file => !file || file.length > 4096 || /[\x00-\x1f\x7f]/u.test(file))) {
       this.error = "Invalid attachment path.";
-      return cx.notify();
+      cx.notify();
+      return false;
     }
     this.files = next;
     this.error = null;
     cx.notify();
+    return true;
+  }
+
+  /** Only paste-created paths are owned by this composer. @param {string[]} files */
+  async discardOwned(files) {
+    for (const file of files) {
+      if (!this.clipboardFiles.has(file)) continue;
+      this.clipboardFiles.delete(file);
+      try { await exec("herdr-swarm",["clipboard","discard",file],{timeout:5000}); }
+      catch { /* Orphans expire on a subsequent paste. */ }
+    }
+  }
+
+  /** @param {Context} cx */
+  pasteClipboard(cx) {
+    if (!this.canAttach() || this.pasting || this.pickingFiles || this.sendingFiles) return;
+    const gen=this.gen;
+    const draft=this.input.value();
+    const range=this.input.selected_range();
+    let text;
+    try { text=cx.read_from_clipboard(); } catch { text=undefined; }
+    this.pasting=true;
+    this.error=null;
+    cx.notify();
+    cx.spawn(async cx=>{
+      let staged=null;
+      try {
+        const response=await exec("herdr-swarm",["clipboard","paste",this.model.state.fileAttachments?.image?"image":"files"],{timeout:24000});
+        if(response.code!==0)throw new Error("Clipboard helper failed. Use Attach instead.");
+        const result=/** @type {ClipboardResult} */(JSON.parse(response.stdout));
+        if(result.kind==="image"){
+          staged=result.path;
+          this.clipboardFiles.set(staged,{bytes:result.bytes,originalBytes:result.originalBytes,resized:result.resized});
+        }
+        const current=this.input.selected_range();
+        if(this.gen!==gen || this.closing || !this.typing || draft!==this.input.value() || range.start!==current.start || range.end!==current.end){
+          return;
+        }
+        if(result.kind==="native-text" || (result.kind==="error" && result.fallbackText && typeof text==="string")){
+          if(typeof text==="string" && cx.read_from_clipboard()===text){
+            this.input.replace(text);
+          } else if(result.kind==="error") {
+            this.error=result.message;
+          } else if(typeof text==="string"){
+            this.error="Clipboard changed; paste again.";
+          } else {
+            this.error="Clipboard has no supported image, local files or text.";
+          }
+        } else if(result.kind==="files"){
+          this.addFiles(result.paths,cx);
+        } else if(result.kind==="image"){
+          if(this.addFiles([result.path],cx)) staged=null;
+        } else if(result.kind==="error"){
+          this.error=result.message;
+        } else throw new Error("Invalid clipboard result");
+      }catch(e){
+        if(this.gen===gen && !this.closing) this.error=String(/** @type {Thrown} */(e)?.message??e);
+      }finally{
+        if(staged)await this.discardOwned([staged]);
+        if(this.gen===gen && !this.closing){this.pasting=false;cx.notify();}
+      }
+    });
   }
 
   /** @param {Context} cx */
   chooseFiles(cx) {
-    if (!this.canAttach() || this.pickingFiles || this.sendingFiles) return;
+    if (!this.canAttach() || this.pickingFiles || this.sendingFiles || this.pasting) return;
     const gen = this.gen;
     this.pickingFiles = true;
     cx.notify();
@@ -813,6 +895,10 @@ export default class Acp extends View {
       this.error = "File attachments require a connected local bridge that supports them.";
       return cx.notify();
     }
+    if (!this.model.state.fileAttachments?.image && this.files.some(file=>this.clipboardFiles.has(file))) {
+      this.error = "The current bridge cannot receive the staged clipboard image.";
+      return cx.notify();
+    }
     const conn = this.conn;
     const gen = this.gen;
     const draft = this.input.value();
@@ -825,6 +911,8 @@ export default class Acp extends View {
     cx.spawn(async cx => {
       try {
         await conn.request("prompt",{text,files});
+        // The bridge has copied image bytes into the queued prompt by now.
+        await this.discardOwned(files);
         if (this.gen !== gen || this.closing) return;
         this.files = [];
         if (this.input.value() === draft) {
@@ -852,12 +940,14 @@ export default class Acp extends View {
     return v_flex().flex_none().px(8).pt(6).gap(3)
       .children(this.files.map((file,i)=>{
         const isImage = Boolean(this.model.state.fileAttachments?.image) && /\.(png|jpe?g|gif|webp)$/i.test(file);
+        const clip = this.clipboardFiles.get(file);
         return h_flex().id("attachment-"+i).min_w(0).gap(6).px(8).h(25)
           .rounded(5).border_1().border_color(t.input).items_center()
           .child(div().flex_none().text_size(10).text_color(t.dim).child(isImage ? "Image" : "File reference"))
-          .child(div().flex_1().min_w(0).truncate().child(basename(file)))
+          .child(div().flex_1().min_w(0).truncate().child(clip ? `Clipboard image · ${(clip.bytes/1048576).toFixed(2)} MiB${clip.resized ? ` (reduced from ${(clip.originalBytes/1048576).toFixed(2)} MiB)` : ""}` : basename(file)))
           .when(!this.sendingFiles, el=>el.child(this.button("remove-attachment-"+i,"×",t,cx=>{
             this.files = this.files.filter(path=>path!==file);
+            cx.spawn(async ()=>{await this.discardOwned([file]);});
             cx.notify();
           })));
       }));
@@ -865,7 +955,7 @@ export default class Acp extends View {
 
   /** @param {Context} cx */
   submit(cx) {
-    if (this.sendingFiles || this.pickingFiles) return;
+    if (this.sendingFiles || this.pickingFiles || this.pasting) return;
     const text = this.input.value().trim();
     if (!text && !this.files.length) return;
     if (this.files.length) return this.submitFiles(text,cx);
@@ -900,6 +990,7 @@ export default class Acp extends View {
   /** @param {Context} cx */
   closeBridge(cx) {
     this.closing = true;
+    if (!this.sendingFiles) cx.spawn(async()=>{await this.discardOwned([...this.clipboardFiles.keys()]);});
     const mine = this.mine();
     if (mine?.tab) this.remember({ ...mine, address: this.address, closed: true });
     // The tunnel carries the `close`, so it is ended after the answer; the bridge's exit ends it too.
@@ -917,7 +1008,9 @@ export default class Acp extends View {
   restart(cx) {
     if (this.spawning) return;
     this.gen++;
+    if (!this.sendingFiles) cx.spawn(async()=>{await this.discardOwned([...this.clipboardFiles.keys()]);});
     this.files = [];
+    this.pasting = false;
     this.pickingFiles = false;
     this.sendingFiles = false;
     this.poll?.cancel();
@@ -1633,6 +1726,12 @@ export default class Acp extends View {
           .child(
             div()
               .id("acp-input")
+              .when(this.canAttach(),el=>el.key_context("SwarmAcpClipboard"))
+              .on_action("swarmAcpClipboardPaste",(_e,cx)=>{
+                if(!this.canAttach())return;
+                cx.stop_propagation();
+                this.pasteClipboard(cx);
+              })
               .flex_1()
               .min_w(0)
               .min_h(30)
@@ -1648,7 +1747,7 @@ export default class Acp extends View {
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .child(Textarea.new(this.input).w_full().text_size(12.5).text_color(t.foreground)),
           )
-          .child(this.button("acp-send", ended ? "Ended" : this.sendingFiles ? "Sending…" : "Send", t, (cx) => this.submit(cx), ended ? "" : "primary")),
+          .child(this.button("acp-send", ended ? "Ended" : this.pasting ? "Pasting…" : this.sendingFiles ? "Sending…" : "Send", t, (cx) => this.submit(cx), ended ? "" : "primary")),
       );
   }
 
