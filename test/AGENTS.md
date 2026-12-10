@@ -98,6 +98,8 @@
   end to end: a git checkout with the GSD marker, a stand-in
   `gsd-tools.cjs` in the sandbox home, `inputBoxArgv` as the member.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`, `util`: unit suites.
+- `preview-ledger.test.ts`: durable per-turn records, concurrent writes, bridge
+  identity isolation, metadata-only persistence, expiry and path safety.
 - `attachment-preview.test.ts`: bridge-incarnation turn association,
   summary rendering, preview ownership/expiry and bounded raster creation.
 - `clipboard.test.ts`: structured file URI validation, owned temporary

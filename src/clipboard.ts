@@ -207,7 +207,11 @@ export async function stageClipboard(allowImages: boolean): Promise<ClipboardRes
 }
 
 export async function runClipboard(args: string[]): Promise<number> {
-  if (["preview", "preview-list", "preview-discard"].includes(args[0] ?? ""))
+  if (
+    ["preview", "preview-list", "preview-discard", "preview-remember", "preview-history"].includes(
+      args[0] ?? "",
+    )
+  )
     return previewCommand(args);
   if (args[0] === "paste" && args.length === 2 && ["image", "files"].includes(args[1]!)) {
     const result = await stageClipboard(args[1] === "image").catch(() => ({

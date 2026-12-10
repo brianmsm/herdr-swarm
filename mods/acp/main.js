@@ -836,13 +836,26 @@ export default class Acp extends View {
   /** @param {Context|AsyncContext} cx */
   restoreSentAttachments(cx) {
     const identity=this.previewBridgeIdentity();
-    this.previewIdentity=identity;
-    try {
-      this.sentAttachments=identity?readSent(JSON.parse(localStorage.getItem("acp-attachment-previews")??"null"),identity):new Map();
-    }catch{this.sentAttachments=new Map();}
-    if(this.sentAttachments.size)cx.spawn(async cx=>{
-      await this.refreshAvailablePreviews();
-      if(this.previewIdentity===identity && !this.closing)cx.notify();
+    if(this.previewIdentity!==identity){
+      this.previewIdentity=identity;
+      this.sentAttachments.clear();
+    }
+    if(!identity)return;
+    const gen=this.gen;
+    cx.spawn(async cx=>{
+      try{
+        const r=await exec("herdr-swarm",["clipboard","preview-history",appHome(),identity],{timeout:5000});
+        if(r.code!==0)return;
+        const data=JSON.parse(r.stdout);
+        if(this.gen!==gen || this.closing || this.previewIdentity!==identity)return;
+        // An asynchronous restore must never erase an acknowledgement that
+        // arrived while the disk read was in progress.
+        for(const [turn,files] of readSent(data,identity)){
+          if(!this.sentAttachments.has(turn))this.sentAttachments.set(turn,files);
+        }
+        if(Array.isArray(data.available))for(const id of data.available.filter(validPreview))this.availablePreviews.add(id);
+        cx.notify();
+      }catch{/* The textual transcript remains available. */}
     });
   }
 
@@ -857,18 +870,15 @@ export default class Acp extends View {
   }
 
   /** @param {number} turn @param {Attachment[]} files @param {string} identity */
-  rememberSentAttachments(turn,files,identity){
-    if(!identity || identity!==this.previewBridgeIdentity() || !Number.isSafeInteger(turn) || turn<1)return;
-    if(this.previewIdentity!==identity){
-      this.previewIdentity=identity;
-      try{this.sentAttachments=readSent(JSON.parse(localStorage.getItem("acp-attachment-previews")??"null"),identity);}
-      catch{this.sentAttachments=new Map();}
-    }
+  async rememberSentAttachments(turn,files,identity){
+    if(!identity || identity!==this.previewBridgeIdentity() || !Number.isSafeInteger(turn) || turn<1)return false;
+    if(this.previewIdentity!==identity){this.previewIdentity=identity;this.sentAttachments.clear();}
     this.sentAttachments.set(turn,files);
     while(this.sentAttachments.size>128)this.sentAttachments.delete(this.sentAttachments.keys().next().value);
-    try{localStorage.setItem("acp-attachment-previews",JSON.stringify({
-      identity,records:[...this.sentAttachments].map(([turn,files])=>({turn,files}))
-    }));}catch{/* The current pane still has the metadata. */}
+    try{
+      const r=await exec("herdr-swarm",["clipboard","preview-remember",appHome(),identity,JSON.stringify({turn,files})],{timeout:5000});
+      return r.code===0;
+    }catch{return false;}
   }
 
   /** @param {string[]} paths @param {Context|AsyncContext} cx */
@@ -1097,7 +1107,10 @@ export default class Acp extends View {
         // The bridge has copied image bytes into the queued prompt by now.
         // Transfer preview ownership to the acknowledged turn, rather than
         // retaining the original temporary clipboard image.
-        this.rememberSentAttachments(result.turn,previews,identity);
+        const saved=await this.rememberSentAttachments(result.turn,previews,identity);
+        // The prompt is already accepted. A local metadata write failure is
+        // not a send failure and must not invite the user to send it twice.
+        if(!saved && this.gen===gen && !this.closing)this.error="Message sent; attachment previews could not be saved for reopening.";
         for(const file of files)this.draftPreviews.delete(file);
         await this.discardOwned(files);
         if (this.gen !== gen || this.closing) return;

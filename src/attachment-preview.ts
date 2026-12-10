@@ -3,6 +3,7 @@ import { chmod, lstat, mkdir, mkdtemp, open, readdir, rm, stat, writeFile } from
 import path from "node:path";
 import { imageMatches, MAX_IMAGE_INPUT_BYTES, type ImageMime } from "./image-normalize.ts";
 import { runNativeWorker } from "./native-worker.ts";
+import { readPreviewLedger, writePreviewRecord } from "./preview-ledger.ts";
 
 // Hidden data, not a mod source directory. The native asset loader uses paths
 // relative to the app home. Only bounded, immutable, local raster copies live here.
@@ -140,6 +141,19 @@ export async function createPreview(appHome: string, file: string): Promise<stri
 export async function previewCommand(args: string[]): Promise<number> {
   const [action, appHome, value] = args;
   if (!appHome) throw new Error("Missing Herdr app home");
+  if (action === "preview-remember" && value && args.length === 4) {
+    await writePreviewRecord(await root(appHome), value, JSON.parse(args[3]!));
+    // Keep metadata bounded by the same lifetime as the local preview cache.
+    await readPreviewLedger(await root(appHome), value);
+    return 0;
+  }
+  if (action === "preview-history" && value && args.length === 3) {
+    const records = await readPreviewLedger(await root(appHome), value);
+    console.log(
+      JSON.stringify({ identity: value, records, available: await availablePreviews(appHome) }),
+    );
+    return 0;
+  }
   if (action === "preview" && value && args.length === 3) {
     // Failure is not a failure to attach the underlying file.
     const id = await createPreview(appHome, value).catch(() => null);

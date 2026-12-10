@@ -393,8 +393,10 @@ file lists, without sending until you submit. Images have small previews
 in the draft and in acknowledged messages in the same live bridge.
 Click a thumbnail for a larger, bounded local preview; previews may differ
 from the image after transport compression. Files use compact reference
-cards. Preview data is kept separately from the transcript and ACP payload,
-in a private bounded cache under the Herdr app home. The cache expires
+cards. Preview data and acknowledged-turn metadata are kept separately
+from the transcript and ACP payload, in a private bounded cache under
+the Herdr app home. Atomic per-turn records survive view reloads and
+reconnections to the same bridge. The cache expires
 after seven days or when it reaches its size/count limits; removed draft
 previews are discarded. Native session replay into a new bridge does not
 reconstruct these local previews; the existing text summary remains.
