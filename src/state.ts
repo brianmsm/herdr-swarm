@@ -11,6 +11,7 @@ import type {
 } from "@agentclientprotocol/sdk";
 
 import type { Status } from "./osc.ts";
+import type { PreviewAttachment } from "./preview-ledger.ts";
 import { decodeTail } from "./ring.ts";
 import type { Member, SwarmEvent } from "./shepherd.ts";
 
@@ -196,6 +197,10 @@ export interface FileAttachmentCapabilities {
 
 export interface State {
   fileAttachments?: FileAttachmentCapabilities;
+  /** Display metadata reconstructed from the agent's native replay blocks. */
+  replayAttachments?: Record<string, PreviewAttachment[]>;
+  /** Only a local pane with the same app home may display the raster assets. */
+  replayPreviewHome?: string;
   status: Status;
   sessionId: string | null;
   turn: number;
@@ -285,6 +290,13 @@ export class StateStore {
     if (source) entry.source = source;
     this.synthetic.add(entry);
     this.push(entry);
+  }
+
+  /** An image-only replay must still have a user row, even without text. */
+  ensureReplayUser(turn: number): void {
+    const last = this.state.transcript.at(-1);
+    if (!last || last.turn !== turn || last.role !== "user")
+      this.push({ turn, role: "user", text: "" });
   }
 
   /** Apply one ACP `session/update`. Returns the text to print on the PTY, if any. */
@@ -430,6 +442,10 @@ export class StateStore {
     // Tool calls older than the oldest surviving turn have nothing to attach to.
     const oldest = this.state.transcript[0]?.turn;
     if (oldest === undefined) return;
+    if (this.state.replayAttachments) {
+      for (const turn of Object.keys(this.state.replayAttachments))
+        if (Number(turn) < oldest) delete this.state.replayAttachments[turn];
+    }
     for (const [id, call] of Object.entries(this.state.toolCalls)) {
       if (call.turn < oldest) delete this.state.toolCalls[id];
     }

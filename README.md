@@ -404,10 +404,17 @@ from the image after transport compression. Files use compact reference
 cards. Preview data and acknowledged-turn metadata are kept separately
 from the transcript and ACP payload, in a private bounded cache under
 the Herdr app home. Atomic per-turn records survive view reloads and
-reconnections to the same bridge. The cache expires
-after seven days or when it reaches its size/count limits; removed draft
-previews are discarded. Native session replay into a new bridge does not
-reconstruct these local previews; the existing text summary remains.
+reconnections to the same bridge. The cache expires after seven days
+or when it reaches its size/count limits; removed draft previews are discarded.
+
+On native session resume, the new bridge reconstructs attachment cards
+from the actual historical ACP image and resource-link blocks (including
+Codex ACP's historical inline image/file wrappers). It generates bounded
+local raster copies after loading, without retaining media bytes in the
+transcript or matching old turn numbers. The optional reconstruction
+prepares at most 32 recent images within a 32 MiB input budget and a
+20-second worker window; older or unavailable images keep their names.
+If an adapter omits media, the existing text summary remains.
 If preview generation is unavailable, the filename stays visible and the
 attachment can still be sent. Text paste retains its usual
 undo behavior. Wayland uses the system data-control protocol; X11 uses a

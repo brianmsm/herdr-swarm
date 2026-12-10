@@ -113,14 +113,34 @@ export async function createPreview(appHome: string, file: string): Promise<stri
   } finally {
     await h.close();
   }
+  return createPreviewBytes(appHome, bytes, mime);
+}
+
+/** Media supplied by native replay is already an exact bounded byte snapshot.
+ * Use the same private raster worker as the composer. */
+export async function createPreviewBytes(
+  appHome: string,
+  bytes: Buffer,
+  mime: ImageMime,
+  timeout = 12000,
+): Promise<string | null> {
+  if (!bytes.length || bytes.length > MAX_IMAGE_INPUT_BYTES || !imageMatches(bytes, mime))
+    return null;
+  const ext = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+  }[mime];
+  if (!ext) return null;
   const dir = await root(appHome);
   await prune(dir, true);
   const dest = await mkdtemp(path.join(dir, "preview-"));
   let ready = false;
   try {
-    const source = path.join(dest, "input" + path.extname(file).toLowerCase());
+    const source = path.join(dest, "input" + ext);
     await writeFile(source, bytes, { flag: "wx", mode: 0o600 });
-    await runNativeWorker("normalize.mjs", [source, dest, "1048576", "preview"], 12000);
+    await runNativeWorker("normalize.mjs", [source, dest, "1048576", "preview"], timeout);
     await rm(source, { force: true });
     for (const [name, max] of [
       ["thumb.png", 192 * 1024],

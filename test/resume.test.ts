@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdirSync, existsSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -99,6 +99,64 @@ describe("native ACP history", () => {
     c.end();
     await bridge.exited;
   });
+
+  it("restores native media with compact user rows even when no preview runtime is available", async () => {
+    const appHome = path.join(sb.dir, "isolated-app");
+    // No app directory: raster generation is optional and cannot fail Resume.
+    bridge = await startBridge(sb, ["--resume", "fake-session-1"], {
+      FAKE_REPLAY_MEDIA: "1",
+      HERDR_APP_HOME: appHome,
+    });
+    const { c } = await connectBridge(bridge);
+    const state = (await c.call("state")) as State;
+    expect(state.sessionId).toBe("fake-session-1");
+    expect(state.replayAttachments?.[1]).toMatchObject([
+      { name: "figure.png", kind: "image" },
+      { name: "report.pdf", kind: "file" },
+    ]);
+    expect(state.replayAttachments?.[2]).toMatchObject([{ name: "Image.png", kind: "image" }]);
+    expect(state.transcript.filter((e) => e.role === "user").map((e) => [e.turn, e.text])).toEqual([
+      [1, 'Restored prompt\n\nAttachments:\n- image: "figure.png"\n- file reference: "report.pdf"'],
+      [2, ""],
+    ]);
+    expect(JSON.stringify(state)).not.toContain("iVBORw0KGgo");
+    expect(existsSync(appHome)).toBe(false);
+    await c.call("close");
+    c.end();
+    await bridge.exited;
+  });
+
+  it.skipIf(!process.env.HERDR_SWARM_CLIPBOARD_NODE)(
+    "reconstructs bounded native raster previews in a new bridge",
+    async () => {
+      const appHome = path.join(sb.dir, "isolated-app");
+      mkdirSync(appHome);
+      bridge = await startBridge(sb, ["--resume", "fake-session-1"], {
+        FAKE_REPLAY_MEDIA: "1",
+        HERDR_APP_HOME: appHome,
+      });
+      const { c } = await connectBridge(bridge);
+      // Early clients receive notifications; late clients receive the same
+      // metadata in their snapshot. Exercise both, without a timing race.
+      let state = (await c.call("state")) as State;
+      for (const turn of [2, 1]) {
+        if (!state.replayAttachments?.[turn]?.[0]?.preview)
+          await c.notification("replay.attachments", (p: { turn: number }) => p.turn === turn);
+        state = (await c.call("state")) as State;
+      }
+      const ids = [1, 2].map((n) => state.replayAttachments?.[n]?.[0]?.preview);
+      for (const id of ids) {
+        expect(id).toMatch(/^preview-/);
+        expect(existsSync(path.join(appHome, ".swarm-previews", id!, "thumb.png"))).toBe(true);
+      }
+      expect(state.replayPreviewHome).toBe(appHome);
+      expect(JSON.stringify(state)).not.toContain("iVBORw0KGgo");
+      await c.call("close");
+      c.end();
+      await bridge.exited;
+    },
+    20000,
+  );
 
   it("refuses a second resume and releases the lock on graceful close", async () => {
     bridge = await startBridge(sb, ["--resume", "fake-session-1", "--permissions", "parent"]);

@@ -102,6 +102,8 @@
   end to end: a git checkout with the GSD marker, a stand-in
   `gsd-tools.cjs` in the sandbox home, `inputBoxArgv` as the member.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`, `util`: unit suites.
+- `replay-media.test.ts`: typed media and Codex historical wrappers, ordered
+  summary names, bounds and image-only rows; resume tests cover the bridge.
 - `preview-ledger.test.ts`: durable per-turn records, concurrent writes, bridge
   identity isolation, metadata-only persistence, expiry and path safety.
 - `attachment-preview.test.ts`: bridge-incarnation turn association,

@@ -8,7 +8,7 @@ export const PREVIEW_ROOT=".swarm-previews";
 export function validPreview(id){return typeof id==="string" && /^preview-[A-Za-z0-9]{6}$/.test(id);}
 /** @param {string} id @param {boolean} [large] */
 export function previewAsset(id,large=false){return validPreview(id)?PREVIEW_ROOT+"/"+id+"/"+(large?"detail.png":"thumb.png"):null;}
-/** @param {unknown} value */
+/** @param {unknown} value @returns {value is Attachment[]} */
 export function validAttachments(value){
   return Array.isArray(value) && value.length>0 && value.length<=8 && value.every(a=>
     a && typeof a.name==="string" && a.name.length>0 && a.name.length<=4096 &&

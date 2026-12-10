@@ -153,6 +153,41 @@ const app = agent({ name: "fake-agent" })
         process.env.FAKE_RECORD_FILE,
         JSON.stringify({ method: "load", ...params }, null, 2),
       );
+    if (process.env.FAKE_REPLAY_MEDIA === "1") {
+      const data =
+        "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGMQcTsBRwzEcQDMQxIhmSO6JgAAAABJRU5ErkJggg==";
+      await update(client, {
+        sessionUpdate: "user_message_chunk",
+        content: {
+          type: "text",
+          text: 'Restored prompt\n\nAttachments:\n- image: "figure.png"\n- file reference: "report.pdf"',
+        },
+      });
+      await update(client, {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "image", mimeType: "image/png", data },
+      });
+      await update(client, {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "resource_link", uri: "file:///no-such-report.pdf", name: "report.pdf" },
+      });
+      await update(client, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Historical response." },
+      });
+      await update(client, {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "image", mimeType: "image/png", data },
+      });
+      await update(client, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Image-only response." },
+      });
+      return {
+        modes: { currentModeId: mode, availableModes: MODES },
+        configOptions: configOptions(),
+      };
+    }
     await update(client, {
       sessionUpdate: "user_message_chunk",
       content: { type: "text", text: "historical " },

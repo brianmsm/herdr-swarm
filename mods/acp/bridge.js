@@ -80,6 +80,8 @@ import { Buffer } from "buffer";
  * The bridge's merged snapshot, so a late client sees everything.
  * @typedef {object} State
  * @property {{ image: boolean, maxFiles: number, maxImageBytes: number, maxTotalImageBytes: number }} [fileAttachments]
+ * @property {Record<string,import("./attachments.js").Attachment[]>} [replayAttachments]
+ * @property {string} [replayPreviewHome]
  * @property {Status} status
  * @property {string | null} sessionId
  * @property {number} turn the last turn number started
@@ -448,6 +450,10 @@ export class Model {
         s.lastStopReason = n.stopReason ?? null;
         return true;
       }
+      case "replay.attachments":
+        if(typeof p.turn!=="number" || !Array.isArray(p.files))return false;
+        (s.replayAttachments??={})[p.turn]=/** @type {import("./attachments.js").Attachment[]} */(p.files);
+        return true;
       case "file_attachments":
         s.fileAttachments = /** @type {NonNullable<State["fileAttachments"]>} */ (/** @type {unknown} */ (p));
         return true;

@@ -25,7 +25,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, EditorState, Editor, Popover, Scrollbar, ScrollHandle } from "gpui-base";
 import { terminals, focused, panes, spaces, theme, props, hc, exec, home, readTextFile, shared, setShared, nextCommand, settings, run, pickFiles, appHome, openOverlay } from "herdr";
 import { basename } from "path";
-import { previewAsset, validPreview, readSent, displayAttachmentText } from "./attachments.js";
+import { previewAsset, validPreview, validAttachments, readSent, displayAttachmentText } from "./attachments.js";
 /** @typedef {import("./attachments.js").Attachment} Attachment */
 import { Connection, Model, textOf, diffLines, eventSummary, configOption, hcTrouble, noTunnel } from "./bridge.js";
 import { historyWindow, historyStep, historyEdge, nearHistoryEdge, historyReveal, briefTitle, detailPages, detailSlice, LARGE_MESSAGE } from "./history.js";
@@ -738,7 +738,14 @@ export default class Acp extends View {
         const notes = await conn.read();
         if (notes === null || gen !== this.gen) return;
         let changed = false;
-        for (const n of notes) changed = this.model.apply(n.method, n.params) || changed;
+        for (const n of notes) {
+          changed = this.model.apply(n.method, n.params) || changed;
+          if(n.method==="session.loaded")this.restoreSentAttachments(cx);
+          if(n.method==="replay.attachments" && !machineOf(this.address) && this.model.state.replayPreviewHome===appHome()){
+            const files=n.params.files;
+            if(validAttachments(files))for(const f of files)if(validPreview(f.preview))this.availablePreviews.add(f.preview);
+          }
+        }
         if (changed) {
           this.refreshDetail();
           cx.notify();
@@ -1821,7 +1828,9 @@ export default class Acp extends View {
     if (item.kind === "user") {
       const match=/^acp-(\d+)-\d+$/.exec(item.key??"");
       const turn=match?Number(match[1]):0;
-      const attachments=this.model.byTurn.get(turn)?.items.find(i=>i.kind==="user")===item?this.sentAttachments.get(turn):null;
+      const replay=s.replayAttachments?.[turn];
+      const nativeFiles=validAttachments(replay)?replay.map(f=>!machineOf(this.address) && s.replayPreviewHome===appHome()?f:{...f,preview:undefined}):undefined;
+      const attachments=this.model.byTurn.get(turn)?.items.find(i=>i.kind==="user")===item?(this.sentAttachments.get(turn)??nativeFiles):null;
       const text=attachments?displayAttachmentText(item.text,attachments):item.text;
       return h_flex().justify_end().child(v_flex().max_w("85%").px(10).py(6).gap(6).rounded(8).bg(t.raised).text_color(t.foreground)
         .when(Boolean(text),el=>el.child(div().child(text)))

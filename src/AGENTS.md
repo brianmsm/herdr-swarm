@@ -23,6 +23,8 @@
   handled events held as notes, `due()`), and, when
   it exits, the interrupt and release of adopted members and the removal
   of its own role label (`leave`, started by `beginClose`).
+- `replay-media.ts`: native user-media replay, exact Codex historical wrapper
+  recognition, bounded raster preparation queue and compact display metadata.
 - `attachment-preview.ts`, `preview-ledger.ts`: bounded private raster
   copies and atomic acknowledged-turn display metadata for local previews;
   separate from ACP payloads and keyed to the exact bridge incarnation.

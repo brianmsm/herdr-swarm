@@ -27,7 +27,9 @@ import { Caps, nextFor } from "./gsd/next.ts";
 import { TerminalManager, readTextFile, writeTextFile } from "./handlers.ts";
 import { hcLabel, hcPath } from "./hc.ts";
 import { oscClear, oscReport, ptySafe, type Status } from "./osc.ts";
-import { tokenFile } from "./paths.ts";
+import { tokenFile, homeDir } from "./paths.ts";
+import { createPreviewBytes } from "./attachment-preview.ts";
+import { ReplayMedia, replayAppHome } from "./replay-media.ts";
 import { findCommand, resolveAgent, type AgentEntry } from "./registry.ts";
 import { ERASE_LINE, MarkdownStream, STYLE, styled } from "./render.ts";
 import { RingBuffer } from "./ring.ts";
@@ -110,6 +112,8 @@ const MCP_ENV_KEYS = [
   "HERDR_SWARM_CONFIG",
   "HERDR_SWARM_REMOTES",
   "HERDR_SWARM_ORIGIN",
+  "HERDR_SWARM_CLIPBOARD_NODE",
+  "HERDR_APP_HOME",
   "XDG_CONFIG_HOME",
 ];
 
@@ -203,6 +207,7 @@ export class Bridge {
   private supportsClose = false;
   private replaying = false;
   private replayUser = false;
+  private readonly replayMedia = new ReplayMedia();
   private supportsPromptImages = false;
   private port = 0;
 
@@ -343,6 +348,9 @@ export class Bridge {
     if (this.opts.resume) {
       // Replay is a completed historical snapshot, not an active prompt.
       this.server.broadcast("session.loaded", { state: this.snapshot() } satisfies SessionLoaded);
+      // Keep native load/initial painting independent of optional thumbnail
+      // decoding. The bounded worker publishes display metadata, not media.
+      void this.finishReplayPreviews();
       if (this.opts.task) {
         this.enqueue(this.opts.task, undefined, "task");
         return;
@@ -451,6 +459,11 @@ export class Bridge {
         this.replaying = false;
       }
       sessionId = this.opts.resume;
+      this.replayMedia.finish(this.store.state.transcript);
+      if (Object.keys(this.replayMedia.records).length) {
+        this.store.state.replayAttachments = this.replayMedia.records;
+        this.store.state.replayPreviewHome = replayAppHome(homeDir());
+      }
       this.nextTurn = this.store.state.turn + 1;
       // Input typed in the PTY before loading finished belongs after the replay.
       for (const queued of this.queue) queued.turn = this.nextTurn++;
@@ -583,6 +596,13 @@ export class Bridge {
       ) {
         this.replayUser = false;
       }
+      if (
+        update.sessionUpdate === "user_message_chunk" &&
+        this.replayMedia.capture(this.store.state.turn, update.content, this.app === "codex-acp")
+      ) {
+        this.store.ensureReplayUser(this.store.state.turn);
+        return;
+      }
       this.store.apply(update, this.store.state.turn);
       return;
     }
@@ -600,6 +620,30 @@ export class Bridge {
     if (printed === null) return;
     if (update.sessionUpdate === "agent_message_chunk") this.say(printed);
     else this.line(printed, STYLE.dim);
+  }
+
+  /** Optional, bounded native replay derivatives; never read resource paths.
+   * Work is off the UI thread, newest first, and stops if the bridge closes. */
+  private async finishReplayPreviews(): Promise<void> {
+    const jobs = this.replayMedia.takeJobs();
+    const home = this.store.state.replayPreviewHome;
+    if (!home) return;
+    const deadline = Date.now() + 20000;
+    for (const job of jobs) {
+      if (this.closing || Date.now() >= deadline) break;
+      const files = this.store.state.replayAttachments?.[job.turn];
+      if (!files?.[job.index]) continue;
+      const preview = await createPreviewBytes(
+        home,
+        job.bytes,
+        job.mime,
+        Math.min(3000, Math.max(1, deadline - Date.now())),
+      ).catch(() => null);
+      if (!preview || this.closing || this.store.state.replayAttachments?.[job.turn] !== files)
+        continue;
+      files[job.index]!.preview = preview;
+      this.server.broadcast("replay.attachments", { turn: job.turn, files });
+    }
   }
 
   private async onPermission(

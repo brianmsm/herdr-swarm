@@ -107,6 +107,21 @@ Result: `null`. A client that hears nothing after it takes the connection
 as dead and connects again. A bridge from before `ping` answers with
 `-32601`, which is an answer too.
 
+### Native replay attachment metadata
+
+On session load, a bridge may include optional `replayAttachments` in the
+snapshot, mapping the new replay turn number to compact ordered display
+records (`name`, `kind`, optional `bytes` and `preview`). These are derived
+from actual historical user media, not inferred from old turn numbers.
+Codex ACP's standalone historical inline image data-URL and file wrappers
+are recognized in addition to native ACP image/resource-link blocks.
+`replayPreviewHome` identifies the local Herdr asset home; remote or different
+app-home panes do not use these asset IDs. Once load completes, the bridge
+may publish `replay.attachments {turn,files}` as bounded private thumbnails
+become ready. Binary image payloads are not included in this display
+metadata or the replay transcript. Missing media or decoder support does
+not prevent native session load.
+
 ### `prompt {text, images?, files?}`
 
 Queues a user turn. `images`: `[{mimeType, data(base64)}]`, optional.

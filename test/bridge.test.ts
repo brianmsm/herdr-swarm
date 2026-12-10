@@ -645,6 +645,8 @@ describe("bridge", () => {
       HERDR_SWARM_CONFIG: "/cfg/agents.json",
       HERDR_SWARM_REMOTES: "/cfg/remotes.json",
       HERDR_SWARM_ORIGIN: "studio",
+      HERDR_SWARM_CLIPBOARD_NODE: "/opt/node26/bin/node",
+      HERDR_APP_HOME: "/cfg/herdr-app",
       XDG_CONFIG_HOME: "/xdg",
       OTHER: "ignored",
     });
@@ -661,6 +663,8 @@ describe("bridge", () => {
       { name: "HERDR_SWARM_CONFIG", value: "/cfg/agents.json" },
       { name: "HERDR_SWARM_REMOTES", value: "/cfg/remotes.json" },
       { name: "HERDR_SWARM_ORIGIN", value: "studio" },
+      { name: "HERDR_SWARM_CLIPBOARD_NODE", value: "/opt/node26/bin/node" },
+      { name: "HERDR_APP_HOME", value: "/cfg/herdr-app" },
       { name: "XDG_CONFIG_HOME", value: "/xdg" },
       { name: "HERDR_SWARM_PARENT_PORT", value: "4321" },
     ]);
@@ -725,6 +729,8 @@ describe("bridge", () => {
       HC_TERMINAL_SOCKET: "/tmp/hc.sock",
       HC_SCOPE: "local",
       XDG_CONFIG_HOME: "",
+      HERDR_SWARM_CLIPBOARD_NODE: "/opt/node26/bin/node",
+      HERDR_APP_HOME: path.join(sb.dir, "isolated-app"),
     });
     const { c } = await connectBridge(bridge);
     const session = recorded(record);
@@ -742,6 +748,8 @@ describe("bridge", () => {
         "HC_SCOPE",
         "HC_TERMINAL_SOCKET",
         "HERDR_SWARM_CONFIG",
+        "HERDR_SWARM_CLIPBOARD_NODE",
+        "HERDR_APP_HOME",
         "HERDR_SWARM_PARENT_PORT",
         "HOME",
         "PATH",
@@ -751,6 +759,8 @@ describe("bridge", () => {
       HC_SCOPE: "local",
       HOME: sb.home,
       HERDR_SWARM_CONFIG: sb.config,
+      HERDR_SWARM_CLIPBOARD_NODE: "/opt/node26/bin/node",
+      HERDR_APP_HOME: path.join(sb.dir, "isolated-app"),
       HERDR_SWARM_PARENT_PORT: String(bridge.port),
     });
     expect(env.PATH!.split(path.delimiter)).toContain(path.dirname(process.execPath));
