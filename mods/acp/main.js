@@ -624,8 +624,19 @@ export default class Acp extends View {
           if (gen !== this.gen) throw new Error("restarted");
           this.bridge = r?.bridge ?? null;
           if (this.bridge?.agent) this.agent = this.bridge.agent;
+          const prevSession = this.model.state.sessionId;
           this.model.reset(r?.state ?? {});
-          this.refreshDetail();
+          this.historyHeights.clear();
+          this.cancelHistoryCheck();
+          if (prevSession && prevSession !== this.model.state.sessionId) {
+            this.open.clear();
+            this.releaseDetail();
+            this.latestHistory();
+          } else if (this.detail?.kind === "message") {
+            this.releaseDetail();
+          } else {
+            this.refreshDetail();
+          }
           this.phase = "connected";
           this.error = null;
           tries = 0;
@@ -1402,8 +1413,8 @@ export default class Acp extends View {
    * @param {State} s
    */
   item(t, item, s) {
-    if (item.kind !== "tool" && item.text.length > LARGE_MESSAGE) return this.largeMessage(t,item);
     if (item.kind === "user" && item.source === "event") return this.eventCard(t, item);
+    if (item.kind !== "tool" && item.text.length > LARGE_MESSAGE) return this.largeMessage(t,item);
     if (item.kind === "user") {
       return h_flex()
         .justify_end()
@@ -1505,7 +1516,11 @@ export default class Acp extends View {
 
   /** Read the last completed native layout, not a guessed scroll position. */
   historyGeometry() {
-    return { y: this.scroll.offset().y, viewport: this.scroll.viewport_size().height, content: this.scroll.content_size().height };
+    const s = /** @type {ScrollHandle & { offset?: () => { y: number }, viewport_size?: () => { height: number }, content_size?: () => { height: number } }} */ (this.scroll);
+    if (typeof s.offset !== "function" || typeof s.viewport_size !== "function" || typeof s.content_size !== "function") {
+      return { y: NaN, viewport: 0, content: 0 };
+    }
+    return { y: s.offset().y, viewport: s.viewport_size().height, content: s.content_size().height };
   }
 
   /** @param {"earlier"|"later"} direction @param {Context} cx */
@@ -1576,6 +1591,14 @@ export default class Acp extends View {
       return div().flex_1().min_h(0).p(18).text_color(t.dim).child(hint);
     }
     const page = historyWindow(rows, this.follow ? null : this.historyAnchor);
+    if (
+      !this.follow &&
+      this.historyAnchor &&
+      page.endKey !== this.historyAnchor &&
+      !rows.some(r => r.key === this.historyAnchor)
+    ) {
+      this.historyAnchor = page.endKey;
+    }
     const reveal = this.historyReveal ? page.rows.findIndex(r=>r.key===this.historyReveal) : -1;
     // Direct children: start pad, each mixed-height row, end marker.
     // The native handle can reveal a child but cannot set a pixel offset.

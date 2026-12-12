@@ -56,7 +56,15 @@ export function historyStep(rows, endKey, direction) {
     : Math.min(current.total, current.end + step);
   let target = end - 1;
   while (target > 0 && !stable(rows[target])) target--;
-  return historyWindow(rows, rows[target]?.key ?? null);
+  let next = historyWindow(rows, rows[target]?.key ?? null);
+  if (direction === "earlier" && current.start > 0) {
+    while (target > 0 && next.start >= current.start) {
+      target--;
+      while (target > 0 && !stable(rows[target])) target--;
+      next = historyWindow(rows, rows[target]?.key ?? null);
+    }
+  }
+  return next;
 }
 
 /**
@@ -106,7 +114,7 @@ export function historyReveal(previous, next, heights, geometry, direction) {
   const keys = new Set(next.rows.map(r => r.key));
   const common = previous.rows.filter(r => keys.has(r.key) && stable(r));
   if (!common.length) return null;
-  const fallback = direction === "earlier" ? common.at(-1)?.key : common[0]?.key;
+  const fallback = direction === "earlier" ? common[0]?.key : common.at(-1)?.key;
   const measured = previous.rows.map(r => heights.get(r.key));
   if (measured.some(h => h == null || !Number.isFinite(h) || h <= 0)) return fallback ?? null;
   const total = measured.reduce((sum,h) => sum + (h ?? 0), 0);

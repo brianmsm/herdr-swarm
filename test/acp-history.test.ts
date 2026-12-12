@@ -115,6 +115,26 @@ describe("bounded ACP history", () => {
     expect(historyStep(rows, previous.endKey, "earlier").start).toBe(0);
   });
 
+  it("reaches row 0 even when exactly 64 stable rows are followed by transient rows", () => {
+    for (const tail of [
+      [{ key: "spinner", kind: "working" }],
+      [
+        { key: "plan", kind: "plan" },
+        { key: "spinner", kind: "working" },
+      ],
+    ]) {
+      const rows = [...rowsOf(limit), ...tail];
+      const initial = historyWindow(rows);
+      expect(initial.start).toBe(tail.length);
+      const earlier = historyStep(rows, initial.endKey, "earlier");
+      expect(earlier.start).toBe(0);
+      expect(earlier.rows[0]?.key).toBe("row-0");
+      const later = historyStep(rows, earlier.endKey, "later");
+      expect(later.end).toBe(rows.length);
+      expect(later.rows.at(-1)?.key).toBe("spinner");
+    }
+  });
+
   it("recovers an evicted anchor without inventing or losing retained rows", () => {
     const rows = rowsOf(500);
     const frozen = historyWindow(rows, "row-99");
@@ -185,14 +205,24 @@ describe("automatic history scrolling", () => {
     ).toBe("row-171");
   });
 
-  it("uses a retained overlap row when measurements are missing or stale", () => {
+  it("uses the adjacent retained overlap boundary row when measurements are missing or stale", () => {
     const rows = rowsOf(200);
     const p = historyWindow(rows);
     const prev = historyStep(rows, p.endKey, "earlier");
     const g = { y: 0, viewport: 500, content: 2572 };
-    expect(history.historyReveal(p, prev, new Map(), g, "earlier")).toBe("row-183");
+    expect(history.historyReveal(p, prev, new Map(), g, "earlier")).toBe("row-136");
     expect(
       history.historyReveal(p, prev, new Map(p.rows.map((r) => [r.key, 1])), g, "earlier"),
+    ).toBe("row-136");
+    const back = historyStep(rows, prev.endKey, "later");
+    expect(
+      history.historyReveal(
+        prev,
+        back,
+        new Map(),
+        { y: 2072, viewport: 500, content: 2572 },
+        "later",
+      ),
     ).toBe("row-183");
     expect(
       history.historyReveal(p, historyWindow(rows, "row-63"), new Map(), g, "earlier"),

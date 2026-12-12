@@ -383,7 +383,8 @@ histories the pane draws at most 64 items at once; scroll near either end
 with the wheel or trackpad to reveal earlier or later items automatically.
 Scrolling back stops following new messages, so you can read while the
 agent writes. **Latest ↓**, or sending a prompt, returns to the live tail.
-This needs Herdr 0.1.16 or later.
+Following needs Herdr 0.1.16 or later; automatic history paging on scroll
+needs Herdr 0.1.21 or later.
 
 Tool cards show a short title and status. Click to inspect the command,
 text output or diff; **Copy full** copies the selected section. Very long
