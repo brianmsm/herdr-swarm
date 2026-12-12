@@ -10,7 +10,10 @@
 // pending → in_progress → completed with a small diff, a command tool call
 // with text output, then `turn.end end_turn`. With `--permissions parent` the
 // edit asks for permission first (all four option kinds) and waits.
-// `--pace 2` runs the turn at half speed.
+// `--pace 2` runs the turn at half speed. A prompt that says "background" is
+// followed, two seconds after its turn, by a turn of the agent's own
+// (`source: "agent"`, no prompt), as Claude Code goes on by itself when a
+// background task it started ends.
 // `--resume ID` simulates ACP history replay: sends one session.loaded snapshot
 // after startup, with that session ID and a canned historical turn.
 //
@@ -253,7 +256,7 @@ async function runTurn(turn, given, source) {
   state.plan = null;
   const text = source === "event" ? takeEvents(turn) : given;
   state.transcript.push({ turn, role: "user", text, source });
-  out(source === "stdin" ? "\n" : `\n> ${text}\n\n`);
+  out(source === "stdin" ? "\n" : source === "agent" ? "\n(continues on its own)\n\n" : `\n> ${text}\n\n`);
   notify("turn.start", { turn, text, source });
   report("working");
   const reason = await script(turn, text, source);
@@ -263,6 +266,7 @@ async function runTurn(turn, given, source) {
   // Nothing follows `exit` and `state=clear`.
   if (exiting) return;
   notify("turn.end", { turn, stopReason: reason });
+  if (source !== "agent" && /background/i.test(text ?? "")) setTimeout(() => void ownTurn(), 2000 * pace);
   if (queue.length) return;
   if (!shepherd) return report("done");
   if (stopDue) {
@@ -271,6 +275,14 @@ async function runTurn(turn, given, source) {
   }
   // Held events start their own turn at once; else the status rule.
   if (!flush()) settle(true);
+}
+
+// A turn of the agent's own: no prompt, and nothing queued for it. A turn that
+// runs then has the floor, as with the bridge, which waits for it to end.
+async function ownTurn() {
+  if (state.running || exiting) return;
+  await runTurn(++nextTurn, "", "agent");
+  if (queue.length) void runQueue();
 }
 
 function pieces(text, n) {
@@ -292,6 +304,13 @@ async function script(turn, text, source) {
     if (await step(400)) return "cancelled";
     update(chunk("agent", `Noted ${n} event${n === 1 ? "" : "s"}; nothing for me to do until the others report.`));
     if (await step(600)) return "cancelled";
+    return "end_turn";
+  }
+  if (source === "agent") {
+    for (const piece of pieces("The background check finished: all 42 tests pass, so the change is ready.", 4)) {
+      update(chunk("agent", piece));
+      if (await step(250)) return "cancelled";
+    }
     return "end_turn";
   }
   if (text.startsWith("/")) {

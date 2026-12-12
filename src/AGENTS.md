@@ -9,8 +9,9 @@
   `triage-eval` over `gsd/corpus.ts`.
 - `sessions.ts`: one-shot native ACP session listing, local resume lock and live-session guard.
 - `bridge.ts`: `run`, one process per agent: spawns the adapter, the ACP
-  client, the turn queue, permissions, PTY stdin/stdout, signals, exit
-  paths, and the MCP server it injects into the session. The agent's
+  client, the turn queue and the turns the agent runs by itself
+  (`beginAgentTurn`, `source: "agent"`), permissions, PTY stdin/stdout,
+  signals, exit paths, and the MCP server it injects into the session. The agent's
   config options: `State.config` from `session/new`, `--model` and
   `--effort` set before the session is published (`startOption`),
   `config.set`, and the record of what the agent offers (`writeAgentCache`).
@@ -147,7 +148,7 @@
   `render.ts` import `width.ts` only, `handlers.ts` `ring.ts` only. `bridge.ts` reaches `swarm.ts` only through
   `shepherd.ts`, for its members, and, under `--golden`, through
   `gsd/golden.ts`; `swarm.ts` takes types only from `bridge.ts`
-  and `shepherd.ts`, and from `state.ts` types and the pure `toolCallLine`;
+  and `shepherd.ts`, and from `state.ts` types, the pure `toolCallLine` and `AGENT_TURN_LINE`;
   `state.ts` takes types from `shepherd.ts`, and `decodeTail` from `ring.ts`. `agents.ts` uses
   `registry.ts`, `paths.ts` and `state.ts`; `bridge.ts` and `mcp.ts` use it.
   `gsd/*` imports nothing local outside `gsd/` except `hc.ts` types and `util.ts`, but

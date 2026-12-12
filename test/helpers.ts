@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -170,17 +170,65 @@ export interface RunningBridge {
   exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
 }
 
-/** Start `herdr-swarm run <agent>` (default `fake`) from source and wait for its port. */
+/**
+ * Runs its arguments on a pseudo-terminal of 100 columns and copies the terminal's output to
+ * stdout and stdin to the terminal: `python3 -c PTY <argv...>`. The program sees a real
+ * terminal, as in Herdr; stdout gets its bytes with the terminal's `\r\n` line ends. When its
+ * stdin closes it ends the program with SIGTERM, and exits once the program has: a test that
+ * is through, or gone, closes it.
+ * A signal to the wrapper may not reach it: on macOS `python3` can be a launcher that runs
+ * the interpreter as a process of its own.
+ */
+export const PTY = `
+import fcntl, os, pty, select, signal, struct, sys, termios
+pid, fd = pty.fork()
+if pid == 0:
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+    os.execvp(sys.argv[1], sys.argv[1:])
+watch = [fd, 0]
+while True:
+    ready = select.select(watch, [], [])[0]
+    if fd in ready:
+        try:
+            data = os.read(fd, 65536)
+        except OSError:
+            break
+        if not data:
+            break
+        os.write(1, data)
+    if 0 in ready:
+        data = os.read(0, 65536)
+        if data:
+            os.write(fd, data)
+        else:
+            # Still read the terminal: the program may write as it ends.
+            watch.remove(0)
+            os.kill(pid, signal.SIGTERM)
+os._exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) & 0xFF)
+`;
+
+/**
+ * Start `herdr-swarm run <agent>` (default `fake`) from source and wait for its port. With
+ * `tty`, on a pseudo-terminal (`PTY`): the bridge styles and wraps the agent's text and shows
+ * its prompt mark.
+ */
 export async function startBridge(
   sb: Sandbox,
   args: string[] = [],
   env: NodeJS.ProcessEnv = {},
   agent = "fake",
+  tty = false,
 ): Promise<RunningBridge> {
-  const child = spawn(process.execPath, [CLI, "run", agent, "--cwd", sb.work, ...args], {
-    env: { ...sb.env, ...env },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  const argv = [process.execPath, CLI, "run", agent, "--cwd", sb.work, ...args];
+  const child = tty
+    ? spawn("python3", ["-c", PTY, ...argv], {
+        env: { ...sb.env, ...env },
+        stdio: ["pipe", "pipe", "pipe"],
+      })
+    : spawn(argv[0]!, argv.slice(1), {
+        env: { ...sb.env, ...env },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
   let out = "";
   let err = "";
   child.stdout!.setEncoding("utf8");
@@ -193,7 +241,9 @@ export async function startBridge(
   const port = await new Promise<number>((resolve, reject) => {
     const started = Date.now();
     const tick = (): void => {
-      const m = /port (\d+)\n/.exec(out);
+      // On a terminal the line is styled and ends in `\r\n`.
+      // eslint-disable-next-line no-control-regex
+      const m = /port (\d+)(?:\u001b\[0m)?\r?\n/.exec(out);
       if (m) return resolve(Number(m[1]));
       if (child.exitCode !== null) return reject(new Error(`bridge exited early: ${err}`));
       if (Date.now() - started > 10_000)
@@ -204,7 +254,10 @@ export async function startBridge(
   });
   let token = "";
   try {
-    token = readFileSync(path.join(sb.home, ".herdr", "swarm", `${child.pid}.token`), "utf8");
+    // On a pseudo-terminal the bridge is the wrapper's child, with a pid of its own.
+    const dir = path.join(sb.home, ".herdr", "swarm");
+    const file = tty ? readdirSync(dir).find((f) => f.endsWith(".token")) : `${child.pid}.token`;
+    token = readFileSync(path.join(dir, file ?? ""), "utf8");
   } catch {
     /* a bridge whose agent failed at once has already exited and removed it */
   }

@@ -39,6 +39,7 @@ import {
 import type { Adopted } from "./shepherd.ts";
 import { buildSpawnArgs, buildTemplateArgs, requireFolder, type HcRunOptions } from "./spawn.ts";
 import {
+  AGENT_TURN_LINE,
   findConfigOption,
   toolCallLine,
   type ConfigOption,
@@ -1660,8 +1661,10 @@ export async function read(
 export const TURN_TEXT_CAP = 1_000_000;
 
 /**
- * The agent text of a terminal's last turn, without `reply`'s cap: a bridge's
- * transcript entries for that turn, or the screen of any other terminal.
+ * The agent text of a terminal's last ended turn, without `reply`'s cap: a bridge's
+ * transcript entries for that turn, or the screen of any other terminal. Ended: a turn
+ * that starts while the caller fetches (a prompt, or one the agent runs by itself) does
+ * not take the place of the one whose end it heard of.
  */
 export async function lastAgentText(terminal: string, maxChars = TURN_TEXT_CAP): Promise<string> {
   const info = await hcGet(terminal);
@@ -1672,7 +1675,7 @@ export async function lastAgentText(terminal: string, maxChars = TURN_TEXT_CAP):
       if (remote !== NO_SWARM) return remote.text;
     } else {
       const state = (await withBridge(info, (c) => c.request("state"))) as State;
-      return capTail(agentText(state, state.turn), maxChars);
+      return capTail(agentText(state, lastEndedTurn(state)), maxChars);
     }
   }
   return readScreen(terminal, maxChars);
@@ -1702,7 +1705,7 @@ export function formatTranscript(state: State, turns = 1, maxChars = DEFAULT_REA
     }
     switch (entry.role) {
       case "user":
-        lines.push(`> ${entry.text}`);
+        lines.push(entry.source === "agent" ? AGENT_TURN_LINE : `> ${entry.text}`);
         break;
       case "agent":
         lines.push(entry.text);
@@ -1720,6 +1723,14 @@ export function formatTranscript(state: State, turns = 1, maxChars = DEFAULT_REA
     lines.push("", `-- ${state.lastStopReason} --`);
   }
   return capTail(lines.join("\n"), maxChars);
+}
+
+/** The turn that ended last: the latest, or while one runs, the latest before it. */
+function lastEndedTurn(state: State): number {
+  if (!state.running) return state.turn;
+  let turn = 0;
+  for (const e of state.transcript) if (e.turn < state.turn && e.turn > turn) turn = e.turn;
+  return turn;
 }
 
 function agentText(state: State, turn: number): string {

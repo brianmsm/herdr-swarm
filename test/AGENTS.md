@@ -5,7 +5,9 @@
 - `helpers.ts`: `makeSandbox` (temp `HOME`, work dir, a registry file whose
   agent `fake` is the fake agent, every `HC_*` variable removed),
   `startBridge` and `connectBridge` (a real `herdr-swarm run` process and a
-  socket client), `TestClient`. `CLI` is `src/cli.ts`, or the built
+  socket client; `startBridge` with `tty` runs it on a pseudo-terminal
+  through Python's `pty`, `PTY`, for the styled output and the `❯` mark),
+  `TestClient`. `CLI` is `src/cli.ts`, or the built
   bundle with `HERDR_SWARM_TEST_BUNDLE=1` (CI sets it, after its Build
   step; run `script/build` first when setting it by hand).
 - `fake-agent.ts`: a scripted ACP agent over stdio. Its behaviour is set by
@@ -37,7 +39,8 @@
   members; with `--gsd`, a fake `GsdAdvisor`: `next`, `nextError`,
   `held` and the advance recorded in `Caps`.
 - `render.test.ts`: `MarkdownStream` alone: styles, links, wrap. The bridge
-  suites run on pipes, so they see the plain transcript.
+  suites run on pipes, so they see the plain transcript, except where
+  `startBridge` is given `tty`.
 - `resume.test.ts`: native list pagination, replay, continuation and duplicate/failed load guards.
 - `bridge.test.ts`: the bridge end to end over its socket and PTY, and
   its config options: `State.config`, `config.set`, `--model` and
@@ -80,6 +83,9 @@
 - `a2a-server.test.ts` (in-process daemon, SDK client over a real port),
   `a2a-client.test.ts` (against a scripted SDK server), `a2a-cli.test.ts`
   (`start`/`status`/`stop` under the fake hc).
+- `acp-history.test.ts`: the ACP pane's bounded history window, navigation
+  coverage and overlap, anchors under streaming/eviction and lossless text
+  paging (including UTF-16 boundaries), without a native window.
 - `mock-bridge.test.ts`: `tools/mock-bridge.mjs` as a process in the
   sandbox home, with and without `--shepherd`, and the shepherd mod's
   `Model` (`mods/shepherd/bridge.js`, imported at run time) folded from
@@ -106,6 +112,9 @@
 - `mods.test.ts`: the code the mods copy from each other (`Connection`,
   `call`, `configOption`, `labelShepherd`, `noTunnel`, `spinner.svg`) is the same in every copy. Also:
   `tools/mock-bridge.mjs` answers every method `src/bridge.ts` does.
+- `mod-transport.test.ts`: fragmented JSON-RPC, multi-megabyte responses,
+  split UTF-8, pending requests and socket close races, plus the ACP and
+  Shepherd watchdog schedule using the actual mod code and fake sockets.
 
 ## Conventions
 

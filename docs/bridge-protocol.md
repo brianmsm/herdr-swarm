@@ -111,14 +111,16 @@ as dead and connects again. A bridge from before `ping` answers with
 
 Queues a user turn. `images`: `[{mimeType, data(base64)}]`, optional.
 Result: `{turn: number}` at once. The turn runs when the agent is idle;
-turns run one at a time in order. `turn.start` and `turn.end` report
-progress.
+turns run one at a time in order, a turn of the agent's own (below)
+included. `turn.start` and `turn.end` report progress.
 
 ### `cancel`
 
 Sends `session/cancel` for the running turn and drops queued turns.
 Queued turns end with `stopReason` `cancelled`: their `turn.end` go out at
-once, in order, before the running turn's own `turn.end`. Result: `null`.
+once, in order, before the running turn's own `turn.end`. A turn of the
+agent's own has no prompt whose answer would end it: it ends `cancelled`
+at once. Result: `null`.
 
 ### `answer_permission {requestId, optionId}`
 
@@ -267,11 +269,34 @@ Sent whenever the number of waiting turns changes.
 ### `turn.start {turn, text, source}` / `turn.end {turn, stopReason}`
 
 `source` says where the prompt came from: `stdin` (the PTY), `socket` (a
-`prompt` request), `task` (`--task`) or `event` (a shepherd's batch of
-events; `text` is then the event prompt below).
+`prompt` request), `task` (`--task`), `event` (a shepherd's batch of
+events; `text` is then the event prompt below), or `agent`: no prompt,
+and `text` is `""` (a turn of the agent's own, below).
 
 `stopReason`: ACP's `end_turn|max_tokens|max_turn_requests|refusal|cancelled`,
 or `error`.
+
+#### A turn of the agent's own
+
+An agent can work with no prompt: Claude Code goes on by itself when a
+background task it started ends, and its adapter streams that outside any
+`session/prompt`. The bridge makes it a turn, so the status, the
+transcript, `wait` and a shepherd's events see it:
+
+- It starts with the first update that says the agent is at work while no
+  turn runs: `agent_message_chunk`, `agent_thought_chunk`, `plan`, or a
+  `tool_call` whose id is new. Not `usage_update`,
+  `available_commands_update`, mode, config or session info updates, nor
+  a `tool_call_update` of an earlier turn's call finishing in the
+  background. `turn.start` has `source: "agent"` and `text: ""`; the
+  status is `working`; the transcript gets a `user` entry with that text
+  and source.
+- It ends `end_turn` at a `usage_update` that has a `cost` (Claude's
+  adapter sends one at the end of every model cycle, its own ones
+  included), or once the agent has sent nothing for 30 s with no tool
+  call of this turn `pending` or `in_progress` and no permission request
+  open. Then `turn.end`, and the status, as for any turn.
+- Prompts and a shepherd's events that arrive meanwhile wait for it.
 
 ### `permission.request {requestId, toolCall, options}`
 

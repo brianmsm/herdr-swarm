@@ -445,6 +445,35 @@ describe("tools/mock-bridge.mjs", () => {
     c.end();
   });
 
+  it("follows a prompt about the background with a turn of its own, which the acp pane marks", async () => {
+    const mod = (await import(pathToFileURL(path.join(ROOT, "mods", "acp", "bridge.js")).href)) as {
+      Model: new () => AcpModel;
+    };
+    const { c, hello } = await startMock(["--pace", "0.05"]);
+    const live = new mod.Model();
+    live.reset(hello.state);
+    await c.call("prompt", { text: "run the tests in the background" });
+    const own = await c.notification("turn.start", (p: { source: string }) => p.source === "agent");
+    expect(own.params).toEqual({ turn: 2, text: "", source: "agent" });
+    const end = await c.notification("turn.end", (p: { turn: number }) => p.turn === 2);
+    expect(end.params).toEqual({ turn: 2, stopReason: "end_turn" });
+    const res = await c.request("state");
+    for (const m of c.received.slice(0, c.received.indexOf(res)))
+      if (m.method) live.apply(m.method, m.params);
+    const late = new mod.Model();
+    late.reset(res.result);
+    for (const model of [live, late]) {
+      const turn = model.turns.find((t) =>
+        t.items.some((i) => i.kind === "user" && i.source === "agent"),
+      )!;
+      expect(turn.items.filter((i) => i.kind === "user")).toEqual([
+        expect.objectContaining({ text: "", source: "agent" }),
+      ]);
+      expect(turn.items.some((i) => i.kind === "agent" && i.text?.includes("42 tests"))).toBe(true);
+    }
+    c.end();
+  });
+
   it("reads an event prompt's count and events for the card", async () => {
     const mod = (await import(pathToFileURL(path.join(ROOT, "mods", "acp", "bridge.js")).href)) as {
       eventSummary(text: unknown): { count: number; events: { type: string; terminal: string }[] };

@@ -107,6 +107,11 @@ One bridge per agent. `herdr-swarm run <agent>` is the ACP client. It:
   `HERDR_SWARM_PLAIN=1` or `NO_COLOR` keeps the plain text;
 - reports its status with OSC 7501, which is how hc and Herdr know the
   agent is working, done, or blocked on a permission;
+- treats work the agent does with no prompt as a turn of its own: Claude
+  Code goes on by itself when a background task it started ends. The
+  terminal shows `(continues on its own)` where a prompt would be, the
+  status is `working` until the reply ends, and a shepherd hears of its
+  end like any turn's;
 - serves a control socket on `127.0.0.1:<random port>` and writes the port
   to the `herdr.swarm.port` label on its terminal, with `herdr.swarm=acp`,
   `herdr.swarm.agent`, `herdr.swarm.permissions` and
@@ -378,9 +383,18 @@ the vendor's call.
   and `--effort`, answers `config.set` and records what it offers, so the
   chips and the dialog's selectors can be tried on it.
 
-The transcript runs oldest to newest and keeps its end in view. Scrolling
-back stops that, so you can read while the agent writes; **Latest ↓**, or
-sending a prompt, starts it again. This needs Herdr 0.1.16 or later.
+The transcript runs oldest to newest, keeping its end in view. For long
+histories the pane draws at most 64 items at once; scroll near either end
+with the wheel or trackpad to reveal earlier or later items automatically.
+Scrolling back stops following new messages, so you can read while the
+agent writes. **Latest ↓**, or sending a prompt, returns to the live tail.
+Following needs Herdr 0.1.16 or later; automatic history paging on scroll
+needs Herdr 0.1.21 or later.
+
+Tool cards show a short title and status. Click to inspect the command,
+text output or diff; **Copy full** copies the selected section. Very long
+messages open in the same paged read-only editor. The display limits do
+not change the retained bridge history.
 
 The message box of the agent pane and of the shepherd console wraps and
 grows with what you type, up to ten lines. Enter sends; Shift+Enter starts
@@ -661,7 +675,7 @@ herdr-swarm command t9 "/gsd-progress --next"
 `--json` prints the MCP tools' result shapes (`wait` with several
 terminals: `{results}`). Without it, `wait` prints the reply and a
 `-- terminal: reason, status --` line, `read` the text, `prompt` the turn.
-`read --agent` is the last turn's agent text alone. These are what the
+`read --agent` is the last ended turn's agent text alone. These are what the
 library runs on another machine through `hc exec --on` to drive a bridge
 there.
 
