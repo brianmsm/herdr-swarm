@@ -602,13 +602,18 @@ export default class Acp extends View {
           });
           if (gen !== this.gen) throw new Error("restarted");
           this.conn = conn;
+          /** @type {{ notes: import("./bridge.js").Note[] | null }} */
+          const early = { notes: [] };
           const hello = /** @type {Promise<Hello>} */ (conn.request("hello", { token, client: "herdr-acp" }));
-          const reading = this.pump(conn, cx, gen).catch(() => {});
+          const reading = this.pump(conn, cx, gen, early).catch(() => {});
           const r = await within(hello, HELLO_MS, cx, "hello");
           if (gen !== this.gen) throw new Error("restarted");
           this.bridge = r?.bridge ?? null;
           if (this.bridge?.agent) this.agent = this.bridge.agent;
           this.model.reset(r?.state ?? {});
+          const buffered = early.notes ?? [];
+          early.notes = null;
+          for (const n of buffered) this.model.apply(n.method, n.params);
           this.refreshEditors();
           this.phase = "connected";
           this.error = null;
@@ -672,12 +677,17 @@ export default class Acp extends View {
    * @param {Connection} conn
    * @param {AsyncContext} cx
    * @param {number} gen
+   * @param {{ notes: import("./bridge.js").Note[] | null }} [early]
    */
-  async pump(conn, cx, gen) {
+  async pump(conn, cx, gen, early) {
     try {
       for (;;) {
         const notes = await conn.read();
         if (notes === null || gen !== this.gen) return;
+        if (early?.notes) {
+          early.notes.push(...notes);
+          continue;
+        }
         let changed = false;
         for (const n of notes) changed = this.model.apply(n.method, n.params) || changed;
         if (changed) {

@@ -35,7 +35,9 @@ export class Connection {
   async open(port) {
     const sock = await connect("127.0.0.1", port);
     if (this.closed) {
-      sock.close();
+      try {
+        sock.close();
+      } catch {}
       throw new Error("connection closed");
     }
     this.sock = sock;

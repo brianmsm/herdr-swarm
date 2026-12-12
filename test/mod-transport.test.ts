@@ -155,13 +155,47 @@ describe("mod bridge transport", () => {
 
   it("closes a socket if connect completes after the connection was closed", async () => {
     let finish!: (socket: Socket) => void;
-    const close = vi.fn();
+    const close = vi.fn(() => {
+      throw new Error("socket already closed");
+    });
     const c = load(() => new Promise<Socket>((resolve) => (finish = resolve)));
     const opening = expect(c.open(1234)).rejects.toThrow("connection closed");
     c.close();
     finish({ read: async () => null, write: async () => {}, close });
     await opening;
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("delivers notifications coalesced into the same read as the hello reply", async () => {
+    const chunk = Buffer.concat([
+      rpc({ jsonrpc: "2.0", id: 1, result: { state: { turn: 0 } } }),
+      rpc({ jsonrpc: "2.0", method: "status", params: { state: "working" } }),
+    ]);
+    const { connection: c } = fixture([chunk]);
+    await c.open(1234);
+    const early: { notes: Note[] | null } = { notes: [] };
+    const events: string[] = [];
+    const hello = c.request("hello", { token: "t" });
+    const pump = (async () => {
+      for (;;) {
+        const notes = await c.read();
+        if (notes === null) return;
+        if (early.notes) {
+          early.notes.push(...notes);
+          continue;
+        }
+        for (const n of notes) events.push(`live:${n.method}`);
+      }
+    })();
+    // Promise.race (within) resolves one microtask after c.read() returns to pump.
+    await Promise.race([hello, new Promise(() => {})]);
+    events.push("reset");
+    const buffered = early.notes ?? [];
+    early.notes = null;
+    for (const n of buffered) events.push(`buffered:${n.method}`);
+    await pump;
+    expect(events).toEqual(["reset", "buffered:status"]);
+    c.close();
   });
 });
 
