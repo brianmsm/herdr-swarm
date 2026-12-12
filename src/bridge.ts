@@ -45,6 +45,8 @@ import {
   type SwarmEvent,
 } from "./shepherd.ts";
 import {
+  AGENT_TURN_LINE,
+  blockText,
   findConfigOption,
   isSessionModels,
   resolveSessionModel,
@@ -171,6 +173,16 @@ const GOLDEN_TIMEOUT_MS = 180_000;
 /** What a shepherd reports after `shepherd.stop`, until its next turn starts. */
 const STOPPED: Status = { state: "idle", msg: "stopped" };
 const STDERR_CAP = 64 * 1024;
+/**
+ * How long a turn the agent runs by itself (`source: "agent"`) may be quiet, with no tool
+ * call or permission request of its own open, before the bridge ends it. An agent that ends
+ * one with a `usage_update` that carries `cost`, as Claude's adapter does, ends it sooner.
+ */
+const AGENT_TURN_QUIET_MS = 30_000;
+/** Trailing chunks still buffered in the pipe after cancelling an agent turn are drained, not made a new turn. */
+const AGENT_TURN_DRAIN_MS = 500;
+/** The ACP statuses of a tool call still at work; one with no status is pending. */
+const OPEN_TOOL_STATUS = new Set(["pending", "in_progress"]);
 
 /** One `herdr-swarm run` process: an ACP client for one agent plus the control socket. */
 export class Bridge {
@@ -213,6 +225,18 @@ export class Bridge {
   private readonly md = new MarkdownStream(() => (process.stdout.columns || 80) - 1);
   /** `pretty`: the prompt mark is the last thing on the screen. */
   private promptShown = false;
+  /** Ends a turn the agent runs by itself once it has been quiet (`armAgentTurnEnd`). */
+  private agentTurnTimer: NodeJS.Timeout | null = null;
+  /** `AGENT_TURN_QUIET_MS`, which tests shorten with `HERDR_SWARM_AGENT_QUIET_MS`. */
+  private readonly agentTurnQuietMs =
+    Number(process.env.HERDR_SWARM_AGENT_QUIET_MS) > 0
+      ? Number(process.env.HERDR_SWARM_AGENT_QUIET_MS)
+      : AGENT_TURN_QUIET_MS;
+  /** A turn the agent runs by itself has printed none of its text yet. */
+  private agentTurnFresh = false;
+  /** Suppresses trailing pipe updates right after an agent-owned turn is cancelled. */
+  private agentTurnDraining = false;
+  private agentTurnDrainTimer: NodeJS.Timeout | null = null;
   /** stdin is a terminal in raw mode: the bridge echoes input itself, and gives the mode back at exit. */
   private rawInput = false;
 
@@ -504,6 +528,26 @@ export class Bridge {
   }
 
   private onUpdate(update: SessionUpdate, sessionId: string): void {
+    if (this.agentTurnDraining && !this.running) {
+      if (update.sessionUpdate === "usage_update" && update.cost) {
+        this.clearAgentTurnDrain();
+      } else if (this.startsWork(update) || update.sessionUpdate === "tool_call_update") {
+        this.armAgentTurnDrain();
+        return;
+      }
+    }
+    // The agent at work with no turn running: Claude Code goes on by itself when a background
+    // task it started ends, and its adapter streams that outside any prompt. It is a turn of
+    // the agent's own, so the status, the transcript and a shepherd's events show it.
+    if (
+      !this.running &&
+      !this.closing &&
+      this.stopping === 0 &&
+      this.sessionId &&
+      this.startsWork(update)
+    ) {
+      this.beginAgentTurn();
+    }
     const turn = this.running?.turn ?? this.store.state.turn;
     // Either update can change the config: a mode change moves the `mode` option.
     const tracked =
@@ -515,9 +559,97 @@ export class Bridge {
     if (tracked && JSON.stringify(this.store.state.config) !== before) {
       this.server.broadcast("config", { config: this.store.state.config });
     }
-    if (printed === null) return;
-    if (update.sessionUpdate === "agent_message_chunk") this.say(printed);
-    else this.line(printed, STYLE.dim);
+    if (printed !== null) {
+      if (update.sessionUpdate === "agent_message_chunk") {
+        // The first text of a turn of its own starts a line: a space that would join it to
+        // text before it goes.
+        const fresh = this.running?.source === "agent" && this.agentTurnFresh;
+        this.agentTurnFresh &&= !fresh;
+        this.say(fresh ? printed.trimStart() : printed);
+      } else this.line(printed, STYLE.dim);
+    }
+    if (this.running?.source !== "agent") return;
+    // Claude's adapter ends a model cycle, its own ones too, with the usage that has a cost.
+    if (
+      update.sessionUpdate === "usage_update" &&
+      update.cost &&
+      !this.agentTurnBusy(this.running.turn)
+    ) {
+      this.endAgentTurn("end_turn");
+    } else this.armAgentTurnEnd();
+  }
+
+  /**
+   * An update that says the agent is at work: text, thought, a plan, or a tool call not seen
+   * before. Not the updates that come between turns: usage, commands, modes, config, session
+   * info, or a tool call of an earlier turn finishing in the background.
+   */
+  private startsWork(update: SessionUpdate): boolean {
+    switch (update.sessionUpdate) {
+      case "agent_message_chunk":
+      case "agent_thought_chunk":
+        return blockText(update.content) !== "";
+      case "plan":
+        return true;
+      case "tool_call":
+        return !(update.toolCallId in this.store.state.toolCalls);
+      default:
+        return false;
+    }
+  }
+
+  private agentTurnBusy(turn: number): boolean {
+    return (
+      this.pending.size > 0 ||
+      Object.values(this.store.state.toolCalls).some(
+        (c) => c.turn === turn && OPEN_TOOL_STATUS.has(c.status ?? "pending"),
+      )
+    );
+  }
+
+  private armAgentTurnDrain(): void {
+    this.agentTurnDraining = true;
+    if (this.agentTurnDrainTimer) clearTimeout(this.agentTurnDrainTimer);
+    this.agentTurnDrainTimer = setTimeout(() => {
+      this.agentTurnDrainTimer = null;
+      this.agentTurnDraining = false;
+    }, AGENT_TURN_DRAIN_MS);
+    this.agentTurnDrainTimer.unref();
+  }
+
+  private clearAgentTurnDrain(): void {
+    this.agentTurnDraining = false;
+    if (this.agentTurnDrainTimer) clearTimeout(this.agentTurnDrainTimer);
+    this.agentTurnDrainTimer = null;
+  }
+
+  /** A turn of the agent's own begins, with no prompt: `source: "agent"`. */
+  private beginAgentTurn(): void {
+    this.agentTurnFresh = true;
+    this.beginTurn({ turn: this.nextTurn++, text: "", blocks: [], source: "agent" });
+    this.armAgentTurnEnd();
+  }
+
+  /** (Re)start the wait for a turn of the agent's own to fall quiet. */
+  private armAgentTurnEnd(): void {
+    if (this.agentTurnTimer) clearTimeout(this.agentTurnTimer);
+    this.agentTurnTimer = setTimeout(() => {
+      this.agentTurnTimer = null;
+      const running = this.running;
+      if (running?.source !== "agent" || this.closing) return;
+      // Still at work while a tool call of its own runs or it waits on a permission.
+      if (this.agentTurnBusy(running.turn)) this.armAgentTurnEnd();
+      else this.endAgentTurn("end_turn");
+    }, this.agentTurnQuietMs);
+    this.agentTurnTimer.unref();
+  }
+
+  private endAgentTurn(stopReason: string): void {
+    const running = this.running;
+    if (running?.source !== "agent") return;
+    if (this.agentTurnTimer) clearTimeout(this.agentTurnTimer);
+    this.agentTurnTimer = null;
+    this.endTurn(running, stopReason);
   }
 
   private async onPermission(
@@ -645,22 +777,7 @@ export class Bridge {
   }
 
   private async runTurn(turn: QueuedTurn): Promise<void> {
-    this.running = turn;
-    this.store.state.turn = turn.turn;
-    this.store.state.running = true;
-    this.store.state.error = null;
-    this.waiting = false;
-    this.stopped = false;
-    this.store.addUserTurn(turn.turn, turn.text, turn.source);
-    if (turn.source !== "stdin") this.line(`> ${turn.text}`, STYLE.dim);
-    else this.typed();
-    this.report({ state: "working" });
-    this.server.broadcast("turn.start", {
-      turn: turn.turn,
-      text: turn.text,
-      source: turn.source,
-    });
-
+    this.beginTurn(turn);
     let stopReason: string;
     try {
       const res = await this.conn!.agent.request(methods.agent.session.prompt, {
@@ -672,7 +789,31 @@ export class Bridge {
       stopReason = "error";
       this.store.state.error = errorMessage(err);
     }
+    this.endTurn(turn, stopReason);
+  }
 
+  /** A turn starts: a prompt's, or one the agent runs by itself (`source: "agent"`). */
+  private beginTurn(turn: QueuedTurn): void {
+    if (turn.source !== "agent") this.clearAgentTurnDrain();
+    this.running = turn;
+    this.store.state.turn = turn.turn;
+    this.store.state.running = true;
+    this.store.state.error = null;
+    this.waiting = false;
+    this.stopped = false;
+    this.store.addUserTurn(turn.turn, turn.text, turn.source);
+    if (turn.source === "agent") this.line(AGENT_TURN_LINE, STYLE.dim);
+    else if (turn.source !== "stdin") this.line(`> ${turn.text}`, STYLE.dim);
+    else this.typed();
+    this.report({ state: "working" });
+    this.server.broadcast("turn.start", {
+      turn: turn.turn,
+      text: turn.text,
+      source: turn.source,
+    });
+  }
+
+  private endTurn(turn: QueuedTurn, stopReason: string): void {
     this.cancelPending();
     this.running = null;
     this.store.state.running = false;
@@ -714,6 +855,11 @@ export class Bridge {
     }
     if (this.running && this.conn && this.sessionId) {
       await this.conn.agent.notify(methods.agent.session.cancel, { sessionId: this.sessionId });
+    }
+    // A turn of the agent's own has no prompt whose answer would end it; drain any chunks already in flight.
+    if (this.running?.source === "agent") {
+      this.armAgentTurnDrain();
+      this.endAgentTurn("cancelled");
     }
     this.cancelPending();
   }
@@ -1283,7 +1429,9 @@ export class Bridge {
     if (this.closing) return;
     this.beginClose();
     this.store.state.error = reason;
+    this.clearAgentTurnDrain();
     this.cancelPending();
+    this.endAgentTurn("error");
     this.conn?.close(new Error(reason));
     await settle(() => this.running === null, 500);
     this.report({ state: "error", msg: reason });

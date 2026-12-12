@@ -529,7 +529,7 @@ outside it. The "daemon proxies their ports" idea is dropped.
 - A bridge on another machine is controlled where its socket is: the
   library runs `hc exec --on <m> --json --timeout <s> -- herdr-swarm
 <op> <tX> --json` with `op` one of the CLI commands `prompt`, `wait`,
-  `read` (`--agent` for the last turn's agent text), `cancel`, `kill`,
+  `read` (`--agent` for the last ended turn's agent text), `cancel`, `kill`,
   `answer` (the swarm library printed as JSON; these also work locally).
   `wait` runs in slices under hc's 600-s exec cap (590 s each;
   `HERDR_SWARM_WAIT_CHUNK_SECONDS` shortens them for tests) until the
@@ -1774,6 +1774,16 @@ working on the console without agents.
 
 ### The other mods
 
+The ACP pane, Shepherd console and one-shot Swarm requests share the same
+newline-delimited JSON-RPC connection implementation. Each socket read
+scans only its own bytes. An unfinished line retains byte fragments until
+its newline arrives, then assembles and UTF-8-decodes them once. Closing
+a connection discards unfinished data and rejects pending requests; a
+socket that finishes opening after close is closed as well. The ACP and
+Shepherd watchdogs leave ten seconds to receive a ping response within
+a twenty-second cycle, safely below Herdr's thirty-second per-read
+timeout. No wire protocol or snapshot shape changes.
+
 - The `acp` pane shows a `shepherd` badge when `hello` says
   `shepherd: true`, with a Console button that opens the shepherd mod for
   that terminal to its right (`pane.split` with `mod: "shepherd"`). A
@@ -1882,6 +1892,81 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
   with a template and says why, and `config` refuses a terminal that is
   not a bridge.
 
+## A turn of the agent's own
+
+An agent can work with no prompt. Claude Code goes on by itself when a
+background task it started ends (a build, a test run), and
+claude-agent-acp streams that reply outside any `session/prompt`. Seen
+live on 2026-12-07 with claude-agent-acp 0.109.1: after a shepherd's turn
+had ended, the background tool calls finished (`tool_call_update`), and
+8 s later 53 `agent_message_chunk`s of a new reply came, then a
+`usage_update`, with no `session/prompt` running. The bridge had no turn
+for them, which cost three things:
+
+- the terminal: the text took the `❯` mark's place and its last word,
+  held back for the wrap, never went out (nothing ends a turn that does
+  not exist): the reply stopped mid-sentence with no prompt after it;
+- the status stayed `done` while the agent worked, in Herdr and in hc;
+- a shepherd heard nothing when the reply ended, since its member's
+  status never left `done`.
+
+So the bridge makes such work a turn with `source: "agent"` and no
+prompt (`docs/bridge-protocol.md`, "A turn of the agent's own"). It goes
+through the same start and end as any turn: `turn.start`, `working`,
+`turn.end`, `done`, the shepherd's status rule, the prompt mark. Where it
+starts on the terminal, `(continues on its own)` stands in for the
+prompt line, and `read` prints the same.
+
+Where it starts is plain: the first update that says the agent is at
+work. Where it ends is not: ACP has no such signal. The bridge takes two:
+
+- a `usage_update` with a `cost`. Claude's adapter sends one at each
+  model cycle's `result`, its own cycles included, and only there (the
+  mid-stream ones carry no cost). That ends a Claude turn of its own at
+  once.
+- for an agent that sends none, 30 s with no update, no tool call of the
+  turn open and no permission request open. Long enough that the wait
+  for a model's next output after a tool does not end the turn; the cost
+  is a `done` up to 30 s late, for agents that rarely do this at all.
+
+Prompts and events wait for the turn, as they wait for any turn: one
+turn at a time is what `wait`, the queue and the shepherd's batching rest
+on. `cancel` ends it at once, `cancelled`, after sending `session/cancel`
+(the adapter interrupts its own turn on a stop).
+
+`lastAgentText`, where a shepherd's `done` and the A2A daemon get a
+reply, now reads the last turn that ended rather than the latest one: a
+turn of the agent's own can start between hearing of an end and fetching
+its reply. It still cannot tell two turns apart that both ended before
+the fetch; a reply of the agent's own comes seconds after its trigger at
+the earliest (a background task's run), and a fetch takes milliseconds.
+
+Not done:
+
+- The JetBrains AIR extension of claude-agent-acp announces each of its
+  own turns as a task (`async_task_spawned`, `taskType: "turn"`, and
+  `async_task_state_update` at its end). Rejected: a client gets it only
+  by declaring itself AIR in `clientCapabilities._meta`, which turns on
+  other AIR-only behaviour in the adapter; the updates are not ACP, so
+  the SDK's schema drops them before the bridge sees them; and no other
+  agent has them.
+- Showing the text without a turn (a redraw of the prompt mark once the
+  text stops) fixed the terminal only: the status and the shepherd stayed
+  blind. Flushing after every chunk was worse: a reply in a burst of 53
+  chunks would print one fragment per line.
+- Ending on silence alone: a model that thinks for a while after a tool
+  would end its turn early and start a second one, so a shepherd would
+  get two `done` events for one reply.
+
+Risk: an adapter that sends text, a thought or a plan just after it
+answered a prompt opens a turn of the agent's own that, without a usage
+with a cost after it, only the 30 s of quiet ends: `working` that long
+for nothing. Claude's adapter sends its usage with a cost before its
+answer, so it was not seen.
+
+Open: the A2A daemon maps its tasks to turns it started; a turn of the
+agent's own in one of its children was not checked there.
+
 ## Decisions
 
 - TypeScript, Node >= 22.4, pnpm, ESM, one bundled `dist/herdr-swarm.js`.
@@ -1942,6 +2027,12 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
   it up) reads the template and frames it the same way. The caller's
   flags win, because the person picking an agent in a run sheet is
   choosing over the template's defaults.
+- 2026-12-07: work an agent does with no prompt (Claude Code going on
+  when a background task ends) is a turn of its own, `source: "agent"`,
+  ended by a `usage_update` with a cost or by 30 s of quiet (see "A turn
+  of the agent's own"). Chosen over the AIR task extension, which is
+  Claude-only, not ACP, and dropped by the SDK, and over a terminal-only
+  redraw, which left the status `done` and a shepherd unaware.
 - 2026-12-03: the `acp` pane reaches a bridge on another machine through
   `herdr-swarm tunnel`, one ssh `-W` stream per connection (see "Remote
   machines"). The spawn dialog opened from a space on another machine

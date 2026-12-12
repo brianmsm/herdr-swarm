@@ -203,17 +203,40 @@ export async function runTunnel(address: string): Promise<number> {
     sockets.add(socket);
     children.add(child);
     let over = false;
+    /** ssh exited or closed its stdout before the client socket hung up. */
+    let sshEnded = false;
+    /** The client socket dropped before ssh ended: nothing is known about ssh. */
+    let clientLeft = false;
+    let counted = false;
     /** A byte came from the bridge: ssh logged in and forwarded. */
     let passed = false;
     let tail = "";
+    const countFailure = (reason: string): void => {
+      if (counted || clientLeft || passed) return;
+      counted = true;
+      sshFailed(reason);
+    };
     const end = (): void => {
       if (over) return;
       over = true;
       sockets.delete(socket);
       children.delete(child);
       socket.destroy();
-      child.kill("SIGTERM");
+      if (!sshEnded) child.kill("SIGTERM");
     };
+    const onClientLeft = (): void => {
+      if (!sshEnded) clientLeft = true;
+      end();
+    };
+    child.once("exit", () => {
+      sshEnded = true;
+    });
+    child.stdout.once("end", () => {
+      sshEnded = true;
+    });
+    child.stdout.once("close", () => {
+      sshEnded = true;
+    });
     child.stderr.on("data", (chunk: Buffer) => {
       process.stderr.write(chunk);
       tail = (tail + chunk.toString("utf8")).slice(-STDERR_TAIL);
@@ -223,28 +246,30 @@ export async function runTunnel(address: string): Promise<number> {
       failures = 0;
     });
     child.on("error", (err) => {
+      sshEnded = true;
       const reason = `cannot run ${ssh}: ${err.message}`;
       process.stderr.write(`herdr-swarm tunnel: ${reason}\n`);
-      // Ended from this side first (the client left): nothing is known about ssh.
-      const own = over;
       end();
-      if (!own) sshFailed(reason);
+      countFailure(reason);
     });
     child.on("close", (code, signal) => {
-      const own = over;
+      sshEnded = true;
       end();
-      if (own || passed || code === 0) return;
+      if (code === 0) return;
       const last = tail
         .split("\n")
         .map((line) => line.trim())
         .filter(Boolean)
         .pop();
-      sshFailed(last ?? `${ssh} exited with ${code ?? signal ?? "no code"} and said nothing`);
+      countFailure(last ?? `${ssh} exited with ${code ?? signal ?? "no code"} and said nothing`);
     });
-    child.stdin.on("error", end);
+    child.stdin.on("error", () => {
+      if (sshEnded) return;
+      end();
+    });
     child.stdout.on("error", end);
-    socket.on("error", end);
-    socket.on("close", end);
+    socket.on("error", onClientLeft);
+    socket.on("close", onClientLeft);
     socket.pipe(child.stdin);
     child.stdout.pipe(socket);
   });
