@@ -151,26 +151,35 @@ const app = agent({ name: "fake-agent" })
         process.env.FAKE_RECORD_FILE,
         JSON.stringify({ method: "load", ...params }, null, 2),
       );
-    await update(client, {
-      sessionUpdate: "user_message_chunk",
-      content: { type: "text", text: "historical " },
-    });
-    await update(client, {
-      sessionUpdate: "user_message_chunk",
-      content: { type: "text", text: "one" },
-    });
-    await update(client, {
-      sessionUpdate: "agent_message_chunk",
-      content: { type: "text", text: "first reply" },
-    });
-    await update(client, {
-      sessionUpdate: "user_message_chunk",
-      content: { type: "text", text: "historical two" },
-    });
-    await update(client, {
-      sessionUpdate: "agent_message_chunk",
-      content: { type: "text", text: "second reply" },
-    });
+    if (process.env.FAKE_RESUME_AGENT_FIRST === "1") {
+      await update(client, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "compacted summary" },
+      });
+    } else {
+      await update(client, {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "text", text: "historical " },
+      });
+      await update(client, {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "text", text: "one" },
+      });
+      await update(client, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "first reply" },
+      });
+      await update(client, {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "text", text: "historical two" },
+      });
+      await update(client, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "second reply" },
+      });
+    }
+    const loadDelay = Number(process.env.FAKE_LOAD_DELAY_MS ?? 0);
+    if (loadDelay > 0) await new Promise((r) => setTimeout(r, loadDelay));
     return {
       modes: { currentModeId: mode, availableModes: MODES },
       configOptions: configOptions(),

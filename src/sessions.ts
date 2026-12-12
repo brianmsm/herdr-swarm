@@ -31,11 +31,25 @@ export async function listSessions(
 ): Promise<SessionPage> {
   const entry = resolveAgent(agentName);
   const env = { ...process.env, ...(entry.env ?? {}) };
+  const detached = process.platform !== "win32";
   const child = spawn(findCommand(entry.command, env) ?? entry.command, entry.args ?? [], {
     cwd,
     env,
+    detached,
     stdio: ["pipe", "pipe", "pipe"],
   });
+  const signalChild = (sig: NodeJS.Signals): void => {
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+    if (detached) {
+      try {
+        process.kill(-child.pid, sig);
+        return;
+      } catch {
+        /* fall back to direct child signal */
+      }
+    }
+    child.kill(sig);
+  };
   // Drain stderr, but do not expose private paths/tokens from adapter diagnostics.
   child.stderr!.resume();
   const exit = new Promise<void>((resolve) => child.once("close", () => resolve()));
@@ -82,19 +96,20 @@ export async function listSessions(
     };
   } finally {
     child.stdin?.end();
-    if (child.pid && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    signalChild("SIGTERM");
     await withTimeout(exit, 2000).catch(() => {
-      if (child.pid && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      signalChild("SIGKILL");
     });
+    child.stdin?.destroy();
+    child.stdout?.destroy();
+    child.stderr?.destroy();
   }
 }
 
 /** Guard simultaneous resume attempts by this Swarm installation. No claim about outside clients. */
-export function lockSession(agent: string, id: string): () => void {
+export function lockSession(_agent: string, id: string): () => void {
   mkdirSync(tokenDir(), { recursive: true, mode: 0o700 });
-  const key = createHash("sha256")
-    .update(JSON.stringify([agent, id]))
-    .digest("hex");
+  const key = createHash("sha256").update(id).digest("hex");
   const file = path.join(tokenDir(), `resume-${key}.lock`);
   let fd: number;
   try {
@@ -130,12 +145,19 @@ export function lockSession(agent: string, id: string): () => void {
 /** Older Swarm bridges do not take a lock. Look for their live session label as well. */
 export async function assertSessionNotLive(id: string): Promise<void> {
   if (!hcPath()) return;
-  const live = await hcJson<{ terminals: HcTerminal[] }>([
-    "ls",
-    "--json",
-    "--label",
-    `herdr.swarm.session=${id}`,
-  ]);
+  let live: { terminals: HcTerminal[] };
+  try {
+    live = await hcJson<{ terminals: HcTerminal[] }>([
+      "ls",
+      "--json",
+      "--label",
+      `herdr.swarm.session=${id}`,
+    ]);
+  } catch (err) {
+    // Outside an hc terminal, an installed `hc` whose daemon is stopped must not block standalone `run --resume`.
+    if (!process.env.HC_TERMINAL_ID) return;
+    throw err;
+  }
   const other = live.terminals.find(
     (t) => t.state === "live" && t.address !== process.env.HC_TERMINAL_ID,
   );

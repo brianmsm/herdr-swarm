@@ -53,10 +53,46 @@ describe("native ACP history", () => {
     expect(page.loadSession).toBe(true);
     expect(page.sessions).toMatchObject([{ sessionId: "fake-session-1", cwd: sb.work }]);
     expect(page.nextCursor).toBe("page-two");
-    const next = await query(["--cursor", page.nextCursor]);
+    const next = await query([`--cursor=${page.nextCursor}`]);
     expect(next.sessions[0].sessionId).toBe("second-session");
     expect(next.nextCursor).toBeNull();
+    const dashed = await query(["--cursor=-leading-dash"]);
+    expect(dashed.sessions[0].sessionId).toBe("second-session");
     expect(() => readFileSync(file)).toThrow();
+  });
+
+  it("stages replay until session.loaded and runs an initial --task after the historical turns", async () => {
+    bridge = await startBridge(
+      sb,
+      ["--resume", "fake-session-1", "--permissions", "parent", "--task", "follow up"],
+      { FAKE_LOAD_DELAY_MS: "350" },
+    );
+    const { c, hello } = await connectBridge(bridge);
+    const initial = hello.state as unknown as State;
+    // Connected while session/load is still awaiting: no half-replayed turns, and --task is already queued.
+    expect(initial.sessionId).toBeNull();
+    expect(initial.turn).toBe(0);
+    expect(initial.queued).toBe(1);
+    await c.notification("turn.end", (p: { turn: number }) => p.turn === 3);
+    const after = (await c.call("state")) as State;
+    expect(after.turn).toBe(3);
+    expect(after.transcript.map((e) => [e.turn, e.role])).toContainEqual([3, "user"]);
+    await c.call("close");
+    c.end();
+    await bridge.exited;
+  });
+
+  it("assigns turn 1 when replayed history begins with an agent message", async () => {
+    bridge = await startBridge(sb, ["--resume", "fake-session-1", "--permissions", "parent"], {
+      FAKE_RESUME_AGENT_FIRST: "1",
+    });
+    const { c } = await connectBridge(bridge);
+    const state = (await c.call("state")) as State;
+    expect(state.turn).toBe(1);
+    expect(state.transcript).toEqual([{ turn: 1, role: "agent", text: "compacted summary" }]);
+    await c.call("close");
+    c.end();
+    await bridge.exited;
   });
 
   it("loads the same session, reconstructs historical turns, and continues at the next turn", async () => {

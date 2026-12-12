@@ -127,6 +127,7 @@ export default class AcpNew extends View {
     this.agent = null;
     /** @type {"bypass" | "parent"} */
     this.permissions = "bypass";
+    this.permissionsPicked = false;
     /** @type {boolean} */
     this.shepherd = props()?.shepherd === true; // start it with --shepherd
     /** @type {Map<string, ConfigOption[] | null>} */
@@ -203,7 +204,9 @@ export default class AcpNew extends View {
     });
     this.handle = cx.focus_handle();
     this.task.focus();
-    cx.timer.after(600, () => this.task.focus());
+    cx.timer.after(600, () => {
+      if (!this.resumeMode && !this.choosing) this.task.focus();
+    });
     if (machine)
       cx.spawn(async (cx) => {
         // Only a plain answer turns Spawn off; when hc cannot say, the pane asks again and refuses itself.
@@ -282,11 +285,14 @@ export default class AcpNew extends View {
 
   /** @param {Context} cx */
   newSession(cx) {
+    const wasResume = this.resumeMode;
     this.resumeMode = false;
+    if (wasResume && !this.permissionsPicked) this.permissions = "bypass";
     this.resumeGeneration++;
     this.resumeLoading = false;
     this.resumeSelected = null;
     this.error = "";
+    if (wasResume) this.task.focus();
     cx.notify();
   }
 
@@ -296,7 +302,9 @@ export default class AcpNew extends View {
     if (more && (!this.resumeCursor || this.resumeLoading)) return;
     const generation = ++this.resumeGeneration;
     const agent = this.agent;
+    const entering = !this.resumeMode;
     this.resumeMode = true;
+    if (entering && !this.permissionsPicked) this.permissions = "parent";
     this.resumeLoading = true;
     this.error = "";
     this.choosing = null;
@@ -307,11 +315,12 @@ export default class AcpNew extends View {
       this.resumeCursor = null;
       this.resumeSearch.set_value("");
       this.resumeQueryCwd = (this.folder.value().trim() || home()).replace(/^~(?=\/|$)/, home());
+      this.resumeSearch.focus();
     }
     const cursor = this.resumeCursor;
-    const args = ["sessions", agent, "--json", "--cwd", this.resumeQueryCwd];
+    const args = ["sessions", agent, "--json", `--cwd=${this.resumeQueryCwd}`];
     if (this.resumeAll) args.push("--all");
-    if (more && cursor) args.push("--cursor", cursor);
+    if (more && cursor) args.push(`--cursor=${cursor}`);
     cx.notify();
     cx.spawn(async cx => {
       try {
@@ -467,6 +476,7 @@ export default class AcpNew extends View {
       .hover((h) => h.bg(t.hover))
       .on_click((_e, cx) => {
         this.permissions = value;
+        this.permissionsPicked = true;
         cx.notify();
       })
       .child(div().size(8).rounded(4).flex_none().when(on, (el) => el.bg(t.accent)).when(!on, (el) => el.border(1.5).border_color(t.dim)))

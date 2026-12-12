@@ -197,6 +197,9 @@ export class Bridge {
   private supportsClose = false;
   private replaying = false;
   private replayUser = false;
+  private replayStore: StateStore | null = null;
+  private postLoadUpdates: Array<{ update: SessionUpdate; sessionId: string }> | null = null;
+  private releaseResumeLock: (() => void) | undefined;
   private port = 0;
 
   private queue: QueuedTurn[] = [];
@@ -294,7 +297,7 @@ export class Bridge {
     this.raw(PASTE_ON);
     // Queue the task before the port label goes out: a parent that waits for the
     // label and then calls `wait` must never see an idle agent with nothing queued.
-    if (this.opts.task && !this.opts.resume) this.enqueue(this.opts.task, undefined, "task");
+    if (this.opts.task) this.enqueue(this.opts.task, undefined, "task");
     await this.label({
       "herdr.swarm": "acp",
       "herdr.swarm.agent": this.app,
@@ -329,12 +332,11 @@ export class Bridge {
     if (this.opts.resume) {
       // Replay is a completed historical snapshot, not an active prompt.
       this.server.broadcast("session.loaded", { state: this.snapshot() } satisfies SessionLoaded);
-      if (this.opts.task) {
-        this.enqueue(this.opts.task, undefined, "task");
-        return;
-      }
+      const trailing = this.postLoadUpdates ?? [];
+      this.postLoadUpdates = null;
+      for (const item of trailing) this.onUpdate(item.update, item.sessionId);
     }
-    this.report({ state: "idle" });
+    if (!this.running) this.report({ state: "idle" });
     this.pump();
   }
 
@@ -409,6 +411,7 @@ export class Bridge {
     };
     let session: NewSessionResponse | import("@agentclientprotocol/sdk").LoadSessionResponse;
     let sessionId: string;
+    let replayed: StateStore | null = null;
     if (this.opts.resume) {
       if (!init.agentCapabilities?.loadSession)
         throw new Error(
@@ -419,6 +422,9 @@ export class Bridge {
         !init.agentCapabilities.sessionCapabilities?.additionalDirectories
       )
         throw new Error("The agent cannot restore the session's additional directories");
+      replayed = new StateStore();
+      this.replayStore = replayed;
+      this.replayUser = false;
       this.replaying = true;
       try {
         session =
@@ -432,13 +438,16 @@ export class Bridge {
             }),
             120_000,
           )) ?? {};
+        this.postLoadUpdates = [];
       } finally {
         this.replaying = false;
+        this.replayStore = null;
+      }
+      if (replayed.state.config.length) this.store.state.config = replayed.state.config;
+      if (replayed.state.modes.available.length || replayed.state.modes.current) {
+        this.store.state.modes = replayed.state.modes;
       }
       sessionId = this.opts.resume;
-      this.nextTurn = this.store.state.turn + 1;
-      // Input typed in the PTY before loading finished belongs after the replay.
-      for (const queued of this.queue) queued.turn = this.nextTurn++;
     } else {
       session = await conn.agent.request(methods.agent.session.new, sessionParams);
       sessionId = (session as NewSessionResponse).sessionId;
@@ -454,11 +463,13 @@ export class Bridge {
     // Some agents list their models as ACP session models instead of a config option (Hermes).
     const models = (session as { models?: unknown }).models;
     if (isSessionModels(models)) this.store.setSessionModels(models);
-    try {
-      // What this agent offers, for callers that choose before a session exists.
-      writeAgentCache(this.app, init.agentInfo?.version ?? null, this.store.state.config);
-    } catch {
-      /* the record is a convenience: the session does not depend on it */
+    if (!this.opts.resume || this.store.state.config.length > 0) {
+      try {
+        // What this agent offers, for callers that choose before a session exists.
+        writeAgentCache(this.app, init.agentInfo?.version ?? null, this.store.state.config);
+      } catch {
+        /* the record is a convenience: the session does not depend on it */
+      }
     }
     await this.label({ "herdr.swarm.session": sessionId });
 
@@ -481,6 +492,16 @@ export class Bridge {
           this.stderr.append(`herdr-swarm: session/set_mode ${wanted} failed: ${String(err)}\n`);
         }
       }
+    }
+    if (replayed) {
+      this.store.state.turn = replayed.state.turn;
+      this.store.state.transcript = replayed.state.transcript;
+      this.store.state.toolCalls = replayed.state.toolCalls;
+      this.store.state.plan = replayed.state.plan;
+      if (replayed.state.commands.length) this.store.state.commands = replayed.state.commands;
+      this.nextTurn = this.store.state.turn + 1;
+      // Tasks and PTY input queued before loading finished belong after the replay.
+      for (const queued of this.queue) queued.turn = this.nextTurn++;
     }
     // Publish the session only now, so a `hello` never sees it before its mode is set.
     this.sessionId = sessionId;
@@ -557,18 +578,24 @@ export class Bridge {
 
   private onUpdate(update: SessionUpdate, sessionId: string): void {
     if (this.replaying) {
+      const target = this.replayStore ?? this.store;
       if (sessionId !== this.opts.resume) return;
       if (update.sessionUpdate === "user_message_chunk") {
-        if (!this.replayUser) this.store.state.turn++;
+        if (!this.replayUser) target.state.turn++;
         this.replayUser = true;
       } else if (
         ["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].includes(
           update.sessionUpdate,
         )
       ) {
+        if (target.state.turn === 0) target.state.turn = 1;
         this.replayUser = false;
       }
-      this.store.apply(update, this.store.state.turn);
+      target.apply(update, target.state.turn);
+      return;
+    }
+    if (this.postLoadUpdates !== null) {
+      if (sessionId === this.opts.resume) this.postLoadUpdates.push({ update, sessionId });
       return;
     }
     const turn = this.running?.turn ?? this.store.state.turn;
@@ -991,13 +1018,17 @@ export class Bridge {
    * bridge (a shell that ran it) is no shepherd any more.
    */
   private async leave(): Promise<void> {
-    if (!this.shepherd) return;
+    const clear: Record<string, string> = {};
+    if (this.sessionId) clear["herdr.swarm.session"] = "";
+    if (this.shepherd) {
+      clear[ROLE_LABEL] = "";
+      clear[ORIGIN_LABEL] = "";
+    }
     const watcher = this.watcher;
     // Both take their list of members now, so the release does not hide them from the interrupt.
     await Promise.allSettled([
-      watcher?.interruptAll("adopted"),
-      watcher?.releaseAll(true),
-      this.label({ [ROLE_LABEL]: "", [ORIGIN_LABEL]: "" }),
+      ...(this.shepherd ? [watcher?.interruptAll("adopted"), watcher?.releaseAll(true)] : []),
+      ...(Object.keys(clear).length ? [this.label(clear)] : []),
     ]);
   }
 
@@ -1446,18 +1477,32 @@ export class Bridge {
     this.raw(oscClear());
     await this.server.close();
     this.removeToken();
+    this.releaseResumeLock?.();
     await flushStdout();
     process.exit(code);
+  }
+
+  setResumeLockRelease(release: (() => void) | undefined): void {
+    this.releaseResumeLock = release;
   }
 }
 
 export async function runBridge(opts: RunOptions): Promise<void> {
   const release = opts.resume ? lockSession(opts.agent, opts.resume) : undefined;
+  const onPreflightSignal = (sig: NodeJS.Signals): void => {
+    release?.();
+    process.exit(sig === "SIGINT" ? 130 : 143);
+  };
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  if (release) for (const sig of signals) process.on(sig, onPreflightSignal);
   try {
     if (opts.resume) await assertSessionNotLive(opts.resume);
     const bridge = new Bridge(opts);
+    bridge.setResumeLockRelease(release);
+    if (release) for (const sig of signals) process.off(sig, onPreflightSignal);
     await bridge.run();
   } catch (error) {
+    if (release) for (const sig of signals) process.off(sig, onPreflightSignal);
     release?.();
     throw error;
   }
