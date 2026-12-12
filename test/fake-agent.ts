@@ -301,11 +301,17 @@ const app = agent({ name: "fake-agent" })
       setTimeout(
         () => {
           void (async () => {
+            const pace = Number(process.env.FAKE_LATE_PACE_MS ?? 0);
             for (const word of late.split(/(?= )/)) {
               await update(client, {
                 sessionUpdate: "agent_message_chunk",
                 content: { type: "text", text: word },
               });
+              if (pace > 0) await new Promise((r) => setTimeout(r, pace));
+            }
+            if (process.env.FAKE_LATE_CRASH === "1") {
+              process.stderr.write("fake-agent: crashed in own turn\n");
+              process.exit(4);
             }
             if (process.env.FAKE_LATE_TOOL === "1") {
               const toolCallId = `late-${turn}`;

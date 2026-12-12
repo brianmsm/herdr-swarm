@@ -944,9 +944,10 @@ describe("bridge: a turn of the agent's own", () => {
     c.end();
   });
 
-  it("ends cancelled on cancel", async () => {
+  it("ends cancelled on cancel and drains trailing in-flight chunks without opening a new turn", async () => {
     bridge = await startBridge(sb, [], {
-      FAKE_LATE_TEXT: " Still going.",
+      FAKE_LATE_TEXT: " Still going with several trailing words.",
+      FAKE_LATE_PACE_MS: "35",
       FAKE_LATE_END: "quiet",
       HERDR_SWARM_AGENT_QUIET_MS: "20000",
     });
@@ -956,7 +957,23 @@ describe("bridge: a turn of the agent's own", () => {
     await c.call("cancel");
     const end = await c.notification("turn.end", (p: { turn: number }) => p.turn === 2);
     expect(end.params).toEqual({ turn: 2, stopReason: "cancelled" });
+    await sleep(300);
     expect((await c.call("state")) as State).toMatchObject({ running: false, turn: 2 });
+    c.end();
+  });
+
+  it("ends with stopReason error if the agent exits during a turn of its own", async () => {
+    bridge = await startBridge(sb, [], {
+      FAKE_LATE_TEXT: " About to crash.",
+      FAKE_LATE_PACE_MS: "20",
+      FAKE_LATE_CRASH: "1",
+    });
+    const { c } = await connectBridge(bridge);
+    await c.call("prompt", { text: "ping" });
+    await c.notification("turn.start", (p: { turn: number }) => p.turn === 2);
+    const end = await c.notification("turn.end", (p: { turn: number }) => p.turn === 2);
+    expect(end.params).toEqual({ turn: 2, stopReason: "error" });
+    expect((await bridge.exited).code).toBe(1);
     c.end();
   });
 

@@ -46,6 +46,7 @@ import {
 } from "./shepherd.ts";
 import {
   AGENT_TURN_LINE,
+  blockText,
   findConfigOption,
   isSessionModels,
   resolveSessionModel,
@@ -178,6 +179,8 @@ const STDERR_CAP = 64 * 1024;
  * one with a `usage_update` that carries `cost`, as Claude's adapter does, ends it sooner.
  */
 const AGENT_TURN_QUIET_MS = 30_000;
+/** Trailing chunks still buffered in the pipe after cancelling an agent turn are drained, not made a new turn. */
+const AGENT_TURN_DRAIN_MS = 500;
 /** The ACP statuses of a tool call still at work; one with no status is pending. */
 const OPEN_TOOL_STATUS = new Set(["pending", "in_progress"]);
 
@@ -231,6 +234,9 @@ export class Bridge {
       : AGENT_TURN_QUIET_MS;
   /** A turn the agent runs by itself has printed none of its text yet. */
   private agentTurnFresh = false;
+  /** Suppresses trailing pipe updates right after an agent-owned turn is cancelled. */
+  private agentTurnDraining = false;
+  private agentTurnDrainTimer: NodeJS.Timeout | null = null;
   /** stdin is a terminal in raw mode: the bridge echoes input itself, and gives the mode back at exit. */
   private rawInput = false;
 
@@ -522,10 +528,24 @@ export class Bridge {
   }
 
   private onUpdate(update: SessionUpdate, sessionId: string): void {
+    if (this.agentTurnDraining && !this.running) {
+      if (update.sessionUpdate === "usage_update" && update.cost) {
+        this.clearAgentTurnDrain();
+      } else if (this.startsWork(update) || update.sessionUpdate === "tool_call_update") {
+        this.armAgentTurnDrain();
+        return;
+      }
+    }
     // The agent at work with no turn running: Claude Code goes on by itself when a background
     // task it started ends, and its adapter streams that outside any prompt. It is a turn of
     // the agent's own, so the status, the transcript and a shepherd's events show it.
-    if (!this.running && !this.closing && this.sessionId && this.startsWork(update)) {
+    if (
+      !this.running &&
+      !this.closing &&
+      this.stopping === 0 &&
+      this.sessionId &&
+      this.startsWork(update)
+    ) {
       this.beginAgentTurn();
     }
     const turn = this.running?.turn ?? this.store.state.turn;
@@ -550,8 +570,13 @@ export class Bridge {
     }
     if (this.running?.source !== "agent") return;
     // Claude's adapter ends a model cycle, its own ones too, with the usage that has a cost.
-    if (update.sessionUpdate === "usage_update" && update.cost) this.endAgentTurn("end_turn");
-    else this.armAgentTurnEnd();
+    if (
+      update.sessionUpdate === "usage_update" &&
+      update.cost &&
+      !this.agentTurnBusy(this.running.turn)
+    ) {
+      this.endAgentTurn("end_turn");
+    } else this.armAgentTurnEnd();
   }
 
   /**
@@ -563,6 +588,7 @@ export class Bridge {
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
       case "agent_thought_chunk":
+        return blockText(update.content) !== "";
       case "plan":
         return true;
       case "tool_call":
@@ -570,6 +596,31 @@ export class Bridge {
       default:
         return false;
     }
+  }
+
+  private agentTurnBusy(turn: number): boolean {
+    return (
+      this.pending.size > 0 ||
+      Object.values(this.store.state.toolCalls).some(
+        (c) => c.turn === turn && OPEN_TOOL_STATUS.has(c.status ?? "pending"),
+      )
+    );
+  }
+
+  private armAgentTurnDrain(): void {
+    this.agentTurnDraining = true;
+    if (this.agentTurnDrainTimer) clearTimeout(this.agentTurnDrainTimer);
+    this.agentTurnDrainTimer = setTimeout(() => {
+      this.agentTurnDrainTimer = null;
+      this.agentTurnDraining = false;
+    }, AGENT_TURN_DRAIN_MS);
+    this.agentTurnDrainTimer.unref();
+  }
+
+  private clearAgentTurnDrain(): void {
+    this.agentTurnDraining = false;
+    if (this.agentTurnDrainTimer) clearTimeout(this.agentTurnDrainTimer);
+    this.agentTurnDrainTimer = null;
   }
 
   /** A turn of the agent's own begins, with no prompt: `source: "agent"`. */
@@ -587,10 +638,7 @@ export class Bridge {
       const running = this.running;
       if (running?.source !== "agent" || this.closing) return;
       // Still at work while a tool call of its own runs or it waits on a permission.
-      const open = Object.values(this.store.state.toolCalls).some(
-        (c) => c.turn === running.turn && OPEN_TOOL_STATUS.has(c.status ?? "pending"),
-      );
-      if (open || this.pending.size > 0) this.armAgentTurnEnd();
+      if (this.agentTurnBusy(running.turn)) this.armAgentTurnEnd();
       else this.endAgentTurn("end_turn");
     }, this.agentTurnQuietMs);
     this.agentTurnTimer.unref();
@@ -746,6 +794,7 @@ export class Bridge {
 
   /** A turn starts: a prompt's, or one the agent runs by itself (`source: "agent"`). */
   private beginTurn(turn: QueuedTurn): void {
+    if (turn.source !== "agent") this.clearAgentTurnDrain();
     this.running = turn;
     this.store.state.turn = turn.turn;
     this.store.state.running = true;
@@ -807,8 +856,11 @@ export class Bridge {
     if (this.running && this.conn && this.sessionId) {
       await this.conn.agent.notify(methods.agent.session.cancel, { sessionId: this.sessionId });
     }
-    // A turn of the agent's own has no prompt whose answer would end it.
-    this.endAgentTurn("cancelled");
+    // A turn of the agent's own has no prompt whose answer would end it; drain any chunks already in flight.
+    if (this.running?.source === "agent") {
+      this.armAgentTurnDrain();
+      this.endAgentTurn("cancelled");
+    }
     this.cancelPending();
   }
 
@@ -1377,7 +1429,9 @@ export class Bridge {
     if (this.closing) return;
     this.beginClose();
     this.store.state.error = reason;
+    this.clearAgentTurnDrain();
     this.cancelPending();
+    this.endAgentTurn("error");
     this.conn?.close(new Error(reason));
     await settle(() => this.running === null, 500);
     this.report({ state: "error", msg: reason });
