@@ -21,7 +21,7 @@ import {
 } from "../src/shepherd.ts";
 import { Caps, type GsdNext } from "../src/gsd/next.ts";
 import { hcGet, type HcEvent, type HcEventsSnapshot, type HcTerminal } from "../src/hc.ts";
-import { answerPermission, prompt } from "../src/swarm.ts";
+import { answerPermission, lastAgentText, prompt } from "../src/swarm.ts";
 import { startFakeHc, type FakeHc } from "./fake-hc.ts";
 import { makeSandbox, sleep, type Sandbox } from "./helpers.ts";
 
@@ -483,6 +483,40 @@ describe("shepherd watcher", () => {
     await answerPermission(asker, request.requestId, "allow");
     expect(await w.next("done", asker)).toMatchObject({ reply: "pong (allow)" });
     expect(w.of("blocked")).toHaveLength(1);
+  });
+
+  it("hears a bridge member's turn of its own end as done, with that turn's reply", async () => {
+    // As Claude Code goes on by itself when a background task it started ends: later than
+    // the shepherd takes to fetch the first turn's reply.
+    const w = await watch();
+    const worker = await bridgeWithEnv(w.me, {
+      FAKE_LATE_TEXT: "' The build passed.'",
+      FAKE_LATE_DELAY_MS: "1500",
+    });
+    await w.next("joined", worker);
+    await prompt(worker, "ping");
+    expect(await w.next("done", worker)).toMatchObject({ reply: "pong", turn: 1 });
+    expect(await w.next("done", worker, 2)).toMatchObject({
+      reply: " The build passed.",
+      turn: 2,
+      kind: "bridge",
+    });
+  });
+
+  it("fetches the reply of the turn that ended, not of one that started since", async () => {
+    const w = await watch();
+    // The agent's own turn starts at once and runs on: its text is out, its end is not.
+    const worker = await bridgeWithEnv(w.me, {
+      FAKE_LATE_TEXT: "' Still at it.'",
+      FAKE_LATE_END: "quiet",
+      HERDR_SWARM_AGENT_QUIET_MS: "20000",
+    });
+    await w.next("joined", worker);
+    await prompt(worker, "ping");
+    await w.next("done", worker);
+    await until(() => fake.get(worker)?.status?.state === "working", "its own turn");
+    await sleep(200);
+    expect(await lastAgentText(worker)).toBe("pong");
   });
 
   it("caps a long reply and keeps an event whose details cannot be fetched", async () => {

@@ -16,8 +16,15 @@ import type { Member, SwarmEvent } from "./shepherd.ts";
 
 export type Role = "user" | "agent" | "thought" | "tool";
 
-/** Where a turn's prompt came from; `event` is a shepherd's batch of events. */
-export type TurnSource = "stdin" | "socket" | "task" | "event";
+/**
+ * Where a turn came from: a prompt typed (`stdin`), sent (`socket`) or given at the start
+ * (`task`), a shepherd's batch of events (`event`), or none: the agent at work by itself
+ * (`agent`), as Claude Code is when a background task it started ends.
+ */
+export type TurnSource = "stdin" | "socket" | "task" | "event" | "agent";
+
+/** Where a turn of the agent's own begins (`source: "agent"`), in a prompt's place. */
+export const AGENT_TURN_LINE = "(continues on its own)";
 
 /**
  * One transcript entry. Chunks merge into the last entry with the same turn

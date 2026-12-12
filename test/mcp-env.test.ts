@@ -24,6 +24,8 @@ const NOT_THE_SERVERS = new Set([
   "HERDR_SWARM_PLAIN",
   "HERDR_SWARM_NO_MCP",
   "HERDR_SWARM_RECHECK_MS",
+  // How long a turn of the agent's own may be quiet: tests shorten it.
+  "HERDR_SWARM_AGENT_QUIET_MS",
   // `ctl`, a person's command.
   "HERDR_SWARM_TOKEN",
   // A remote wait's slice: tests shorten it.

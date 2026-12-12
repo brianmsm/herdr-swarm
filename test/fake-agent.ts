@@ -24,6 +24,13 @@
  * thought_level; low, medium, high, and without high while the model is
  * `small`), `mode` (category mode; the session's modes) and the boolean
  * `fast` (category model_config).
+ *
+ * FAKE_LATE_TEXT=<text> sends that text 100 ms (FAKE_LATE_DELAY_MS) after the turn's answer, a
+ * word to an agent_message_chunk, with no turn running: as Claude's adapter
+ * streams what Claude Code says by itself when a background task ends. Then,
+ * as that adapter ends a model cycle, a usage_update with a cost, unless
+ * FAKE_LATE_END=quiet: then nothing more. FAKE_LATE_TOOL=1 runs a tool call
+ * for 600 ms between the words and the end.
  */
 import { appendFileSync, writeFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
@@ -287,6 +294,53 @@ const app = agent({ name: "fake-agent" })
     // stopReason "error" before the bridge reports the error status, as live.
     if (process.env.FAKE_FAIL_ON && text.includes(process.env.FAKE_FAIL_ON)) {
       throw new Error(`fake-agent refuses ${process.env.FAKE_FAIL_ON}`);
+    }
+    const late = process.env.FAKE_LATE_TEXT;
+    if (late) {
+      const stop = signal;
+      setTimeout(
+        () => {
+          void (async () => {
+            const pace = Number(process.env.FAKE_LATE_PACE_MS ?? 0);
+            for (const word of late.split(/(?= )/)) {
+              await update(client, {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: word },
+              });
+              if (pace > 0) await new Promise((r) => setTimeout(r, pace));
+            }
+            if (process.env.FAKE_LATE_CRASH === "1") {
+              process.stderr.write("fake-agent: crashed in own turn\n");
+              process.exit(4);
+            }
+            if (process.env.FAKE_LATE_TOOL === "1") {
+              const toolCallId = `late-${turn}`;
+              await update(client, {
+                sessionUpdate: "tool_call",
+                toolCallId,
+                title: "Late tool",
+                kind: "execute",
+                status: "in_progress",
+              });
+              await sleep(600, stop);
+              await update(client, {
+                sessionUpdate: "tool_call_update",
+                toolCallId,
+                status: "completed",
+              });
+            }
+            if (process.env.FAKE_LATE_END !== "quiet") {
+              await update(client, {
+                sessionUpdate: "usage_update",
+                used: 1000,
+                size: 200000,
+                cost: { amount: 0.01, currency: "USD" },
+              });
+            }
+          })();
+        },
+        Number(process.env.FAKE_LATE_DELAY_MS ?? 100),
+      );
     }
     return { stopReason: "end_turn" };
   });

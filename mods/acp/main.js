@@ -1327,6 +1327,8 @@ export default class Acp extends View {
    */
   item(t, item, s) {
     if (item.kind === "user" && item.source === "event") return this.eventCard(t, item);
+    // No prompt: the agent went on by itself, as Claude Code does when a background task ends.
+    if (item.kind === "user" && item.source === "agent") return div().text_size(11.5).text_color(t.dim).child("Continues on its own");
     if (item.kind === "user") {
       return h_flex()
         .justify_end()
