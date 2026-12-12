@@ -71,7 +71,8 @@ const REPO = (h) => `${TOKENS(h)}/repo`;
 const BACKOFF = [1000, 2000, 5000, 10000];
 // `hello` gets this long to answer; then the attempt is given up and made again.
 const HELLO_MS = 15000;
-// How often a connected pane checks the bridge still answers, and how long it waits for a sign of it.
+// The complete ping cycle includes its response window. Stay safely below
+// Herdr's 30-second per-read timeout, even when the bridge is idle.
 const PING_MS = 20000;
 const PING_WAIT_MS = 10000;
 
@@ -601,13 +602,18 @@ export default class Acp extends View {
           });
           if (gen !== this.gen) throw new Error("restarted");
           this.conn = conn;
+          /** @type {{ notes: import("./bridge.js").Note[] | null }} */
+          const early = { notes: [] };
           const hello = /** @type {Promise<Hello>} */ (conn.request("hello", { token, client: "herdr-acp" }));
-          const reading = this.pump(conn, cx, gen).catch(() => {});
+          const reading = this.pump(conn, cx, gen, early).catch(() => {});
           const r = await within(hello, HELLO_MS, cx, "hello");
           if (gen !== this.gen) throw new Error("restarted");
           this.bridge = r?.bridge ?? null;
           if (this.bridge?.agent) this.agent = this.bridge.agent;
           this.model.reset(r?.state ?? {});
+          const buffered = early.notes ?? [];
+          early.notes = null;
+          for (const n of buffered) this.model.apply(n.method, n.params);
           this.refreshEditors();
           this.phase = "connected";
           this.error = null;
@@ -652,7 +658,7 @@ export default class Acp extends View {
    */
   async watch(conn, cx, gen) {
     for (;;) {
-      await cx.sleep(PING_MS);
+      await cx.sleep(PING_MS - PING_WAIT_MS);
       if (conn.closed || gen !== this.gen) return;
       const before = conn.heard;
       // Any answer counts, an older bridge's "method not found" too.
@@ -671,12 +677,17 @@ export default class Acp extends View {
    * @param {Connection} conn
    * @param {AsyncContext} cx
    * @param {number} gen
+   * @param {{ notes: import("./bridge.js").Note[] | null }} [early]
    */
-  async pump(conn, cx, gen) {
+  async pump(conn, cx, gen, early) {
     try {
       for (;;) {
         const notes = await conn.read();
         if (notes === null || gen !== this.gen) return;
+        if (early?.notes) {
+          early.notes.push(...notes);
+          continue;
+        }
         let changed = false;
         for (const n of notes) changed = this.model.apply(n.method, n.params) || changed;
         if (changed) {
